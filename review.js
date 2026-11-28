@@ -175,7 +175,9 @@ function drawBoard() {
     return t;
   };
   s += rvFlip() ? tray(offOpp, false, false) + tray(offMe, true, true) : tray(offOpp, true, false) + tray(offMe, false, true);
-  if (!G.port) s += `<text x="${tx}" y="${mid + 4}" font-size="9" text-anchor="middle" fill="#efe6d2" opacity=".8">OFF</text>`;
+  const tag = gameTag();
+  if (!G.port) s += tag.map((t, i) => `<text class="gtag" x="${tx}" y="${mid + 4 + (i - (tag.length - 1) / 2) * 13}" font-size="${t.length <= 3 ? 12 : t.length === 4 ? 10.5 : t.length === 5 ? 9.5 : 8.5}" font-weight="700" text-anchor="middle" fill="#efe6d2" opacity=".92">${t}</text>`).join('');
+  else s += `<text class="gtag" x="${S.mirror ? G.xR - 3 : G.xL + 3}" y="${G.trayY.top + G.th / 2 + 4}" font-size="10.5" font-weight="700" text-anchor="${S.mirror ? 'end' : 'start'}" fill="#efe6d2" opacity=".92">${tag.join(' ')}</text>`;
   // the roll on the board, under the arrows, in setup and in the results (BG Play's convention)
   if (S.decision === 'checker' && S.dice) s += diceOnBoard(mid);
   if (S.mode === 'results' && S.preview) s += previewMarks(S.board, b) + arrows(S.board, b, S.preview.name);
@@ -586,7 +588,7 @@ async function loadEngine() {
 let poolChain = Promise.resolve();
 function startPool() {
   const run = poolChain.then(() => startPoolNow()); poolChain = run.catch(() => {});
-  return run.then(() => { if (!RV.started) { RV.started = true; rvLoad(); } });
+  return run.then(() => { if (!RV.started) { RV.started = true; rvLoad(); if (RV.qx) rvQx(); } });
 }
 async function startPoolNow() {
   if (pool) pool.terminate();
@@ -1014,6 +1016,12 @@ function factSheet(b) {
   };
   return `Fact sheet: ${side(1, 'Blue')} ${side(-1, 'White')}${isRace(b) ? ' No contact remains (a pure race): single checkers can\'t be hit, so don\'t call them blots or count them as a risk.' : ''}`;
 }
+// The board's game tag: CASH, or the match score (the side on roll first) and its length, C in the Crawford game.
+function gameTag() {
+  const g = (S.mode !== 'setup' && S.pos ? S.pos.game : S.game) || S.game;
+  if (!g || g.type === 'money') return ['CASH'];
+  return [`${g.me}–${g.opp}`, `to ${g.len}${g.crawford ? ' C' : ''}`];
+}
 function gameText() {
   const g = S.pos.game, c = S.pos.cube;
   const cube = c.owner === 0 ? 'cube centred at 1' : `${c.owner === 1 ? 'Blue' : 'White'} owns the cube at ${c.value}`;
@@ -1144,7 +1152,7 @@ ${JSON.stringify(why.groups)}
 # Write the explanation now
 Follow section 1b of the rules: the first line with the cost; the table of ${data.rows.map((p) => p.name).join(', ')} (in that order); two to four why bullets, the first one the decisive count from the largest group; the last line "At the table:".
 ${sw}
-Call the players Blue and White (never "you", "I" or "the opponent"). Use the board's point numbers.`;
+Call the players by their checker colours, Blue and White; where the data says who a player is, add the name in parentheses at the first mention ("Blue (you)"), then the colour alone. Never a bare "you", "I" or "the opponent". Write rolls high die first (4-1, not 1-4). Use the board's point numbers.`;
 }
 function hp(b, s) { const out = []; for (let p = 1; p <= 6; p++) { const q = s > 0 ? p : 25 - p; if (b[q] * s >= 2) out.push(q); } return out.length ? out.join(',') : 'none'; }
 function anchorsOf(b, s) { const out = []; for (let p = 19; p <= 24; p++) { const q = s > 0 ? p : 25 - p; if (b[q] * s >= 2) out.push(q); } return out.length ? out.join(',') : 'none'; }
@@ -1215,11 +1223,11 @@ function promptCube(t, groups) {
     access ? '- Cube access comes first: after some of Blue\'s rolls White doubles Blue out (cube_access in the data); explain the verdict through it.' : '',
     gatherCube.bear ? '- Bear-off: start from the exact counts, with the missing rolls.' : '',
     race ? (short ? '- Short race (under 30 pips in total): count rolls (last roll, near-last roll, cube access); don\'t cite Keith, 8-9-12 or the 10% rule.' : '- Race: the Keith count and the 8-9-12 rule, from the data above; White\'s chances against the take point if it helps.')
-      : `- Contact: ${tp ? 'White\'s chances against what a take needs, in the coarse words of the take-point data; then ' : ''}one PRAT bullet (Position, Race and Threats, each with its fact, and "Blue leads in N of 3"); then market losers and gammons when they matter.${tp ? '' : ' Match play: the take point depends on the score, so skip the money take-point comparison.'}`,
+      : `- Contact: one PRAT bullet (Position, Race and Threats, each with its fact, and "Blue leads in N of 3"); then market losers as counts of Blue's rolls, or cash or play on when Blue is past the take; gammons in words when they matter. Never a take point or a winning chance: they can't be seen over the board.`,
     close ? '- Borderline: give the case for each answer (1c.3) instead of arguing for one.' : '',
   ].filter(Boolean).join('\n');
   const raceTxt = race ? `Pure race.${short ? ' Under 30 pips in total: count rolls; Keith, 8-9-12 and the 10% rule don\'t apply.' : ` Keith counts: Blue ${k.blue} (+1/7 for being on roll = ${k.blue_on_roll}), White ${k.white}; Blue's count is ${Math.abs(k.margin)} ${k.margin >= 0 ? 'above' : 'below'} White's (Blue's higher count = Blue behind).`}` : 'Contact remains: no race formulas (Keith, 8-9-12) — use PRAT.';
-  return `${RULES}\n\n---\n# The position\n${gameText()}\n${boardText(b)}\nBlue is on roll and deciding whether to ${d}; White decides whether to take.\n\n# Engine cube verdict (Open Sage ${S.res.rollout && S.res.rollout.done ? 'rollout' : S.res.depth + '-ply'}; per unit of the current cube, from Blue's side)\nNo ${d} ${L.equity_nd.toFixed(3)}; ${d}/take ${(L.is_beaver ? L.equity_dt / 2 : L.equity_dt).toFixed(3)}; ${d}/pass ${L.equity_dp.toFixed(3)}${L.is_beaver ? `; ${d}/beaver ${L.equity_dt.toFixed(3)}` : ''}.\nVerdict: ${t.v.title}. Blue: ${t.v.you}${t.v.youCost}. White: ${t.v.opp}${t.v.oppCost}.\n\n# How firm the verdict is\n${JSON.stringify(f)}\n${close ? `BORDERLINE (${[f.double_or_not_is_borderline ? 'double or not' : '', f.take_or_pass_is_borderline ? 'take or pass' : ''].filter(Boolean).join('; ')}): follow 1c.3 (Borderline) in the rules.` : 'Clear-cut: explain the engine\'s answer.'}\n\n# Race\nPip counts: Blue ${pm}, White ${po}; Blue ${pm <= po ? 'leads' : 'trails'} by ${Math.abs(po - pm)} pips, ${Math.abs(lead)}% of Blue's count. ${raceTxt}\n${tp ? `\n# Take point (money; White's chances against what a take needs; write them in these words, never as percentages)\n${JSON.stringify(tp)}\n` : ''}${race ? '' : `\n# PRAT facts (computed on the phone; board numbering)\nPosition, Blue: ${JSON.stringify(blue)}\nPosition, White: ${JSON.stringify(white)}\nRace: Blue ${pm}, White ${po} (see above).\nThreats, Blue: ${(gatherCube.extra && gatherCube.extra.threats ? gatherCube.extra.threats.blue_rolls_of_36_that_hit_or_make_a_point : 0)} of Blue's 36 rolls hit or make a point next turn (list under Threats and market).\nThreats, White: after Blue's best play, ${leave.reduce((a, r) => a + r.w, 0)} of Blue's 36 rolls leave White a shot; White's hitting rolls average ${avgShots.toFixed(1)} of 36 across all Blue rolls.\n`}${gatherCube.bear ? `\n# Bear-off counts (exact, computed on the phone; quote these numbers, don't estimate)\n${JSON.stringify(gatherCube.bear)}\n(bears_off_this_turn_of_36: rolls that bear off every remaining checker this turn; missing_rolls: the rolls that don't (when most rolls miss, finishing_rolls lists the rolls that do and misses_with_rolls_of_36 counts the others); bears_off_within_two_turns_of_1296: sequences of two rolls, playing the first roll to give the best chance with the second. White's counts are for White's next turn, which comes after Blue's roll.)\n` : ''}\n# Threats and market (counts of rolls, never percentages)\n${JSON.stringify(gatherCube.extra)}\n\n# Blue's 21 rolls, grouped by what Blue's best play does (2-ply cube evaluations of White's position afterwards)\ntake_share > 0: White's take loses on those rolls; double_share > 0: doubling gains for Blue on those rolls. blue_wins_after / blue_gammons_after: Blue's chances after that group of rolls.\n${JSON.stringify(groups)}\n\n# Write the explanation now\nFollow section 1c of the rules: the first line with the engine's verdict exactly as given (${t.v.title})${close ? ', marked as close' : ''}, with what the wrong actions cost; then two to four bullets, in the order of 1c.2; the last line "At the table:".\n${sw}\nCall the players Blue and White (never "you", "I" or "the opponent"). Market losers and threats are numbers of rolls (for example "9 of Blue's 36 rolls"), game chances coarse words; never percentages. Use only counts that appear in the data; never say "every roll" or "all" unless the data gives 36 of 36.`;
+  return `${RULES}\n\n---\n# The position\n${gameText()}\n${boardText(b)}\nBlue is on roll and deciding whether to ${d}; White decides whether to take.\n\n# Engine cube verdict (Open Sage ${S.res.rollout && S.res.rollout.done ? 'rollout' : S.res.depth + '-ply'}; per unit of the current cube, from Blue's side)\nNo ${d} ${L.equity_nd.toFixed(3)}; ${d}/take ${(L.is_beaver ? L.equity_dt / 2 : L.equity_dt).toFixed(3)}; ${d}/pass ${L.equity_dp.toFixed(3)}${L.is_beaver ? `; ${d}/beaver ${L.equity_dt.toFixed(3)}` : ''}.\nVerdict: ${t.v.title}. Blue: ${t.v.you}${t.v.youCost}. White: ${t.v.opp}${t.v.oppCost}.\n\n# How firm the verdict is\n${JSON.stringify(f)}\n${close ? `BORDERLINE (${[f.double_or_not_is_borderline ? 'double or not' : '', f.take_or_pass_is_borderline ? 'take or pass' : ''].filter(Boolean).join('; ')}): follow 1c.3 (Borderline) in the rules.` : 'Clear-cut: explain the engine\'s answer.'}\n\n# Race\nPip counts: Blue ${pm}, White ${po}; Blue ${pm <= po ? 'leads' : 'trails'} by ${Math.abs(po - pm)} pips, ${Math.abs(lead)}% of Blue's count. ${raceTxt}\n${tp ? `\n# Take point (money; White's chances against what a take needs; write them in these words, never as percentages)\n${JSON.stringify(tp)}\n` : ''}${race ? '' : `\n# PRAT facts (computed on the phone; board numbering)\nPosition, Blue: ${JSON.stringify(blue)}\nPosition, White: ${JSON.stringify(white)}\nRace: Blue ${pm}, White ${po} (see above).\nThreats, Blue: ${(gatherCube.extra && gatherCube.extra.threats ? gatherCube.extra.threats.blue_rolls_of_36_that_hit_or_make_a_point : 0)} of Blue's 36 rolls hit or make a point next turn (list under Threats and market).\nThreats, White: after Blue's best play, ${leave.reduce((a, r) => a + r.w, 0)} of Blue's 36 rolls leave White a shot; White's hitting rolls average ${avgShots.toFixed(1)} of 36 across all Blue rolls.\n`}${gatherCube.bear ? `\n# Bear-off counts (exact, computed on the phone; quote these numbers, don't estimate)\n${JSON.stringify(gatherCube.bear)}\n(bears_off_this_turn_of_36: rolls that bear off every remaining checker this turn; missing_rolls: the rolls that don't (when most rolls miss, finishing_rolls lists the rolls that do and misses_with_rolls_of_36 counts the others); bears_off_within_two_turns_of_1296: sequences of two rolls, playing the first roll to give the best chance with the second. White's counts are for White's next turn, which comes after Blue's roll.)\n` : ''}\n# Threats and market (counts of rolls, never percentages)\n${JSON.stringify(gatherCube.extra)}\n\n# Blue's 21 rolls, grouped by what Blue's best play does (2-ply cube evaluations of White's position afterwards)\ntake_share > 0: White's take loses on those rolls; double_share > 0: doubling gains for Blue on those rolls. blue_wins_after / blue_gammons_after: Blue's chances after that group of rolls.\n${JSON.stringify(groups)}\n\n# Write the explanation now\nFollow section 1c of the rules: the first line with the engine's verdict exactly as given (${t.v.title})${close ? ', marked as close' : ''}, with what the wrong actions cost; then two to four bullets, in the order of 1c.2; the last line "At the table:".\n${sw}\nCall the players by their checker colours, Blue and White; where the data says who a player is, add the name in parentheses at the first mention ("Blue (you)"), then the colour alone. Never a bare "you", "I" or "the opponent". Write rolls high die first (4-1, not 1-4). Market losers and threats are numbers of rolls (for example "9 of Blue's 36 rolls"), game chances coarse words; never percentages. Use only counts that appear in the data; never say "every roll" or "all" unless the data gives 36 of 36.`;
 }
 async function openExplain() {
   const t = explainTarget();
@@ -1272,7 +1280,7 @@ async function openExplain() {
 function verifyPrompt(prompt, draft, o = {}) {
   const cube = S.res && S.res.kind !== 'checker';
   const format = o.deeper ? 'the format in item 6'
-    : cube ? 'the first line with the verdict; two to four bullets in the order of rule 1c.2 (cube access first when the data has it; the exact bear-off counts when they are given; with contact, White\'s chances against the take point and a PRAT bullet)'
+    : cube ? 'the first line with the verdict; two to four bullets in the order of rule 1c.2 (cube access first when the data has it; the exact bear-off counts when they are given; with contact, a PRAT bullet and market losers as counts of rolls)'
     : 'the first line with the cost; one table of the plays in the facts, best first; two to four why bullets, the first one the decisive count from the largest Why group';
   return `${prompt}
 
@@ -1283,7 +1291,7 @@ The draft explanation was written from the data above. The board, the fact sheet
 2. Every named point, play and roll matches the data, in the board's numbering (or White's own numbering where the draft says so).
 3. Every claim about who leads, who is the favourite, what White's reply does, or what happens after a roll is supported by the data. Shots are not hits: a count of rolls on which White hits must come from white_best_reply or the Why groups, a count of shots from shots. "Every roll", "all" and "always" need 36 of 36 in the data. Entering rolls are compared like with like (all in, some on the bar, dancing completely).
 4. The verdict: ${cube ? 'the first line gives the engine\'s verdict exactly. If the data marks the decision borderline, the draft says it\'s close and gives the case for each answer.' : 'the first line names the best play and the cost from the ranking. Under 0.010 it says the plays are practically equal; if the order changed between depths, it says a rollout could change it.'} A recurring theme named in the draft must fit the data.
-5. The writing rules: Blue and White (never "you", "I", "the opponent"); rolls as counts and game chances in coarse words, never percentages or decimals; ${format}; about ${o.words || 180} words${cube || o.deeper ? '' : ' plus the table'}; the last line starts "At the table:".${o.deeper ? `
+5. The writing rules: Blue and White, with a player's name in parentheses where the data gives it ("Blue (you)"), never a bare "you", "I" or "the opponent"; rolls as counts and game chances in coarse words, never percentages or decimals; ${format}; about ${o.words || 180} words${cube || o.deeper ? '' : ' plus the table'}; the last line starts "At the table:".${o.deeper ? `
 6. This is the deeper, project-style answer${o.q ? ` to the player's question "${o.q}"` : ''}. It follows "The project's analysis method" above (first line with the costs, one table of the top plays with costs and over-the-board facts, why bullets from the 3-ply Why section; for cube decisions the take point and the Cube section's groups), and it answers the question directly. Its numbers may come from the data, the deep pass and the tool results above; a number from none of them is an error. Check every cell of the table.` : ''}
 
 Fix each error with the smallest change and leave correct parts as they are; delete a claim the data can't support. Return only JSON, with no other text:
@@ -1321,6 +1329,10 @@ function findPlay(name) {
 // answer and for its fact-check. If it can't answer here, the platform falls back to the most capable tier and says so.
 const DEEP_MODEL = { model: 'claude-opus-5-5', effort: 'high', modelTier: 'complex' };
 const QUICK_MODEL = { modelTier: 'default' };
+// The project's one method for analysing a position (claude/position-analysis.md). rules.md and project-method.md are
+// generated from it; every deeper analysis is stamped with this version, and the Blunder Quiz makes again any
+// explanation that carries an older one or none.
+const METHOD_VERSION = '2026-11-28.1';
 function whoAnswered(r, asked) {
   if (!r) return '';
   if (asked.model && r.modelApplied === asked.model) return `Opus 5.5, effort ${asked.effort}`;
@@ -1447,8 +1459,7 @@ ${data}
 
 =====
 # Deeper analysis, requested by the player
-The quick explanation the player already saw:
-${T}
+${x.text ? `The quick explanation the player already saw:\n${T}` : 'The player has seen no quick explanation: this answer is the whole explanation of the position.'}
 ${prior ? `\nEarlier deeper answers in this session:\n${P}\n` : ''}
 ${prior ? `This is a follow-up question${q ? `: "${Q}"` : ' (none given: go further than the answers above)'}. Answer it directly from the deep pass tables, the data and the tools, building on the answers above without repeating them; include a table only if it helps this question. All the rules below still apply; under about 250 words. End with one line starting "At the table:".
 
@@ -1456,12 +1467,13 @@ For reference, the format of a first deeper answer was:` : `The player wants the
 
 Write the answer the project would write after its deep pass,`} following "The project's analysis method" above, from the deep pass tables:
 ${cube ? `- First line: the cube verdict for both sides and what the wrong actions cost.
-- White's chances against what a take needs, in the coarse words of the take-point data; then the Cube section's top groups as rolls Blue and White can count; market losers when timing matters; a PRAT bullet when contact remains; if the data marks it borderline, the case for each answer.`
+- The reasons only from what can be seen over the board, with the tools in the order of rule 1c.2: what surprises first (cube access); exact bear-off counts; a PRAT bullet when contact remains; the Cube section's top groups as rolls Blue and White can count; market losers as rolls, or cash or play on when Blue is past the take; the holding-game rules; the score. Never a take point or a winning chance. If the data marks it borderline, the case for each answer.`
   : `- First line: the best play and what the alternatives cost, from the rolled-out ranking; the cost of the play in question. Then one line on what the rollout changed (or that it changed nothing).
 - One table of the top 3-5 plays, as a markdown table (a header row, a separator row of dashes, one row per play, cells split by |; keep cells short): cost, and facts a player can see over the board (rolls that hit, blots, points made or given up, anchors, pips when they matter). No win or gammon percentage columns.
-- 3-5 "why" bullets from the 3-ply Why section's top groups, in table terms, the decisive count first: name the rolls, say what White does with them after each play, and what follows; then the trade-off in plain words.`}
-- ${q ? 'Answer the player\'s question directly, and test their reasoning against the groups: say which parts hold and which don\'t, with the rolls that show it.' : 'Cover what the quick explanation missed.'}
-- The ground rules in section 1a above still apply (Blue and White; rolls as counts and game chances in coarse words; only numbers from the data, the deep pass or a tool result; shots are not hits; entering rolls like with like), and so do exact bear-off counts and borderline decisions argued both ways. The format above replaces the quick explanation's layout and length: prose, one table, no headers, under about 300 words plus the table. End with one line starting "At the table:".
+- "Why <the best play> wins": 3-5 bullets from the 3-ply Why section's top groups, in table terms, the decisive count first: name the rolls (high die first), say what White does with them after each play, and what follows; then the trade-off in plain words. A count of rolls on which White hits is about White's best reply, not about shots: say which one each count is.
+- "Why <the play in question> is tempting": one or two sentences on its real attraction, when it is not the best play.`}
+- ${q ? 'Answer the player\'s question directly, and test their reasoning against the groups: say which parts hold and which don\'t, with the rolls that show it.' : x.text ? 'Cover what the quick explanation missed.' : 'Explain the whole decision: why the best play (or cube action) beats the one played in the game.'}
+- The ground rules in section 1a above still apply (Blue and White; rolls as counts and game chances in coarse words; only numbers from the data, the deep pass or a tool result; shots are not hits; entering rolls like with like), and so do exact bear-off counts and borderline decisions argued both ways. The format above replaces the quick explanation's layout and length: prose, one table, no headers, about 300 words plus the table. End with a line starting "At the table:" (a count or a habit that would have caught this; if the count alone favours the play in question, also name what the count misses), then a line starting "Confidence:" (the engine level, and whether the gap is clear of the rollout's error or too close to call).
 - Tools are available for anything the tables don't cover (say what you tested).`;
   return `${x.prompt}\n\n` + nameSwap(tpl).replace(T, () => x.text).replace(P, () => prior).replace(Q, () => q);
 }
@@ -1474,7 +1486,8 @@ function maxEffortText(q) {
   const Q = '\u0001Q\u0001', D = '\u0001D\u0001', E = '\u0001E\u0001';   // filled in after nameSwap: already in screen colours
   const prb = (P) => (P ? ` | Blue wins ${pct(P[0])} (gammons ${pct(P[1])}, backgammons ${pct(P[2])}), White wins ${pct(1 - P[0])} (gammons ${pct(P[3])}, backgammons ${pct(P[4])})` : '');
   const L = [q ? `Analyze this position, using this engine data as a start, and this additional information: ${Q}` : 'Analyze this position, using this engine data as a start.', '',
-    '(Exported from my BG Position Analyzer, which runs the Open Sage engine on my phone. Blue is the side on roll: X in the XGID, at the bottom of the board. White is the opponent: O.)', '',
+    RV.qx ? '(Exported from the Blunder Quiz in my BG Play tile, with the BG Position Analyzer\'s engine analysis: Open Sage, run on my device. Blue is the side on roll: X in the XGID. White is the opponent: O.)'
+      : '(Exported from my BG Position Analyzer, which runs the Open Sage engine on my phone. Blue is the side on roll: X in the XGID, at the bottom of the board. White is the opponent: O.)', '',
     toXgid(S.pos), gameText(),
     cube ? `Cube decision: Blue is on roll and deciding whether to ${S.pos.cube.owner === 1 ? 'redouble' : 'double'}; White decides whether to take.` : `Blue to play ${S.pos.dice[0]}-${S.pos.dice[1]}.`,
     boardText(S.pos.board), '', '# Engine analysis already done'];
@@ -1502,10 +1515,10 @@ function maxEffortText(q) {
     const from = x.prompt.indexOf(cube ? '\n# Race' : '\n# Facts after each play'), to = x.prompt.lastIndexOf('\n\n# Write the explanation now');
     if (from > 0 && to > from) sup = `\n# More engine data the analyzer computed (2-ply)${x.prompt.slice(from, to)}`;
   }
-  const done = x ? [x.state === 'done' && x.text ? `Quick explanation (${x.t.title}):\n${x.text}` : '',
+  const done = x ? [...(RV.qx && RV.qx.prior ? [String(RV.qx.prior)] : []), x.state === 'done' && x.text ? `Quick explanation (${x.t.title}):\n${x.text}` : '',
     ...(x.deep || []).filter((d) => d.state === 'done').map((d) => `Deeper analysis${d.q ? ` (my question: ${d.q})` : ''}:\n${d.text}`)].filter(Boolean) : [];
   const expl = done.length ? `\n# What the analyzer's explanations already said (for reference only: check it, it may contain mistakes)\n${done.join('\n\n')}` : '';
-  return nameSwap(L.join('\n')).replace(Q, () => q).replace(D, () => sup).replace(E, () => expl).replace(/\n{3,}/g, '\n\n').trim() + '\n';
+  return `BG-PACKET v1 | method ${METHOD_VERSION} | from the BG Position Analyzer\n` + nameSwap(L.join('\n')).replace(Q, () => q).replace(D, () => sup).replace(E, () => expl).replace(/\n{3,}/g, '\n\n').trim() + '\n';
 }
 async function copyMaxEffort() {
   const x = S.explain; if (!x) return;
@@ -1523,6 +1536,7 @@ async function copyMaxEffort() {
   $('ovImport').classList.add('open');
 }
 const maxBtn = (label) => `<button onclick="${label.endsWith('…') ? 'deepAsk()' : 'copyMaxEffort()'}" style="min-height:30px" title="Copies the position, the engine's results so far and a prompt, for a new chat in the Backgammon Analysis project at Max effort">${label}</button>`;
+function flawAsk() { const x = S.explain; if (!x) return; x.flaw = true; deepAsk(); }
 function deepAsk() { const x = S.explain; if (!x) return; x.asking = true; render(); setTimeout(() => { const el = $('deepQ'); if (el) el.focus(); }, 50); }
 async function runDeeper(retryOf) {
   const x = S.explain; if (!x || !x.prompt) return;
@@ -1531,7 +1545,7 @@ async function runDeeper(retryOf) {
   const d = { q, text: '', state: 'run', step: 'Deep pass on the phone…', check: null };
   x.deep.push(d); x.asking = false; x.qDraft = ''; render(); scrollDeep();
   const ctrl = new AbortController(); d.abort = () => { try { ctrl.abort(); } catch (e) {} };
-  const stopT = setTimeout(() => d.abort(), 240000), log = [], live = () => S.explain === x;
+  const stopT = setTimeout(() => d.abort(), RV.qx ? 900000 : 600000), log = [], live = () => S.explain === x;
   try {
     const step = (m) => { d.step = m; if (live()) updateExplainText(); };
     // A follow-up reuses the first deeper round's engine work (the rollout and the 3-ply Why are already done).
@@ -1541,24 +1555,124 @@ async function runDeeper(retryOf) {
     const prompt = deepPrompt(x, q, data);
     const r = await sampleFn(prompt, { ...DEEP_MODEL, signal: ctrl.signal, tools: deepTools(log),
       onText: ({ text }) => { if (live()) { d.text = text; updateExplainText(); } } });
-    d.text = r.text || d.text; d.by = whoAnswered(r, DEEP_MODEL);
+    d.text = r.text || d.text; d.by = whoAnswered(r, DEEP_MODEL); d.model = (r && r.modelApplied) || null; d.tier = (r && r.modelTierApplied) || null;
     if (!live()) return;
-    d.step = 'Checking every fact against the engine data…'; d.checking = true; render();
+    d.step = 'The fact verifier is checking every statement against the engine…'; d.checking = true; render();
     let check;
     try {
       const base = `${x.prompt}\n\n${nameSwap(`=====\n${METHOD}\n\n=====\n${data}`)}${log.length ? `\n\n# Tool results the deeper analysis used (engine, computed on the phone)\n${log.join('\n')}` : ''}`;
-      const v = await sampleFn(verifyPrompt(base, d.text, { words: 300, deeper: true, q }), { ...DEEP_MODEL, signal: ctrl.signal });
-      check = parseCheck(v.text); check.by = whoAnswered(v, DEEP_MODEL);
+      check = await verifyDeep(base, d, q, ctrl, step, live);
     } catch (e) { if (!live()) return; check = { failed: true }; }
-    if (!check.failed) d.text = check.text;
-    d.check = check; d.checking = false; d.state = 'done'; d.tools = log.length;
+    if (!live()) return;
+    d.check = check; d.method = METHOD_VERSION; d.checking = false; d.state = 'done'; d.tools = log.length + ((check && check.tools) || 0);
   } catch (e) {
     d.state = 'err';
-    d.err = e && e.code === 'rate_limited' ? 'Claude is busy; try again in a minute.' : e && (e.name === 'AbortError' || e.code === 'aborted') ? 'No answer within four minutes.'
+    d.err = e && e.code === 'rate_limited' ? 'Claude is busy; try again in a minute.' : e && (e.name === 'AbortError' || e.code === 'aborted') ? (RV.qx ? 'No answer within fifteen minutes.' : 'No answer within ten minutes.')
       : 'Deeper analysis failed: ' + ((e && e.message) || String(e));
   }
   clearTimeout(stopT);
   if (live()) { render(); scrollDeep(); }
+}
+// The method's verification of a deeper answer: a code check, then two verifiers that report and never rewrite (the
+// facts, with the engine tools; the reasoning), then one revision by the writer and the code check again.
+function lintText(text) {
+  const out = [], body = String(text || '');
+  const T = '(?:(?:every|any|each)\\s+[1-6]\\b|\\b[1-6]-[1-6]\\b(?!\\s*(?:-?points?|-?prime|-?block|-?ply))|\\b[1-6]s\\b)';
+  const run = new RegExp(`${T}(?:\\s*(?:,\\s*and|,\\s*or|,|and|or|plus|&)\\s*${T})*`, 'gi');
+  const setOf = (t) => { const r = new Set(); for (const m of t.matchAll(/(?:every|any|each)\s+([1-6])\b|\b([1-6])-([1-6])\b|\b([1-6])s\b/gi)) { if (m[2]) { r.add(m[2] + m[3]); r.add(m[3] + m[2]); } else { const n = m[1] || m[4]; for (let a = 1; a <= 6; a++) { r.add(n + a); r.add(a + n); } } } return r; };
+  for (const m of body.matchAll(run)) {
+    const n = setOf(m[0]).size, a = body.slice(m.index + m[0].length, m.index + m[0].length + 30).match(/^(?:\s+[a-z]+){0,3}\s*[:,(]?\s*(\d{1,2})\s*(?:rolls?\b|of\s+(?:\w+\W+){0,2}36|shots?\b)/);
+    if (a && n > +a[1]) out.push(`"${m[0]}" is ${n} rolls, but the text beside it says ${a[1]}`);
+  }
+  for (const m of body.matchAll(/\b([1-6])-([1-6])\b(?!\s*(?:-?points?|-?prime|-?block|-?ply))/g)) if (+m[1] < +m[2]) out.push(`roll "${m[0]}" is written low die first: write ${m[2]}-${m[1]}`);
+  for (const m of body.matchAll(/\b(\d{2,3})\s*of\s+(?:\w+\W+){0,2}36\b/g)) if (+m[1] > 36) out.push(`"${m[0]}": more than 36 rolls`);
+  if (/\d\s?%|\bper ?cent\b/.test(body)) out.push('a percentage appears: explanations use counts of rolls, never percentages');
+  return [...new Set(out)];
+}
+function parseObj(raw) {
+  try { const t = String(raw || ''), o = JSON.parse(t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1)); return o && typeof o === 'object' ? o : { failed: true }; } catch (e) { return { failed: true }; }
+}
+function factPrompt(base, draft, lint) {
+  return `${base}
+
+=====
+# Your task now: verify the facts of the analysis below. Do not rewrite it.
+The board, the fact sheet, the engine data, the deep pass and the tool results above are the only source of truth, and you have the engine tools to test a claim the tables don't cover. For every checkable statement in the analysis (each number, count of rolls, list of rolls, named point, blot, play, reply, each "hits", "makes", "enters", "dances", each fraction such as "about four fifths", each table cell), find it in the data or test it with a tool. A count of rolls on which a reply hits must come from white_best_reply, the Why groups or a tool, not from shots. "Every roll", "all" and "always" need 36 of 36 in the data.${lint.length ? `\nA code check flagged these: confirm or clear each.\n${lint.map((l) => '- ' + l).join('\n')}` : ''}
+Return only JSON, with no other text: {"checked": the number of statements you checked, "problems": [{"claim": "the words quoted", "verdict": "wrong" or "unsupported", "evidence": "what the data or the tool says", "fix": "the corrected words"}]}. An empty problems list means every statement holds.
+
+# Analysis
+${draft}`;
+}
+function logicPrompt(base, draft, q) {
+  return `${base}
+
+=====
+# Your task now: review the reasoning of the analysis below. Do not rewrite it, and do not recheck the arithmetic: another verifier does that.
+1. Is the reason given first really the largest group in the Why or Cube section, and does it carry the share of the gap the text implies? Is any group that favours the other play presented as support?
+2. Does any sentence claim more than the tables show (a general rule drawn from two example rolls; "every" or "always" without 36 of 36; shots taken for hits)?
+3. Were the rules applied where they fit: a hit on the 4, 5, 6 or bar point and the anchor it denies; entering rolls like with like; a borderline decision argued both ways; for a cube decision, the over-the-board tools in the order of rule 1c.2 and no take point or winning chance?
+4. ${q ? `The player asked: "${q}". Is each part of the question answered and each of the player's arguments tested against the groups?` : 'Is "Why it is tempting" a real attraction of the play, not a straw man?'}
+5. Is "At the table" something a player can count or do during a game, and would it have caught this error (if the count alone favours the play in question, the line must name what the count misses)?
+6. Does anything contradict the engine's verdict, the confidence line, or another sentence? Are the ground rules kept: colours for the players, rolls high die first, counts and never percentages, the parts in order, about the stated length?
+Return only JSON, with no other text: {"problems": [{"where": "the words quoted", "problem": "what is wrong", "suggestion": "what would fix it"}]}. An empty list means the reasoning holds.
+
+# Analysis
+${draft}`;
+}
+function revisePrompt(base, draft, wrong, issues, lint) {
+  return `${base}
+
+=====
+# Your task now: revise your analysis once
+You wrote the analysis below. Two verifiers read it against the data above, and a code check ran on it. Fix what is wrong and keep what is right: the same format and about the same length, no new claim unless the data above supports it, and delete a claim you can't support. Return only the revised analysis in the same markdown format, with no preface and no notes.
+${wrong.length ? `\nFacts found wrong or unsupported:\n${wrong.map((f) => `- "${f.claim}" (${f.verdict}): ${f.evidence || ''}${f.fix ? ` Fix: ${f.fix}` : ''}`).join('\n')}` : ''}${issues.length ? `\nReasoning findings:\n${issues.map((f) => `- "${f.where}": ${f.problem}${f.suggestion ? ` Suggestion: ${f.suggestion}` : ''}`).join('\n')}` : ''}${lint.length ? `\nCode check:\n${lint.map((l) => '- ' + l).join('\n')}` : ''}
+
+# Analysis
+${draft}`;
+}
+async function verifyDeep(base, d, q, ctrl, step, live) {
+  const vlog = [], lint1 = lintText(d.text), opts = { ...DEEP_MODEL, signal: ctrl.signal };
+  // one after the other, not together: a page's calls to Claude can be rate-limited, and a refused verifier is a lost check
+  const soft = (e) => { if (e && (e.name === 'AbortError' || e.code === 'aborted')) throw e; return null; };
+  const fv = await sampleFn(factPrompt(base, d.text, lint1), { ...opts, tools: deepTools(vlog) }).catch(soft);
+  if (live()) step('The logic verifier is checking the reasoning…');
+  const lv = await sampleFn(logicPrompt(base, d.text, q), opts).catch(soft);
+  const facts = fv ? parseObj(fv.text) : { failed: true }, logic = lv ? parseObj(lv.text) : { failed: true };
+  if (facts.failed && logic.failed) return { failed: true };
+  const wrong = (Array.isArray(facts.problems) ? facts.problems : []).filter((f) => f && f.claim);
+  const issues = (Array.isArray(logic.problems) ? logic.problems : []).filter((f) => f && f.where && f.problem);
+  const out = { v: 2, errors: [], n: +facts.checked || 0, wrong: wrong.length, logic: issues.length, lint: lint1.length, tools: vlog.length,
+    factsFailed: !!facts.failed, logicFailed: !!logic.failed, by: whoAnswered(fv || lv, DEEP_MODEL) };
+  wrong.forEach((f) => out.errors.push({ claim: f.claim, why: f.evidence || f.verdict || '', fix: f.fix || '' }));
+  issues.forEach((f) => out.errors.push({ claim: f.where, why: f.problem, fix: f.suggestion || '' }));
+  if (!wrong.length && !issues.length && !lint1.length) return out;
+  if (live()) step('The writer is revising from the verifiers’ reports…');
+  const rv = await sampleFn(revisePrompt(base, d.text, wrong, issues, lint1), opts);
+  const text = String((rv && rv.text) || '').trim().replace(/^```(?:markdown)?\n/, '').replace(/\n```$/, '');
+  if (text.length > 80) { d.text = text; out.revised = true; }
+  out.lintLeft = lintText(d.text).length;
+  return out;
+}
+function verifyFoot(c, retry) {
+  if (!c || c.v !== 2) return checkFoot(c, retry);
+  const part = [];
+  part.push(c.factsFailed ? 'the fact verifier gave no result' : `${c.n} statement${c.n === 1 ? '' : 's'} checked, ${c.wrong} wrong or unsupported`);
+  part.push(c.logicFailed ? 'the logic verifier gave no result' : `${c.logic} reasoning finding${c.logic === 1 ? '' : 's'}`);
+  const head = `✓ Verified (facts and reasoning): ${part.join('; ')}${c.revised ? '; the writer revised once' : ''}${c.lintLeft ? `; ${c.lintLeft} code-check note${c.lintLeft === 1 ? '' : 's'} left` : ''}.`;
+  if (!c.errors.length) return `<div class="xfoot ok">${head}</div>`;
+  return `<details class="xfoot ok"><summary>${head} (tap to see)</summary><ul>${c.errors.map((e) => `<li>${esc(e.claim)} <span class="muted">(${esc(e.why || '')})</span>${e.fix ? ` → ${esc(e.fix)}` : ''}</li>`).join('')}</ul></details>`;
+}
+// A flaw in an analysis: the note and the position's packet, for a chat in the project ("flaw:" is routed by START-HERE).
+async function copyFlaw() {
+  const x = S.explain; if (!x) return;
+  const note = String(($('deepQ') && $('deepQ').value) || x.qDraft || '').trim();
+  if (!note) { toast('Type what was wrong in the box first, then Report a flaw', 3000); return; }
+  const text = `flaw: ${note}\n\n${maxEffortText('')}`;
+  let ok = false;
+  try { await navigator.clipboard.writeText(text); ok = true; } catch (e) {
+    try { const ta = document.createElement('textarea'); ta.value = text; ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0'; document.body.appendChild(ta); ta.focus(); ta.select(); ok = document.execCommand('copy'); ta.remove(); } catch (e2) { ok = false; }
+  }
+  toast(ok ? 'Copied: paste it into a chat in the Backgammon Analysis project to log the flaw' : 'Copying was blocked: use Copy data for Max effort and start your message with "flaw:"', 3500);
 }
 function retryDeep(i) { const x = S.explain; if (x && x.deep[i]) runDeeper(x.deep[i]); }
 function scrollDeep() { const el = document.querySelector('#xtext .deep:last-child'); if (el) el.scrollIntoView({ block: 'start', behavior: 'smooth' }); }
@@ -1567,17 +1681,17 @@ function deepHtml() {
   return x.deep.map((d, i) => `<div class="deep"><div class="dq">Deeper${d.q ? `: <i>${esc(d.q)}</i>` : ''}</div>${md(d.text || '') || `<p class="muted">${d.step}</p>`}
     ${d.state === 'err' ? `<div class="xfoot close">${esc(d.err)} <button style="min-height:28px;margin-left:4px" onclick="retryDeep(${i})">Try again</button></div>`
       : d.state === 'run' ? `<div class="xfoot"><span class="status"><span class="run">${d.step}</span></span></div>`
-      : checkFoot(d.check, `retryDeep(${i})`) + `<div class="xfoot muted">${d.tools ? `Checked ${d.tools} thing${d.tools > 1 ? 's' : ''} with the engine. ` : ''}Written by ${d.by || '?'}${d.check && d.check.by ? `; fact-checked by ${d.check.by}` : ''}.</div>`}</div>`).join('');
+      : verifyFoot(d.check, `retryDeep(${i})`) + `<div class="xfoot muted">${d.tools ? `Checked ${d.tools} thing${d.tools > 1 ? 's' : ''} with the engine. ` : ''}Written by ${d.by || '?'}${d.check && d.check.by ? `; ${d.check.v === 2 ? 'verified' : 'fact-checked'} by ${d.check.by}` : ''}.${d.method ? ` Method ${d.method}.` : ''}</div>`}</div>`).join('');
 }
 function deepFoot() {
   const x = S.explain; if (!x || x.state !== 'done' || !x.prompt) return '';
   if (x.deep.some((d) => d.state === 'run')) return `<div class="xfoot">${maxBtn('Copy data for Max effort')} <span class="muted">copies what's done so far</span></div>`;
   const again = x.deep.some((d) => d.state === 'done');
-  if (x.asking) return `<div class="xfoot deepform"><textarea id="deepQ" rows="2" placeholder="${again ? 'Your follow-up question' : 'What did the explanation miss? Ask a question (optional)'}" oninput="S.explain.qDraft=this.value">${esc(x.qDraft || '')}</textarea>
-    <div class="row"><button class="primary" onclick="runDeeper()">${again ? 'Ask' : 'Go deeper'}</button>${maxBtn('Copy data for Max effort')}<button onclick="S.explain.asking=false;render()">Cancel</button></div>
-    <div class="muted" style="margin-top:3px">Copy data for Max effort: your question, the XGID and the engine's results so far, for a new chat in the project.</div></div>`;
-  return `<div class="xfoot"><div class="row"><button onclick="deepAsk()" style="min-height:30px">${again ? 'Ask a follow-up…' : 'Go deeper…'}</button>${maxBtn('Copy data for Max effort…')}</div>
-    <div class="muted" style="margin-top:3px">${again ? 'Follow-up: Claude sees the answers above and reuses the engine work.' : 'Go deeper: the project\'s full analysis (rollout, 3-ply why, your question).'} Copy: your question, the XGID and the engine's results, to paste into a new chat at Max effort.</div></div>`;
+  if (x.asking) return `<div class="xfoot deepform"><textarea id="deepQ" rows="2" placeholder="${x.flaw ? 'What was wrong with the explanation? Type it, then press Report a flaw' : again ? 'Your follow-up question' : 'What did the explanation miss? Ask a question (optional)'}" oninput="S.explain.qDraft=this.value">${esc(x.qDraft || '')}</textarea>
+    <div class="row"><button class="primary" onclick="runDeeper()">${again ? 'Ask' : 'Go deeper'}</button>${maxBtn('Copy data for Max effort')}<button onclick="copyFlaw()" title="Copies what you typed as a flaw report, with the position, for a chat in the project">Report a flaw</button><button onclick="S.explain.asking=false;S.explain.flaw=false;render()">Cancel</button></div>
+    <div class="muted" style="margin-top:3px">Copy data for Max effort: your question, the XGID and the engine's results so far, for a new chat in the project. Report a flaw: type what was wrong, then paste the copy into a chat there.</div></div>`;
+  return `<div class="xfoot"><div class="row"><button onclick="deepAsk()" style="min-height:30px">${again ? 'Ask a follow-up…' : 'Go deeper…'}</button>${maxBtn('Copy data for Max effort…')}<button onclick="flawAsk()" style="min-height:30px" title="Type what was wrong; the copy goes into a chat in the project">Report a flaw…</button></div>
+    <div class="muted" style="margin-top:3px">${again ? 'Follow-up: Claude sees the answers above and reuses the engine work.' : 'Go deeper: the standard analysis (rollout, 3-ply why, Opus 5.5, two verifiers; a few minutes).'} Copy: your question, the XGID and the engine's results, to paste into a new chat at Max effort.</div></div>`;
 }
 function retryExplain() { if (S.explain && S.explain.abort) S.explain.abort(); delete xcache[S.explain && S.explain.t.key]; openExplain(); }
 function closeExplain() { if (S.explain && S.explain.abort && S.explain.state === 'run') S.explain.abort(); if (S.explain && S.explain.deep) S.explain.deep.forEach((d) => { if (d.state === 'run' && d.abort) { d.abort(); d.state = 'err'; d.err = 'Stopped when you left the explanation.'; } }); S.explain = null; render(); }
@@ -1593,7 +1707,7 @@ function sideExplain() {
     <div class="xbody${x.checking ? ' checking' : ''}" id="xtext"></div>
     ${x.state === 'err' ? `<div class="xfoot close">${x.err} <button style="min-height:28px;margin-left:4px" onclick="retryExplain()">Try again</button> ${maxBtn('Copy data for Max effort')}</div>`
       : x.state === 'run' && x.slow ? `<div class="xfoot close">No reply from Claude yet. If a permission prompt is open, answer it. <button style="min-height:28px;margin-left:4px" onclick="retryExplain()">Try again</button></div>`
-      : x.state === 'run' ? `<div class="xfoot"><span class="status"><span class="run">${x.step}</span></span></div>` : checkFoot(x.check) + (x.by ? `<div class="xfoot muted">Quick explanation by ${x.by}${x.check && x.check.by ? `; checked by ${x.check.by}` : ''}.</div>` : '') + foot + deepFoot()}`;
+      : x.state === 'run' ? `<div class="xfoot"><span class="status"><span class="run">${x.step}</span></span></div>` : checkFoot(x.check) + (x.by ? `<div class="xfoot muted"><b>Quick take</b> by ${x.by}${x.check && x.check.by ? `; checked once by ${x.check.by}` : ''}. A fast first read, not the standard analysis: Go deeper runs the full method (rollout, Opus 5.5, two verifiers).</div>` : '') + foot + deepFoot()}`;
   updateExplainText();
 }
 
@@ -2055,7 +2169,8 @@ try { new ResizeObserver(() => { const r = $('board').getBoundingClientRect(), k
 // cost (your decision's 4-ply cost in the game, or null), err (your error of 0.020 or more), blunder (0.080 or more),
 // label, base (the label without the cost), costTxt and tier (blunder / error / small: the cost's colour)}.
 const RV = { items: (RVX && RVX.items) || [], idx: 0, mode: 'all', view: 'move', follow: true, cache: new Map(), timer: 0, started: false,
-  canExplain: !!(RVX && RVX.explain), bot: (RVX && RVX.botName) || 'Open Sage' };
+  canExplain: !!(RVX && RVX.explain), bot: (RVX && RVX.botName) || 'Open Sage', qx: (RVX && RVX.qx) || null };
+if (RVX && RVX.testRO) { RO_PRESETS.standard.n = RVX.testRO; RO_PRESETS.standard.cubeN = 4 * RVX.testRO; }   // tests: short rollouts
 // Three ways through the game (the user's choice, 2026-11-26): all moves, your errors (0.020 or more), your blunders only
 // (0.080 or more).
 const rvList = () => (RV.mode === 'errors' ? RV.items.filter((x) => x.err) : RV.mode === 'blunders' ? RV.items.filter((x) => x.blunder) : RV.items);
@@ -2158,7 +2273,7 @@ function rvCubePlayed(L) {
 // For Explain and Go deeper: who Blue and White are, and what was played (Blue/White words; the prompt renames them).
 function rvContext() {
   const it = S.rvItem; if (!it) return '';
-  const eng = `${RV.bot}, the engine the user played`, blue = it.who === 'me' ? 'the user' : eng, white = it.who === 'me' ? eng : 'the user';
+  const eng = /^open ?sage/i.test(RV.bot) ? `${RV.bot}, the engine the user played` : `${RV.bot}, the user's opponent`, blue = it.who === 'me' ? 'the user' : eng, white = it.who === 'me' ? eng : 'the user';
   let did = '';
   if (rvCubeView()) did = ` This is the cube decision before Blue's roll; in the game Blue ${S.pos && S.pos.cube.owner === 2 ? 'had no access to the cube and' : 'did not double, then'} rolled ${it.dice[0]}-${it.dice[1]} and played ${it.played.name}.`;
   else if (it.dice && it.played) did = ` In the game Blue played ${it.played.name}.`;
@@ -2167,7 +2282,8 @@ function rvContext() {
     if (it.answer) did += ` and White ${{ Take: 'took', Pass: 'passed', Beaver: 'beavered' }[it.answer.action]}`;
     did += '.';
   }
-  return ` This position is from a game the user played against ${RV.bot}, reviewed afterwards: Blue (on roll) is ${blue}; White is ${white}.${did}`;
+  const names = it.who === 'me' ? `"Blue (you)" and "White (${RV.bot})"` : `"Blue (${RV.bot})" and "White (you)"`;
+  return ` This position is from a game the user played against ${RV.bot}, reviewed afterwards: Blue (on roll) is ${blue}; White is ${white}. Write ${names} at the first mention of each, then the colour alone.${did}${RV.qx && RV.qx.note ? ' ' + RV.qx.note : ''}`;
 }
 function rvMenu() {
   $('menu').innerHTML = `<h3>Review</h3>
@@ -2200,6 +2316,55 @@ function rvMenu() {
   }, { passive: true });
 })();
 function rvHint() { try { if (!localStorage.getItem('bgplay-rv-swipe') && RV.items.some((x) => x.dice)) setTimeout(() => toast('Swipe the list sideways for the cube decision before the roll', 3500), 1500); } catch (e) {} }
+// ------------------------------------------------------------- the Blunder Quiz's Explain (BG Play, 2026-11-28)
+// BG Play opens this page hidden for one quiz position (RVX.qx) and reuses its explanation code: mode 'deeper' runs Go
+// deeper (the project's deep pass on the device, then Claude Opus 5.5 at high effort, two verifiers and one revision) without the
+// quick explanation; mode 'copy' makes only the Copy data for Max effort text. qx.rollout first rolls out a cube
+// decision, as the quiz did. Steps and the streamed text go back through qx.onStep / qx.onText, the result through
+// qx.onDone, a failure through qx.onError(message, copy text); BG Play stops a run with qx.abort().
+async function rvQx() {
+  const X = RV.qx; if (!X || RV.qxRun) return; RV.qxRun = true;
+  const say = (m) => { try { X.onStep(String(m || '')); } catch (e) {} };
+  const until = async (f, ms, what) => { const t0 = Date.now(); while (!f()) { if (RV.qxStop) throw new Error('Stopped'); if (Date.now() - t0 > ms) throw new Error(what); await new Promise((r) => setTimeout(r, 150)); } };
+  let x = null, poll = 0;
+  X.abort = () => { RV.qxStop = true; try { if (x) x.deep.forEach((d) => d.abort && d.abort()); } catch (e) {} };
+  const copy = () => { try { return S.explain ? maxEffortText(X.q || '') : ''; } catch (e) { return ''; } };
+  X.copyNow = copy;                                         // Copy data for Max effort while it runs: what's done so far
+  try {
+    say('Analysing the position on this device (1- to 4-ply)…');
+    await until(() => engineState === 'error' || (S.res && !S.res.waiting && (S.res.done || S.res.error)), 300000, 'The analysis took too long');
+    if (engineState === 'error') throw new Error(engineErr || 'The engine failed to start');
+    if (S.res.error) throw new Error(S.res.error);
+    if (S.res.kind === 'checker' && S.res.plays.length < 2) throw new Error('This roll has only one legal play');
+    if (S.res.kind === 'checker') { RV.follow = true; rvSync(); pickPreview(); }      // the game's play is the one explained
+    if (X.mode === 'deeper' && X.rollout && S.res.kind !== 'checker' && S.pos.cube.owner !== 2) {
+      say('Rolling out the cube decision on this device, as the quiz did…');
+      S.roPreset = 'standard'; await startRollout();
+      if (RV.qxStop) throw new Error('Stopped');
+      if (!(S.res.rollout && S.res.rollout.done)) throw new Error('The rollout stopped');
+    }
+    await until(() => RULES && METHOD, 30000, 'The explanation rules did not load');
+    say('Gathering the facts on this device…');
+    const t = explainTarget();
+    const prompt = nameSwap(S.res.kind === 'checker' ? promptChecker(t, await gatherChecker(t)) : promptCube(t, await gatherCube()));
+    if (RV.qxStop) throw new Error('Stopped');
+    x = S.explain = { t, text: '', by: '', check: null, prompt, deep: [], state: 'done', step: '', err: '', qDraft: X.q || '' };
+    if (X.mode === 'copy') { X.onDone({ title: t.title, copy: copy() }); return; }
+    if (!sampleFn) throw new Error('Claude is not available to this tile here');
+    let lastStep = '', lastText = '';
+    poll = setInterval(() => { const d = x.deep[0]; if (!d) return; if (d.step !== lastStep) { lastStep = d.step; say(d.step); } if (d.text && d.text !== lastText) { lastText = d.text; try { X.onText(d.text); } catch (e) {} } }, 300);
+    await runDeeper();
+    clearInterval(poll);
+    const d = x.deep[0];
+    if (!d || d.state !== 'done') throw new Error((d && d.err) || 'The deeper analysis did not finish');
+    const c = d.check, ck = c ? { failed: !!c.failed, by: String(c.by || ''), errors: (c.errors || []).map((e) => ({ claim: String(e.claim || ''), fix: String(e.fix || ''), why: String(e.why || '') })) } : null;
+    if (ck && c.v === 2) Object.assign(ck, { v: 2, n: c.n || 0, wrong: c.wrong || 0, logic: c.logic || 0, revised: !!c.revised, factsFailed: !!c.factsFailed, logicFailed: !!c.logicFailed });
+    X.onDone({ title: t.title, md: String(d.text || ''), by: String(d.by || ''), model: d.model || null, tier: d.tier || null, method: d.method || null, check: ck, tools: d.tools || 0, copy: copy() });
+  } catch (e) {
+    clearInterval(poll);
+    try { X.onError(String((e && e.message) || e), copy()); } catch (e2) {}
+  }
+}
 document.addEventListener('keydown', (ev) => {
   if (document.querySelector('.ov.open') || S.explain || (ev.target && /INPUT|TEXTAREA/.test(ev.target.tagName))) return;
   if (ev.key === 'ArrowRight') { rvGo(1); ev.preventDefault(); } else if (ev.key === 'ArrowLeft') { rvGo(-1); ev.preventDefault(); } else if (ev.key === 'Escape') rvClose();

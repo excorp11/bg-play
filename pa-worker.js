@@ -108,6 +108,10 @@ function facts(after) {
 }
 // White's best reply (chosen at 1-ply, as in replyRows) to each of its 21 rolls after one play: shots are not hits,
 // so count the rolls on which that reply really hits a Blue blot (and hits two), and the rolls on which White dances.
+// The engine lists a roll with no legal play as one "play" that leaves the board as it is. For the replies that is no
+// play at all: a dance when a checker is on the bar (found by the parity test with bgkit, 2026-11-28: until then a
+// dancing roll was shown as the play "?" and never counted as a dance).
+const noPlay = (ms, b) => !ms.length || (ms.length === 1 && ms[0].b.every((v, i) => v === b[i]));
 function replyHits(after, g) {
   const blots = []; for (let p = 1; p <= 24; p++) if (after[p] === 1) blots.push(p);
   if (!blots.length && !after[0]) return null;
@@ -115,7 +119,7 @@ function replyHits(after, g) {
   let one = 0, two = 0, dance = 0;
   for (const r of ROLLS) {
     const ms = E.moves(opp, r[0], r[1], go), w = W(r);
-    if (!ms.length) { if (opp[25] > 0) dance += w; continue; }
+    if (noPlay(ms, opp)) { if (opp[25] > 0) dance += w; continue; }
     const nb = ms[0].b; let h = 0;
     for (const p of blots) if (nb[25 - p] >= 0) h++;
     if (h) { one += w; rolls.push(rollStr(r)); }
@@ -138,11 +142,11 @@ function replyRows(after, g, ply = 2, rolls = ROLLS) {
     let eq, nb, dance = false, move = '(no move)';
     // The reply is chosen at 1-ply; the position after it is valued at `ply` (2 for the quick pass, 3 for the deep pass).
     if (!ms.length) { nb = opp; dance = opp[25] > 0; eq = E.cube(after, ply, g).equity_nd; }
-    else { nb = ms[0].b; eq = -E.evalN(opp, nb, ply, go).e; }
+    else { nb = ms[0].b; eq = -E.evalN(opp, nb, ply, go).e; if (noPlay(ms, opp)) dance = opp[25] > 0; }
     const hits = [], pointed = [], lands = [];
     for (const p of mineBefore) if (nb[25 - p] >= 0) { hits.push(p); if (nb[25 - p] >= 2) pointed.push(p); }
     for (let q = 13; q <= 24; q++) if (nb[q] > Math.max(opp[q], 0)) lands.push(25 - q);
-    if (ms.length) move = mirror(notation(opp, nb, r[0], r[1]));
+    if (!noPlay(ms, opp)) move = mirror(notation(opp, nb, r[0], r[1]));
     const ours = flip(nb);
     rows[rollStr(r)] = { w: W(r), eq, move, hits, pointed, lands, dance, blue_shots_next: shotsAt(ours) };
   }
@@ -197,7 +201,7 @@ function whyGroup(A, B, ply) {
 function nextRoll(after, g) {
   let any = 0; const by = {};
   for (const r of ROLLS) {
-    const ms = E.moves(after, r[0], r[1], g); if (!ms.length) continue;
+    const ms = E.moves(after, r[0], r[1], g); if (noPlay(ms, after)) continue;
     const nb = ms[0].b, made = [];
     for (let p = 1; p <= 24; p++) if (nb[p] >= 2 && after[p] < 2) made.push(p);
     if (made.length) { any += W(r); made.forEach((p) => { by[p] = (by[p] || 0) + W(r); }); }

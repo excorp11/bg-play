@@ -360,6 +360,7 @@
     };
     await Promise.all(Array.from({ length: Math.min(lanes, todo.length) }, async () => { while (todo.length && !halt && !RO.yield) await one(todo.shift()); }));
     if (halt || RO.yield || want.some((x) => !done[x.t + ':' + x.k])) return null;
+    if ((TR.docs.get(r.id) || {}).rv) { delete RO.cache[r.id]; roSave(); return null; }     // the review's costs came meanwhile: they stay
     const decs = r.decs.map((x) => done[x.t + ':' + x.k] || x);
     delete RO.cache[r.id]; roSave();
     return { ...r, decs, you: sumsRec(decs), lvl: 'ro', ro: { at: now(), n: want.length, games: RO.n, cube: RO.cubeN } };
@@ -401,6 +402,48 @@
     }
     for (const k of ['lost', 'lostM', 'lostC']) s[k] = r4(s[k]);
     return s;
+  }
+  // ------------------------------------------------------------- a full review's costs (the user's request, 2026-11-28)
+  // A game with a full review has two sets of rolled-out costs, this device's and the review's, a few tenths of ER
+  // apart because each rollout meets its own dice. The review's are the record. When a saved game's review brings its
+  // decisions (the field review_costs of games/<id>, written by the review from `bgkit.py er --json`: every decision of
+  // yours with its cost and whether it counts), each record of that game takes the review's cost and counting for the
+  // decisions the two share (matched by turn and kind), keeps its own cost as cd, and is marked rv; a record not yet
+  // rolled out here no longer needs to be. Progress and the review then show the same error rate.
+  const ADOPT = new Map();
+  function adopt(e, costs) {
+    if (!e || !e.id || !costs) return;
+    ADOPT.set(e.id, { id: e.id, kind: e.kind, costs });
+    tryAdopt();
+  }
+  function tryAdopt() {
+    if (!TR.loaded) return;
+    for (const [key, a] of [...ADOPT]) {
+      let list; try { list = typeof a.costs === 'string' ? JSON.parse(a.costs) : a.costs; } catch (err) { ADOPT.delete(key); continue; }
+      const decs = list && Array.isArray(list.decisions) ? list.decisions : null;
+      if (!decs) { ADOPT.delete(key); continue; }
+      const stamp = `${list.n}:${list.total}`, games = new Map();
+      for (const d of decs) { if (!games.has(d.g)) games.set(d.g, new Map()); games.get(d.g).set(`${d.t}:${d.k}`, d); }
+      let missing = false;
+      for (const [g, m] of games) {
+        const id = a.kind === 'match' ? `${a.id}-g${g}` : a.id, r = TR.docs.get(id);
+        if (!r || r.v !== V || !Array.isArray(r.decs)) { missing = true; continue; }
+        if (r.rv && r.rv.stamp === stamp) continue;
+        const rec = JSON.parse(JSON.stringify(r)); let n = 0;
+        for (const d of rec.decs) {
+          const x = m.get(`${d.t}:${d.k}`); if (!x) continue;
+          if (d.cd == null) d.cd = d.c;
+          d.c = Math.max(0, +x.c || 0); d.n = x.n ? 1 : 0; n++;
+          if (d.k === 'M') { if (x.b) d.b = String(x.b); } else if (d.c < 0.0005) d.b = d.p; else if (d.b === d.p && x.b) d.b = String(x.b);
+          if (Array.isArray(d.top)) for (const t of d.top) if (t.m === d.p) t.c = r4(d.c);
+        }
+        if (!n) continue;
+        rec.you = sumsRec(rec.decs); rec.lvl = 'ro'; rec.rv = { stamp, at: new Date().toISOString(), n, er: list.er };
+        delete RO.cache[rec.id]; roSave();
+        store(rec);
+      }
+      if (!missing) ADOPT.delete(key);
+    }
   }
   // For the end panel, the review and the Full reviews list: a game's record, its costs once rolled out, a saved game's ER.
   const recIdOf = (gm, M) => (gm.rules.type === 'match' && M ? `${M.id}-g${gm.n}` : gm.id);
@@ -553,7 +596,7 @@
         const m = new Map(), pend = [];
         for (const d of snap.docs) { const x = d.data(); if (x && x.v === V) m.set(d.id, x); else if (x && x.pending === 1 && typeof x.games === 'string') pend.push([d.id, x]); }
         for (const r of TR.out) m.set(r.id, r);
-        TR.docs = m; TR.loaded = true; TR.dbErr = '';
+        TR.docs = m; TR.loaded = true; TR.dbErr = ''; tryAdopt();
         for (const [id, x] of pend) enqueueExt(id, x);
         flush(); scan(); paint(); roKick();
         if (window.BQ) BQ.refresh();               // the Blunder Quiz takes the new blunders
@@ -958,5 +1001,5 @@
     let rz = 0; window.addEventListener('resize', () => { if (!isOpen()) return; cancelAnimationFrame(rz); rz = requestAnimationFrame(hookChart); });   // turning the phone: the chart takes the new width
   }
   window.PG = { init, setDb, kick, gameOver, keepMatch, enqueueFile, scan, open, close, setView, metric, vals: (o) => { TR.view.vals = !!o; }, review, endState, isTracked: tracked, posType, TYPES, KINDS, COL, METRICS,
-    recOf, costsFor, erOf, setRoom, _dv: DV, _dvLeader: dvLeader, _dvMine: dvMine, _dvOther: dvOther, _state: TR, _ro: RO, _roWants: roWants, _roKick: roKick, _agg: agg, _series: seriesOf, _metricOf: metricOf, _record: record, _fileGames: fileGames };
+    recOf, costsFor, erOf, adopt, setRoom, _dv: DV, _dvLeader: dvLeader, _dvMine: dvMine, _dvOther: dvOther, _state: TR, _ro: RO, _roWants: roWants, _roKick: roKick, _agg: agg, _series: seriesOf, _metricOf: metricOf, _record: record, _fileGames: fileGames };
 })();

@@ -770,6 +770,11 @@ function drawBoard() {
     return t;
   };
   s += tray(offBot, true, false) + tray(offMe, false, true);
+  // what the board is being played for (the user's request, 2026-11-28; the analyzer draws the same tag): the middle of the
+  // side tray in landscape, the free end of Open Sage's strip in portrait
+  const tag = gameTag();
+  if (!G.port) s += tag.map((t, i) => `<text class="gtag" x="${tx}" y="${G.mid + 4 + (i - (tag.length - 1) / 2) * 13}" font-size="${t.length <= 3 ? 12 : t.length === 4 ? 10.5 : t.length === 5 ? 9.5 : 8.5}" font-weight="700" text-anchor="middle" fill="#efe6d2" opacity=".92">${t}</text>`).join('');
+  else s += `<text class="gtag" x="${S.set.mirror ? G.xR - 3 : G.xL + 3}" y="${G.trayY.bot + G.th / 2 + 4}" font-size="10.5" font-weight="700" text-anchor="${S.set.mirror ? 'end' : 'start'}" fill="#efe6d2" opacity=".92">${tag.join(' ')}</text>`;
   // arrows: Open Sage's last move (or a reviewed decision's plays)
   const v = S.ui.view;
   if (v && v.arrows) for (const a of v.arrows) s += arrowsSvg(a.steps, a.mine, a.colour, a.before);
@@ -1002,6 +1007,15 @@ let statusText = '';
 function status(t) { statusText = t; }
 function toast(t, ms = 2000) { const el = $('toast'); el.textContent = t; el.classList.add('show'); clearTimeout(S.ui.toastT); S.ui.toastT = setTimeout(() => el.classList.remove('show'), ms); }
 function renderAll() { drawBoard(); renderSide(); }
+// The board's game tag: CASH, or the match score (yours first) and its length, C in the Crawford game. The Blunder
+// Quiz's position carries its own rules and score, so its tag is the position's game, not the game that is waiting.
+function gameTag() {
+  const gm = S.game, r = gm && gm.rules;
+  if (!r) return S.set.type === 'match' && S.match ? [`${S.match.score.me}–${S.match.score.bot}`, `to ${S.match.length}`] : ['CASH'];
+  if (r.type !== 'match') return ['CASH'];
+  const sc = (String(gm.id || '').startsWith('quiz-') ? gm.score : null) || (S.match && S.match.score) || gm.score || { me: 0, bot: 0 };
+  return [`${sc.me || 0}–${sc.bot || 0}`, `to ${r.length}${gm.crawford ? ' C' : ''}`];
+}
 function scoreLine() {
   const gm = atHome() ? null : S.game;
   if (S.set.type === 'match' && S.match) {
@@ -1352,7 +1366,11 @@ function rvClaude() {
   sample.limits = async () => { const f = await get(); return f && f.limits ? plain(await f.limits()) : { images: false }; };
   return { use: async (name) => (name === 'sample' && (await get()) ? sample : null) };
 }
-async function showReview(items, title, at, opp) {
+// qx (the Blunder Quiz's Explain, 2026-11-28): the same page, hidden, for one quiz position: Go deeper's analysis or the
+// Copy data for Max effort text, reported through qx's callbacks (review.js rvQx). The game's engine stops meanwhile, as
+// for a review, and comes back with closeReview().
+async function showReview(items, title, at, opp, qx) {
+  if (!qx && $('rvFrame') && $('rvFrame').classList.contains('qx') && window.BQ) BQ.xCancel();     // a review stops the quiz's explanation
   // The review's script goes into the frame inline, and its engine workers are made by this page (BGP_RV.worker): a frame
   // written with document.write isn't served by the offline app's service worker, so anything it fetched itself (its
   // script, a worker, the engine a worker loads) would fail offline. Fetched from here, they come from the device.
@@ -1362,13 +1380,16 @@ async function showReview(items, title, at, opp) {
     const tag = '<script src="review.js"></script>';
     if (!h.includes(tag)) throw new Error('review.html has no script tag');
     html = h.replace(tag, () => '<script>' + j.replace(/<\/(script)/gi, '<\\/$1') + '</script>');
-  } catch (err) { toast('The review page didn\'t load: ' + (err.message || err), 4000); return; }
-  closeMenu(); driveToken++; poolGen++;
-  const pool = ENG.pool; ENG.pool = null; ENG.state = 'review'; if (pool) pool.terminate();
+  } catch (err) { if (qx) throw err; toast('The review page didn\'t load: ' + (err.message || err), 4000); return; }
+  if (!qx) closeMenu();
+  driveToken++; poolGen++;
+  const pool = ENG.pool; ENG.pool = null; ENG.state = 'review'; ENG.msg = qx ? 'The engine is working on the explanation' : ''; if (pool) pool.terminate();
   window.BGP_RV = { items, title, at: at || null, target: TARGET, explain: TARGET === 'tile', claude: TARGET === 'tile' ? rvClaude() : null,
     weights: ENG.weights, manifest: ENG.manifest, book: BOOK, workers: RV_WORKERS, opts: { swapColour: !!S.set.swapColour, mirror: !!S.set.mirror },
-    botName: opp || 'Open Sage', close: closeReview, worker: () => { const w = new Worker('pa-worker.js'); RVW.push(w); return w; } };
+    botName: opp || 'Open Sage', close: closeReview, worker: () => { const w = new Worker('pa-worker.js'); RVW.push(w); return w; },
+    qx: qx || null, testRO: window.BGP_TEST_RO || 0 };
   const f = document.createElement('iframe'); f.id = 'rvFrame'; f.title = title; f.setAttribute('allow', 'clipboard-write');
+  if (qx) { f.className = 'qx'; f.setAttribute('aria-hidden', 'true'); f.tabIndex = -1; }     // hidden: the quiz shows the result
   document.body.appendChild(f);
   const d = f.contentDocument; d.open(); d.write(html); d.close();
   const th = document.documentElement.getAttribute('data-theme'); if (th) d.documentElement.setAttribute('data-theme', th);
@@ -1539,6 +1560,8 @@ function watchReviews() {
         if (!e) { S.saved.push({ id: d.id, kind: x.kind, title: x.title, mat: x.mat, ply: x.ply, result: x.result, er: x.er, created: Date.parse(x.created) || Date.now(), status: 'sent' }); changed = true; continue; }
         const st = x.status === 'done' ? 'done' : x.status === 'running' ? 'reviewing' : x.status === 'error' ? 'error' : e.status === 'sending' ? 'sent' : e.status;
         if (st !== e.status || x.review !== e.review) { e.status = st; e.review = typeof x.review === 'string' && x.review.startsWith('https://') ? x.review : e.review; e.reviewEr = x.review_er; e.err = x.error; changed = true; }
+        // a finished review brings its rolled-out costs: Progress takes them, so both show one error rate
+        if (st === 'done' && x.review_costs && window.PG && PG.adopt) PG.adopt({ id: d.id, kind: x.kind || e.kind }, x.review_costs);
       }
       if (changed) { S.saved.sort((a, b) => b.created - a.created); save(); renderAll(); if (S.ui.menu) renderMenu(); if (window.PG) PG.scan(); }
     }, () => { watchReviews.on = false; });
