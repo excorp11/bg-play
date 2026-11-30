@@ -106,13 +106,51 @@ function facts(after) {
   return { ...structure(after), shots: s.n, shot_rolls: s.rolls, shots_per_blot: s.per, hitting_rolls_per_blot: s.perRolls,
     shots_saved_by_duplication: s.duplicated, ...(en ? { white_entering: en } : {}) };
 }
-// White's best reply (chosen at 1-ply, as in replyRows) to each of its 21 rolls after one play: shots are not hits,
-// so count the rolls on which that reply really hits a Blue blot (and hits two), and the rolls on which White dances.
+// The best play at `pick`-ply for a roll. With pick 1 it is the 1-ply best (e at 1-ply). Deeper (the deep pass: pick 3)
+// the plays are screened first, as the engine itself does when it has to choose a move: the 1-ply ranking keeps at
+// most REPLY_SCREEN.n plays, each within REPLY_SCREEN.gap of its best (8 within 0.16: the engine's "normal" filter);
+// each of those is valued at `pick`-ply and the best of them is the play; equal equities are separated by the cubeless
+// equity. The safeguard: when the deeper values move those plays apart by more than REPLY_SCREEN.spread against their
+// 1-ply values (the largest change minus the smallest: the 1-ply ranking is not to be trusted there), the wider list
+// is valued too (16 within 0.32: the engine's "large" filter). Returns {b, e} (e = the mover's equity at `pick`-ply),
+// or null when the roll has no legal play.
+// The project's toolkit applies the same rule (bgkit's _best_play), so a tile and a chat choose the same reply and
+// count the same hits; the parity test checks it roll by roll.
+// The user's decisions: 2026-11-28, the deep pass chooses each reply at 3-ply; 2026-11-29, "top 8 within .16", then
+// the safeguard "for the extra 6%". Before that every legal reply was valued at 3-ply (as bgsage's checker_play
+// does), about five times the work. On 85 of the user's positions (170 plays, 72,214 replies) the screen chooses
+// another reply on 20 rolls of 6,120 and changes no play's count of hitting rolls; the safeguard is for wild
+// positions, where on the parity test's opening plays one screened reply was 0.23 worse than the best
+// (claude/reply-screen-test-2026-11-29.md).
+const REPLY_SCREEN = { n: 8, gap: 0.16, spread: 0.12, wide: { n: 16, gap: 0.32 } };
+const cubeless = (p) => 2 * p[0] - 1 + p[1] - p[3] + p[2] - p[4];
+function bestAt(board, ms, pick, g) {
+  if (noPlay(ms, board)) return null;
+  if (!(pick >= 2)) return { b: ms[0].b, e: ms[0].e };
+  // the 1-ply ranking: cubeful equity, then cubeless equity, then the engine's own order
+  const order = ms.length > 1 ? ms.map((m, i) => ({ m, i, c: cubeless(m.p) })).sort((x, y) => y.m.e - x.m.e || y.c - x.c || x.i - y.i).map((o) => o.m) : ms;
+  const take = (n, gap) => { let k = 0; while (k < order.length && k < n && order[0].e - order[k].e < gap) k++; return k; };
+  let best = null, lo = Infinity, hi = -Infinity, done = 0;
+  const value = (upTo) => {
+    for (; done < upTo; done++) {
+      const m = order[done], v = E.evalN(board, m.b, pick, g), c = cubeless(v.p);
+      lo = Math.min(lo, v.e - m.e); hi = Math.max(hi, v.e - m.e);
+      if (!best || v.e > best.e || (v.e === best.e && c > best.c)) best = { b: m.b, e: v.e, c };
+    }
+  };
+  const first = take(REPLY_SCREEN.n, REPLY_SCREEN.gap);
+  value(first);
+  if (first > 1 && hi - lo > REPLY_SCREEN.spread) value(take(REPLY_SCREEN.wide.n, REPLY_SCREEN.wide.gap));
+  return best;
+}
+// White's best reply to each of its 21 rolls after one play (chosen at `pick`-ply: 1 in the quick pass, 3 in the deep
+// pass): shots are not hits, so count the rolls on which that reply really hits a Blue blot (and hits two), and the
+// rolls on which White dances.
 // The engine lists a roll with no legal play as one "play" that leaves the board as it is. For the replies that is no
 // play at all: a dance when a checker is on the bar (found by the parity test with bgkit, 2026-11-28: until then a
 // dancing roll was shown as the play "?" and never counted as a dance).
 const noPlay = (ms, b) => !ms.length || (ms.length === 1 && ms[0].b.every((v, i) => v === b[i]));
-function replyHits(after, g) {
+function replyHits(after, g, pick = 1) {
   const blots = []; for (let p = 1; p <= 24; p++) if (after[p] === 1) blots.push(p);
   if (!blots.length && !after[0]) return null;
   const opp = flip(after), go = swapG(g), rolls = [];
@@ -120,12 +158,12 @@ function replyHits(after, g) {
   for (const r of ROLLS) {
     const ms = E.moves(opp, r[0], r[1], go), w = W(r);
     if (noPlay(ms, opp)) { if (opp[25] > 0) dance += w; continue; }
-    const nb = ms[0].b; let h = 0;
+    const nb = bestAt(opp, ms, pick, go).b; let h = 0;
     for (const p of blots) if (nb[25 - p] >= 0) h++;
     if (h) { one += w; rolls.push(rollStr(r)); }
     if (h >= 2) two += w;
   }
-  return { rolls_of_36_where_it_hits: one, rolls_of_36_where_it_hits_two_blots: two, rolls_of_36_where_white_dances: dance, hitting_rolls: rolls };
+  return { reply_chosen_at: `${pick >= 2 ? pick : 1}-ply`, rolls_of_36_where_it_hits: one, rolls_of_36_where_it_hits_two_blots: two, rolls_of_36_where_white_dances: dance, hitting_rolls: rolls };
 }
 // What the play itself changed: Blue's points made and given up, White checkers sent to the bar.
 function changes(b0, b1) {
@@ -134,15 +172,17 @@ function changes(b0, b1) {
   return { points_made: made, points_given_up: broken, white_checkers_hit: Math.max(0, b1[0] - b0[0]) };
 }
 // The opponent's best reply to each of its 21 rolls after the mover's play, and the mover's equity after it.
-function replyRows(after, g, ply = 2, rolls = ROLLS) {
+function replyRows(after, g, ply = 2, rolls = ROLLS, pick = 1) {
   const opp = flip(after), go = swapG(g), rows = {};
   const mineBefore = []; for (let p = 1; p <= 24; p++) if (after[p] === 1) mineBefore.push(p);
   for (const r of rolls) {
     const ms = E.moves(opp, r[0], r[1], go);
     let eq, nb, dance = false, move = '(no move)';
-    // The reply is chosen at 1-ply; the position after it is valued at `ply` (2 for the quick pass, 3 for the deep pass).
+    // The reply is chosen at `pick`-ply (1 in the quick pass; 3 in the deep pass, among the screened replies: bestAt)
+    // and the position after it is valued at `ply` (2 in the quick pass, 3 in the deep pass).
     if (!ms.length) { nb = opp; dance = opp[25] > 0; eq = E.cube(after, ply, g).equity_nd; }
-    else { nb = ms[0].b; eq = -E.evalN(opp, nb, ply, go).e; if (noPlay(ms, opp)) dance = opp[25] > 0; }
+    else if (noPlay(ms, opp)) { nb = ms[0].b; eq = -E.evalN(opp, nb, ply, go).e; dance = opp[25] > 0; }
+    else { const best = bestAt(opp, ms, pick, go); nb = best.b; eq = pick >= 2 && pick === ply ? -best.e : -E.evalN(opp, nb, ply, go).e; }
     const hits = [], pointed = [], lands = [];
     for (const p of mineBefore) if (nb[25 - p] >= 0) { hits.push(p); if (nb[25 - p] >= 2) pointed.push(p); }
     for (let q = 13; q <= 24; q++) if (nb[q] > Math.max(opp[q], 0)) lands.push(25 - q);
@@ -368,7 +408,7 @@ self.onmessage = async (ev) => {
           f = { no_contact: true, pips: st.pips, opp_pips: st.opp_pips, checkers_on_1to3: st.checkers_on_1to3, gaps_on_points_4_to_6: [4, 5, 6].filter((q) => a[q] <= 0), checkers_left: left(a) };
         } else {
           f = { ...(m.before ? { play_changes: changes(m.before, a) } : {}), ...facts(a), next_roll: nextRoll(a, m.g) };
-          const rh = replyHits(a, m.g); if (rh) f.white_best_reply = rh;
+          const rh = replyHits(a, m.g, m.pick); if (rh) f.white_best_reply = rh;
         }
         // Bear-offs: Blue's next turn from this position, and White's turn that comes first.
         const bo = bearCounts(a), wo = bearCounts(flip(a));
@@ -378,7 +418,7 @@ self.onmessage = async (ev) => {
       case 'bear': result = m.boards.map((x) => bearCounts(x)); break;
       case 'why': result = whyCompare(m.best, m.other, m.g); break;
       // Deep pass: White's replies for some of the rolls at a given depth (split across workers), then grouped.
-      case 'replyRows': result = replyRows(m.after, m.g, m.ply, m.rolls); break;
+      case 'replyRows': result = replyRows(m.after, m.g, m.ply, m.rolls, m.pick); break;
       case 'whyGroup': result = whyGroup(m.A, m.B, m.ply); break;
       case 'cubeRows': result = cubeRows(m.board, m.rolls, m.g); break;
       default: throw new Error('unknown command ' + m.cmd);

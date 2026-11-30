@@ -16,7 +16,7 @@
     ['backgame', 'Back games'], ['bearin', 'Bear-in, bear-off and races'], ['closing', 'Closing out'], ['gammon', 'Saving the gammon'], ['cube', 'Cube'], ['other', 'Other']];
   const DEF = { errors: false, kind: [], types: [], kinds: [], themes: [], wrong: false, od: false, odq: null, odh: [] };
   const Q = { db: null, docs: new Map(), static: [], loaded: false, err: '', open: false, stash: null, cur: null, F: null, sess: {}, th: {}, stc: {}, qcache: null, od: null,
-    xd: new Map(), xl: {}, xnodb: new Set() };   // explanations: qexp/<id> as read (null: none; undefined: loading; xnodb: read before the
+    xd: new Map(), xl: {}, xq: {}, xnodb: new Set() };   // explanations: qexp/<id> as read (null: none; undefined: loading; xnodb: read before the
                                                  // database came), and a copy kept in the browser (xl, without the copy text)
   const r3 = (x) => Math.round(x * 1000) / 1000;
   const band = (c) => { const v = r3(Math.max(0, c)); return v >= BLUN ? 'blunder' : v >= OK ? 'error' : v > 0 ? 'close' : 'best'; };
@@ -560,16 +560,94 @@
     Promise.resolve().then(() => Q.db.doc('qexp/' + id).set(doc)).then(() => { if (Q.xl[id] && Q.xl[id].unsaved) { delete Q.xl[id].unsaved; jset(KX, Q.xl); } })
       .catch((e) => { Q.err = 'Saving the explanation: ' + (e.code || e.message || e); xKeep(id, doc, true); });
   }
+  // Kept from the review page (the user's request, 2026-11-29: "it should be saved to the quiz to avoid wasting that
+  // effort"). A Medium or High made on the review page for one of the quiz's positions is kept as the quiz's own would
+  // be, so Explain shows it instead of making it again. recs: the review's game numbers -> Progress record ids; it: the
+  // review's item ("game:turn:kind"); r: what the review page handed over (app.js BGP_RV.keep). Kept only when the
+  // position is a quiz question now, the explanation is about the game's own decision and agrees with the quiz on the
+  // best play or action, and nothing better is stored: a full review's section stays, and a High is not replaced by a
+  // Medium. Resolves to 'kept', or to the reason it was not.
+  const XRANK = { medium: 1, high: 2 };
+  // What a kept Medium or High is about, stored with it as `dec` (2026-11-29): the play explained and the best play as
+  // the analysis page had them after its deep pass (names, and each play's position as the XGID's position field from
+  // the side on roll), or the best cube action for your decision; and the colour the text gives you. A full game review
+  // uses it to tell whether this kept High is the analysis of its own decision, and then uses it as that error's section
+  // instead of writing another (claude/game-reviews-howto.md; src/quiz_explain.py --kept).
+  const pkey = (b) => { const enc = (n, up) => (n === 0 ? '-' : String.fromCharCode((up ? 64 : 96) + n)); let s = enc(b[0], false); for (let p = 1; p <= 24; p++) s += b[p] > 0 ? enc(b[p], true) : enc(-b[p], false); return s + enc(b[25], true); };
+  function xDec(q, d) {
+    if (!d) return null;
+    const you = String(d.userName || '');
+    if (q.k === 'M') return Array.isArray(d.bestB) && Array.isArray(d.playedB) && d.bestB.length === 26 && d.playedB.length === 26
+      ? { kind: 'checker', played: String(d.played || q.p || ''), best: String(d.best || ''), playedKey: pkey(d.playedB), bestKey: pkey(d.bestB), you } : null;
+    const best = String(('TPB'.includes(q.k) ? d.opp : d.you) || '');
+    return best ? { kind: 'cube', played: String(q.p || ''), best, you } : null;
+  }
+  // The quiz's question for a review item, when the review page and the quiz agree on the decision (the game's own play
+  // and the same best play, or the same cube action); else the reason there is none.
+  function xReviewQ(recs, it, r) {
+    const [g, t, k] = String((it && it.id) || '').split(':'), rec = recs && recs[g];
+    if (!rec || !r) return 'no';
+    const q = questions().find((x) => x.id === `p-${rec}-${t}${k}`);
+    if (!q) return 'not a quiz position';
+    const P = setup(q), same = (a, b) => !!a && !!b && a.length === b.length && a.every((v, i) => v === b[i]);
+    if (q.k === 'M') {
+      if (r.kind !== 'checker') return 'no';
+      const mine = playOf(P, q.p), best = playOf(P, q.top && q.top[0] ? q.top[0].m : q.b);
+      if (!mine || !same(mine.board, r.playedB)) return 'another play';
+      if (!best || !same(best.board, r.bestB)) return 'another best play';
+    } else {
+      if (r.kind !== 'cube') return 'no';
+      if (String(q.b || '') !== String(('TPB'.includes(q.k) ? r.opp : r.you) || '')) return 'another action';
+    }
+    return q;
+  }
+  // qexp/<id> read again if it was first read before the database was connected
+  const xLoad = (q) => { if (Q.db && Q.xnodb.has(q.id) && Q.xd.get(q.id) !== undefined) Q.xd.delete(q.id); return Promise.all([xLoadFile(), xGetP(q)]); };
+  async function keepFromReview(recs, it, r) {
+    if (!r || !r.md || !XRANK[r.level]) return 'no';
+    const q = xReviewQ(recs, it, r);
+    if (typeof q === 'string') return q;
+    await xLoad(q);
+    const cur = Q.xd.get(q.id) || Q.xl[q.id] || null, X = xOf(q);
+    if (X.kind === 'review') return 'the full review is kept';
+    if (X.kind === 'deeper' && (XRANK[X.level] || 2) > XRANK[r.level]) return 'a higher level is kept';
+    xSave(q, { kind: 'deeper', from: 'review', at: new Date().toISOString(), md: String(r.md), by: r.by || '', model: r.model || null, tier: r.tier || null,
+      effort: r.level, level: r.level, secs: Math.round(+r.secs || 0), timing: Array.isArray(r.timing) ? r.timing.map((x) => ({ n: String(x[0]), s: +x[1] || 0 })) : null,
+      toolSecs: r.toolSecs || null, method: r.method || null, check: r.check || null, tools: r.tools || 0, title: r.title || '', copy: r.copy || (cur && cur.copy) || '', dec: xDec(q, r) });
+    if (Q.cur && Q.cur.q === q) paint();
+    return 'kept';
+  }
+  // The other way round (the user's rule, 2026-11-29: "if a high already exists in the database, reuse it in the review.
+  // The high explanation should always be the same for a review, the blunder/error quiz, and in-tile runs"): what the
+  // quiz would show for a review item's decision, for the review page to show instead of asking Claude again
+  // (app.js BGP_RV.kept). The same sources in the same order as the quiz's own Explain (xOf): a full game review's
+  // section, else the kept Medium or High, each by the current method only. Resolves to null when nothing is kept, or
+  // when the review page and the quiz don't agree on the decision.
+  async function keptForReview(recs, it, r) {
+    const q = xReviewQ(recs, it, r);
+    if (typeof q === 'string') return null;
+    await xLoad(q);
+    const X = xOf(q);
+    if (X.kind === 'review') {
+      const v = X.rev || {};
+      return { kind: 'review', md: String(X.md || ''), h: String(X.h || ''), n: X.n || 1, other: !!X.other,
+        rev: { title: v.title || '', date: v.date || '', time: v.time || '', link: v.link || '', model: v.model || '', effort: v.effort || '', method: v.method || '', cm: !!v.cm, note: v.note || '' } };
+    }
+    if (X.kind === 'deeper') return { kind: 'deeper', md: String(X.md || ''), level: XRANK[X.level] ? X.level : 'high', by: X.by || '', method: X.method || '', check: X.check || null,
+      secs: +X.secs || 0, timing: Array.isArray(X.timing) ? X.timing : null, toolSecs: X.toolSecs || null, tools: X.tools || 0, at: X.at || '', from: X.from === 'review' ? 'review' : 'quiz' };
+    return null;
+  }
   function xHint(q) {
     const X = xOf(q);
     if (Q.cur && Q.cur.q === q && Q.cur.xrun && Q.cur.xrun.mode === 'deeper') return 'Claude is analysing this position: Explain shows it as it comes.';
     return X.kind === 'review' ? 'Explain: this position\'s analysis from its full game review.'
       : X.kind === 'deeper' ? 'Explain: Claude\'s analysis of this position, kept from an earlier pass.'
-      : X.kind === 'none' ? (xOld(q) ? 'Explain: this position\'s earlier explanation was made before the current method, so Claude (Opus 5.5, high effort, two verifiers) makes it again: several minutes, and it uses your Claude usage. It\'s kept for later passes.'
-        : 'Explain: Claude (Opus 5.5, high effort, two verifiers) analyses this position, as Go deeper does: several minutes, and it uses your Claude usage. It\'s kept for later passes.')
+      : X.kind === 'none' ? (xOld(q) ? 'Explain: this position\'s earlier explanation was made before the current method. Claude writes a quick explanation at once; Medium and High under it run the standard analysis (it uses your Claude usage, and it\'s kept for later passes).'
+        : 'Explain: Claude writes a quick explanation at once; Medium and High under it run the standard analysis (it uses your Claude usage, and it\'s kept for later passes).')
       : '';
   }
-  // Explain (or Hide explanation). With no explanation yet, Go deeper starts as soon as the sources have been checked.
+  // Explain (or Hide explanation). With no explanation yet, the quick explanation starts as soon as the sources have been
+  // checked; Medium and High are buttons under it (the user's decision, 2026-11-29: the levels of the method).
   function explain() {
     const C = Q.cur; if (!C || !C.q || !['right', 'shown'].includes(C.state)) return;
     if (C.xv) { C.xv = false; paint(); return; }
@@ -579,7 +657,7 @@
     paint(); xScroll();
     Promise.all([xLoadFile(), xGetP(C.q)]).then(() => {
       if (Q.cur !== C || !C.xv) return;
-      if (xOf(C.q).kind === 'none' && !C.xrun && !C.xerr && !C.xauto) { C.xauto = true; xRun('deeper'); } else paint();
+      if (xOf(C.q).kind === 'none' && !Q.xq[C.q.id] && !C.xrun && !C.xerr && !C.xauto) { C.xauto = true; xRun('quick'); } else paint();
     });
   }
   const xScroll = () => setTimeout(() => { const el = $('bqX'); if (el) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, 60);
@@ -600,26 +678,36 @@
     else it.played = { action: q.k === 'D' ? 'Double' : 'No double', by: 'me' };
     return it;
   }
-  // A run of the review page for the current question: 'deeper' (Go deeper, kept) or 'copy' (Copy data for Max effort).
-  async function xRun(mode) {
+  // A run of the review page for the current question: 'quick' (the quick explanation, kept for this visit), 'deeper'
+  // (the method at a level, 'medium' or 'high', kept) or 'copy' (Copy data for Max effort).
+  const XLV = { medium: 'Medium', high: 'High' };
+  function xSecs() { try { return JSON.parse(localStorage.getItem('bgp-level-secs') || '{}') || {}; } catch (e) { return {}; } }
+  const xDur = (t) => (t < 90 ? `${Math.max(5, Math.round(t / 5) * 5)} s` : `${Math.round(t / 60)} min`);
+  const xTime = (l) => { const t = xSecs()[l]; return t ? `${xDur(t)} last time` : 'not timed here yet'; };
+  async function xRun(mode, level) {
     const C = Q.cur; if (!C || !C.q || C.xrun) return;
     if ($('rvFrame')) return toast('One moment: a review is open');
     if (!ENG.weights || typeof showReview !== 'function') return toast('The engine is still loading');
     const q = C.q, P = C.P, X = xOf(q);
-    const run = { mode, step: 'Starting the engine…', text: '', t0: Date.now() };
+    const run = { mode, level: mode === 'deeper' ? (XLV[level] ? level : 'high') : null, step: 'Starting the engine…', text: '', t0: Date.now() };
     C.xrun = run; C.xerr = null;
     // the frame goes once its call back here has returned (onDone and onError run inside its script)
     const end = () => { clearInterval(run.tick); if (C.xrun === run) C.xrun = null; setTimeout(() => { if ($('rvFrame') && !(Q.cur && Q.cur.xrun)) closeReview(); }, 0); };
     const prior = X.kind === 'review' ? `From the full game review ${revName(X.rev)} (model ${X.rev.model || 'unknown'}, effort ${X.rev.effort || 'unknown'}):\n${X.h}\n\n${X.md}` : '';
-    const qx = { mode, q: xQuestion(q), prior, rollout: !!(q.ro && q.k !== 'M'), note: 'It is one of the user\'s errors in their Blunder Quiz.',
+    const qx = { mode, level: run.level, quick: (Q.xq[q.id] || {}).md || '', q: xQuestion(q), prior, rollout: !!(q.ro && q.k !== 'M'), note: 'It is one of the user\'s errors in their Blunder Quiz.',
       onStep: (m) => { if (C.xrun === run) { run.step = String(m || ''); xPaint(); } },
       onText: (t) => { if (C.xrun === run) { run.text = String(t || ''); xPaint(); } },
       onDone: (r0) => {
         if (C.xrun !== run) return;
         const r = JSON.parse(JSON.stringify(r0 || {})); end();
-        if (mode === 'deeper') {
+        if (mode === 'quick') {
+          Q.xq[q.id] = { md: String(r.md || ''), by: r.by || '' };
+          if (Q.cur === C) { paint(); xScroll(); }
+        } else if (mode === 'deeper') {
+          const secs = Math.round((Date.now() - run.t0) / 1000);
           xSave(q, { kind: 'deeper', at: new Date().toISOString(), md: String(r.md || ''), by: r.by || '', model: r.model || null, tier: r.tier || null,
-            effort: 'high', method: r.method || null, check: r.check || null, tools: r.tools || 0, title: r.title || '', copy: r.copy || '' });
+            effort: r.level || run.level, level: r.level || run.level, secs, timing: Array.isArray(r.timing) ? r.timing.map((t) => ({ n: String(t[0]), s: +t[1] || 0 })) : null, toolSecs: r.toolSecs || null, method: r.method || null, check: r.check || null, tools: r.tools || 0, title: r.title || '', copy: r.copy || '', dec: xDec(q, r.dec) });
+          try { const o = xSecs(); o[r.level || run.level] = secs; localStorage.setItem('bgp-level-secs', JSON.stringify(o)); } catch (e) { /* storage off */ }
           if (Q.cur === C) { C.xv = true; paint(); xScroll(); }
         } else {
           const cur = Q.xd.get(q.id) || Q.xl[q.id] || {};
@@ -630,22 +718,23 @@
       },
       onError: (m, copy) => {
         if (C.xrun !== run) return;
-        end(); C.xerr = { mode, msg: String(m || 'It stopped'), copy: String(copy || '') };
+        end(); C.xerr = { mode, level: run.level, msg: String(m || 'It stopped'), copy: String(copy || '') };
         if (Q.cur === C) paint();
       } };
     run.qx = qx; run.tick = setInterval(xPaint, 1000);
     paint(); xScroll();
     try { await showReview([xItem(q, P)], 'Blunder Quiz: explanation', null, xOpp(q), qx); }
-    catch (e) { if (C.xrun === run) { end(); C.xerr = { mode, msg: 'The review page didn\'t load: ' + ((e && e.message) || e), copy: '' }; paint(); } }
+    catch (e) { if (C.xrun === run) { end(); C.xerr = { mode, level: run.level, msg: 'The review page didn\'t load: ' + ((e && e.message) || e), copy: '' }; paint(); } }
   }
   function xCancel() {
     const C = Q.cur, run = C && C.xrun; if (!run) return;
     try { if (run.qx && run.qx.abort) run.qx.abort(); } catch (e) { /* the page is going anyway */ }
     clearInterval(run.tick); C.xrun = null; if ($('rvFrame')) closeReview();
-    if (run.mode === 'deeper') C.xerr = { mode: 'deeper', msg: 'Stopped.', copy: '' };
+    if (run.mode !== 'copy') C.xerr = { mode: run.mode, level: run.level, msg: 'Stopped.', copy: '' };
     paint();
   }
-  function xRetry() { const C = Q.cur; if (!C || C.xrun) return; C.xerr = null; xRun('deeper'); }
+  function xRetry() { const C = Q.cur; if (!C || C.xrun) return; const e = C.xerr || {}; C.xerr = null; if (e.mode === 'deeper') xRun('deeper', e.level); else xRun('quick'); }
+  function xLevel(l) { const C = Q.cur; if (!C || C.xrun) return; C.xerr = null; xRun('deeper', l); }
   // Copy data for Max effort: at once when it's kept, else the review page makes it (a few seconds), then it's kept.
   function xCopy() {
     const C = Q.cur; if (!C || !C.q) return;
@@ -696,7 +785,7 @@
   // While Go deeper runs only its own block is redrawn (the streamed text arrives several times a second).
   function xPaint() {
     const C = Q.cur, el = $('bqXrun');
-    if (C && C.xrun && C.xrun.mode === 'deeper' && el) { el.innerHTML = xRunInner(C.xrun); return; }
+    if (C && C.xrun && C.xrun.mode !== 'copy' && el) { el.innerHTML = xRunInner(C.xrun); return; }
     if (C && C.xrun && C.xrun.mode === 'copy') { const b = $('bqXcopy'); if (b) { b.textContent = `Preparing… ${Math.round((Date.now() - C.xrun.t0) / 1000)} s`; return; } }
     paint();
   }
@@ -704,10 +793,20 @@
   function xHtml(C) {
     const q = C.q, X = xOf(q), run = C.xrun;
     let h = '<div class="card bqx" id="bqX">';
+    // Medium and High: the method at that level (Opus 5.5 writer and fact verifier at that effort, one revision)
+    const lvBtns = (only) => ['medium', 'high'].filter((l) => !only || l === only).map((l) => btn(XLV[l], `BQ.xLevel('${l}')`, '', false, `The standard analysis with the writer and the fact verifier at ${l} effort`).replace('<button', `<button id="bqXlv-${l}"`)).join('');
+    const lvNote = `<div class="small muted">Medium and High: the standard analysis (the project's deep pass on this device, Opus 5.5 writer and fact verifier at that effort, one revision), kept for later passes. Medium: ${xTime('medium')}. High: ${xTime('high')}.</div>`;
+    const quick = Q.xq[q.id];
+    const quickHtml = quick ? `<div class="md">${md(quick.md)}</div><div class="small muted"><b>Quick explanation</b>${quick.by ? ` by ${esc(quick.by)}` : ''}: a first read, not checked.</div>` : '';
+    if (run && run.mode === 'quick') {
+      h += `<div id="bqXrun">${xRunInner(run)}</div><div class="row">${btn('Cancel', 'BQ.xCancel()')}</div>`;
+      return h + '</div>';
+    }
     if (run && run.mode === 'deeper') {
-      h += `<div class="small muted">Claude (Opus 5.5, high effort) is analysing this position as Go deeper does: the project's deep pass on this device, then the writing, two verifiers (facts and reasoning) and one revision. Several minutes; it uses your Claude usage, and it's kept for later passes.</div>`;
+      if (X.kind === 'none') h += quickHtml;
+      h += `<div class="small muted">${XLV[run.level]}: Claude (Opus 5.5, ${run.level} effort) is analysing this position: the project's deep pass on this device, then the writing, a fact verifier and one revision. It uses your Claude usage, and it's kept for later passes.</div>`;
       h += `<div id="bqXrun">${xRunInner(run)}</div><div class="row">${btn('Cancel', 'BQ.xCancel()')}${btn('Copy data for Max effort', 'BQ.xCopy()', '', false, 'What\'s done so far: the position, the engine\'s results and the explanation so far')}</div>`;
-      h += `<div class="small muted">Copy data for Max effort copies what's done so far, for a new chat in the Backgammon Analysis project with Opus 5.5 at Max effort.</div>`;
+      h += `<div class="small muted">Copy data for Max effort copies what's done so far, for a new chat in the Backgammon Analysis project.</div>`;
       return h + '</div>';
     }
     if (X.kind === 'review') {
@@ -721,10 +820,13 @@
       const d = Q.xd.get(q.id) || Q.xl[q.id];
       if (d && d.kind === 'deeper' && d.md) h += `<details class="small"><summary>Claude's Go deeper analysis from an earlier pass (${esc(d.by || 'model not recorded')})</summary><div class="md">${md(d.md)}</div>${checkFoot(d.check)}</details>`;
     } else if (X.kind === 'deeper') {
-      h += `<div class="small"><b>Claude's analysis</b> (Go deeper, for the quiz${X.at ? `, ${esc(fmtDate(X.at))}` : ''}). Written by ${esc(X.by || 'a model not recorded')}${X.check && X.check.by ? `; ${X.check.v === 2 ? 'verified' : 'fact-checked'} by ${esc(X.check.by)}` : ''}.${X.method ? ` Method ${esc(X.method)}.` : ''}</div>`;
-      h += `<div class="md">${md(X.md)}</div>${checkFoot(X.check)}`;
-    } else if (C.xerr && C.xerr.mode === 'deeper') {
-      h += `<div class="small bad">${esc(C.xerr.msg)}</div><div class="row">${btn('Try again', 'BQ.xRetry()')}</div>`;
+      h += `<div class="small"><b>Claude's analysis</b> (${XLV[X.level] || 'Go deeper'}, ${X.from === 'review' ? 'made on the review page' : 'for the quiz'}${X.at ? `, ${esc(fmtDate(X.at))}` : ''}${X.secs ? `, took ${xDur(X.secs)}` : ''}). Written by ${esc(X.by || 'a model not recorded')}${X.check && X.check.by ? `; ${X.check.v === 2 ? 'verified' : 'fact-checked'} by ${esc(X.check.by)}` : ''}.${X.method ? ` Method ${esc(X.method)}.` : ''}</div>`;
+      h += `<div class="md">${md(X.md)}</div>${checkFoot(X.check)}${timingFoot(X)}`;
+      if (X.level === 'medium') h += `<div class="row">${lvBtns('high')}</div><div class="small muted">High: the same analysis written again at high effort (${xTime('high')}); it replaces this one.</div>`;
+    } else if (X.kind === 'none' && (quick || (C.xerr && C.xerr.mode !== 'copy'))) {
+      h += quickHtml;
+      if (C.xerr && C.xerr.mode !== 'copy') h += `<div class="small bad">${C.xerr.mode === 'deeper' ? `${XLV[C.xerr.level] || 'The analysis'}: ` : 'Quick explanation: '}${esc(C.xerr.msg)}</div>`;
+      h += `<div class="row">${C.xerr && C.xerr.mode === 'quick' ? btn('Try again', 'BQ.xRetry()') : ''}${lvBtns()}</div>${lvNote}`;
     } else if (X.kind === 'loading' || X.kind === 'none') h += `<div class="small muted">Looking for this position's explanation…</div>`;
     const busy = run && run.mode === 'copy';
     h += `<div class="row">${btn(busy ? 'Preparing…' : 'Copy data for Max effort', 'BQ.xCopy()', '', busy, 'The position, the engine\'s results and the explanation, for a new chat in the project at Max effort').replace('<button', '<button id="bqXcopy"')}`;
@@ -733,16 +835,22 @@
     if (X.kind !== 'review' && q.rev && /^https:\/\//.test(q.rev)) h += `<a class="btnlink" href="${esc(q.rev)}" target="_blank" rel="noopener">Open the review</a>`;
     h += `</div>`;
     if (C.flawOpen && (X.kind === 'review' || X.kind === 'deeper')) h += `<div class="bqflaw"><textarea id="bqFlaw" rows="2" style="width:100%;box-sizing:border-box" placeholder="What was wrong with the explanation?" oninput="BQ._flawNote(this.value)">${esc(C.flawNote || '')}</textarea><div class="row">${btn('Copy the flaw report', 'BQ.xFlawCopy()', 'primary')}${btn('Cancel', 'BQ.xFlaw()')}</div></div>`;
-    h += `<div class="small muted">Copy data for Max effort: the position, the engine's results${X.kind === 'review' || X.kind === 'deeper' ? ' and this explanation' : ''}, to paste into a new chat in the Backgammon Analysis project with Opus 5.5 at Max effort.</div>`;
+    h += `<div class="small muted">Copy data for Max effort: the position, the engine's results${X.kind === 'review' || X.kind === 'deeper' ? ' and this explanation' : ''}, to paste into a new chat in the Backgammon Analysis project.</div>`;
     if (C.xerr && C.xerr.mode === 'copy') h += `<div class="small bad">${esc(C.xerr.msg)}</div>`;
     return h + '</div>';
+  }
+  // Where an analysis's time went: the review page's steps (the engine on this device, then Claude), kept with it.
+  function timingFoot(X) {
+    const st = X.timing; if (!Array.isArray(st) || !st.length) return '';
+    const cl = st.filter((s) => String(s.n).startsWith('Claude')).reduce((a, s) => a + s.s, 0), all = st.reduce((a, s) => a + s.s, 0), tl = X.toolSecs;
+    return `<details class="small"><summary>Timing: ${xDur(X.secs || all)} in all (engine ${xDur(all - cl)}, Claude ${xDur(cl)}; the rest is starting the review page and its first analysis)</summary><ul>${st.map((s) => `<li>${esc(s.n)}: ${Number(s.s).toFixed(1)} s</li>`).join('')}${tl && tl.calls ? `<li>Inside the Claude steps, engine tools it called (${tl.calls}): ${(tl.writer + tl.verifier).toFixed(1)} s</li>` : ''}</ul></details>`;
   }
   function checkFoot(c) {
     if (!c) return '';
     if (c.v === 2 && !c.failed) {       // the method's two verifiers (facts, reasoning) and the writer's one revision
-      const part = [c.factsFailed ? 'the fact verifier gave no result' : `${c.n} statement${c.n === 1 ? '' : 's'} checked, ${c.wrong} wrong or unsupported`,
-        c.logicFailed ? 'the logic verifier gave no result' : `${c.logic} reasoning finding${c.logic === 1 ? '' : 's'}`];
-      const head = `✓ Verified (facts and reasoning): ${part.join('; ')}${c.revised ? '; the writer revised once' : ''}.`;
+      const part = [c.factsFailed ? 'the fact verifier gave no result' : `${c.n} statement${c.n === 1 ? '' : 's'} checked, ${c.wrong} wrong or unsupported`];
+      if (!c.noLogic) part.push(c.logicFailed ? 'the logic verifier gave no result' : `${c.logic} reasoning finding${c.logic === 1 ? '' : 's'}`);   // before 2026-11-29: a logic verifier too
+      const head = `✓ Verified (${c.noLogic ? 'facts' : 'facts and reasoning'}): ${part.join('; ')}${c.revised ? '; the writer revised once' : ''}.`;
       if (!c.errors || !c.errors.length) return `<div class="small good">${head}</div>`;
       return `<details class="small"><summary class="good">${head} (tap to see)</summary><ul>${c.errors.map((e) => `<li>${esc(e.claim)} <span class="muted">(${esc(e.why || '')})</span>${e.fix ? ` → ${esc(e.fix)}` : ''}</li>`).join('')}</ul></details>`;
     }
@@ -1037,6 +1145,6 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   }
   window.BQ = { init, setDb, refresh, restarted, open, exit, next, newRound, moveDone, check, cube, retry, reveal, skip, pick, focus, focusClose, toggle, set, side, key,
     xFlaw, xFlawCopy, _flawNote: (v) => { if (Q.cur) Q.cur.flawNote = v; },
-    realGame, reviewGame, odOpen, odClose, odFind, odUse, odOff, odRecent, explain, xCancel, xRetry, xCopy, xSheetCopy, xSheetSelect, xSheetClose,
+    realGame, reviewGame, odOpen, odClose, odFind, odUse, odOff, odRecent, explain, xCancel, xRetry, xLevel, xCopy, xSheetCopy, xSheetSelect, xSheetClose, keepFromReview, keptForReview,
     get on() { return Q.open; }, _Q: Q, _show: (id) => { const q = questions().find((x) => x.id === id); if (q) show(q); }, _questions: questions, _pool: pool, _themeOf: themeOf, _parseX: parseX, _setup: setup, _odCheck: odCheck, _odCompute: odCompute, _shots: shots, _xOf: xOf, _revOf: revOf, _xkey: xkey, _gkey: gkey, _XR: XR };
 })();

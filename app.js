@@ -516,11 +516,29 @@ function userAnswerResign(accept) {
   gm.declined[k] = true; gm.resign = null; gm.phase = 'preroll'; gm.skipResign = true; save(); drive();
 }
 // ---------------- Open Sage's turn
+// Open Sage's pace at 4-ply (the user's decisions, 2026-11-29: "A + B, only at 4 ply, use .2 for B"; the measurements
+// are in claude/tiles-now.md, "Open Sage's pace at 4-ply"). Before, it evaluated the cube at 4-ply before every roll
+// with the cube in reach (0.8 s on average on one core, up to 2.7 s) and ranked its first move like any other.
+// B, the quick look: a 2-ply cube evaluation first (3 ms); the 4-ply one unless that says "no double" itself and has
+//    no double ahead of doubling by more than CUBE_LINE. On 1,563 self-play positions and 81 of the user's own it
+//    skipped 84% (63%) of the 4-ply evaluations and none of the 63 positions where 4-ply doubles; wherever 4-ply
+//    doubles or comes within 0.05 of it, the 2-ply figure was at most 0.043. (3-ply is the worse screen: up to 0.127.)
+//    The engine's own verdict is part of the test because post-Crawford it has the trailer double by rule, whatever
+//    the equities say: on 280 such positions the equities alone would have skipped one of the 280 doubles.
+// A, the first move from the XG opening book: botBook below.
+// Both only at PACE_PLY: at 1- to 3-ply the same steps take 0.04 s or less, and the book would make them open perfectly.
+const PACE_PLY = 4, CUBE_LINE = 0.20;
+const farFromDouble = (c) => !c.should_double && c.equity_nd - Math.min(c.equity_dt, c.equity_dp) > CUBE_LINE;
 async function botPreroll(token) {
   const gm = S.game, bb = sideBoard(gm, 'bot'), g = gFor(gm, 'bot'), can = canDbl(gm, 'bot') && !gm.skipCube;
   status('Open Sage is thinking…'); renderAll();
-  let c;
-  try { c = await cubeEval(bb, can ? gm.ply : Math.min(2, gm.ply), g); } catch (e) { return engineFail(e); }
+  let c, quick = false;
+  try {
+    if (can && gm.ply === PACE_PLY) {
+      c = await cubeEval(bb, 2, g); if (!live(token)) return;
+      if (farFromDouble(c)) quick = true; else c = await cubeEval(bb, gm.ply, g);
+    } else c = await cubeEval(bb, can ? gm.ply : Math.min(2, gm.ply), g);
+  } catch (e) { return engineFail(e); }
   if (!live(token)) return;
   const skipR = gm.skipResign; gm.skipResign = false; gm.skipCube = false;
   if (!skipR) {
@@ -528,8 +546,8 @@ async function botPreroll(token) {
     if (kind && !gm.declined[kind]) { gm.resign = { by: 'bot', kind }; gm.phase = 'resign'; save(); renderAll(); return; }
   }
   if (can) {
-    gm.botLog.push({ kind: 'cube', turn: gm.turnNo + 1, ply: gm.ply, c: slimCube(c) });
-    if (c.should_double) {
+    gm.botLog.push({ kind: 'cube', turn: gm.turnNo + 1, ply: quick ? 2 : gm.ply, quick, c: slimCube(c) });
+    if (c.should_double && !quick) {
       gm.offer = { by: 'bot', value: gm.cube.value * 2 }; gm.phase = 'offer';
       gm.events.push({ side: 2, type: 'double', value: gm.offer.value });
       gm.takeDec = { turn: gm.turnNo + 1, board: bb, g };
@@ -554,6 +572,15 @@ function botResignKind(p, gm) {
 function botRoll() {
   const gm = S.game; gm.dice = rollPair(); gm.turnNo++; gm.phase = 'move'; save(); drive();
 }
+// Open Sage's first move from the XG opening book (A above): turn 1 or 2 with the cube centred at 1, when the book has
+// the position and its best play is legal here. On 15 opening rolls and 238 of the book's replies its own 4-ply choice
+// was the book's best play in 241; in the other 12 the book rates its choice 0.001 to 0.018 worse. bookFor reads
+// `score.me` as the side on roll's score, so the score is turned round.
+function botBook(gm, bb, d1, d2, lp) {
+  if (gm.ply !== PACE_PLY || gm.turnNo > 2) return null;
+  const bk = bookFor({ board: bb, dice: [d1, d2], turn: gm.turnNo, cube: gm.cube, rules: gm.rules, score: { me: gm.score.bot, bot: gm.score.me, crawford: gm.crawford } });
+  return bk && lp.plays.has(R.key(bk.plays[0].b)) ? bk : null;
+}
 async function botMove(token) {
   const gm = S.game, bb = sideBoard(gm, 'bot'), [d1, d2] = gm.dice, g = gFor(gm, 'bot');
   const lp = R.legalPlays(bb, d1, d2);
@@ -561,8 +588,13 @@ async function botMove(token) {
   status(`Open Sage rolled ${Math.max(d1, d2)}-${Math.min(d1, d2)}`); renderAll();
   const t0 = performance.now();
   if (lp.max > 0) {
+    const bk = lp.plays.size > 1 ? botBook(gm, bb, d1, d2, lp) : null;
     if (lp.plays.size === 1) { const only = [...lp.plays.values()][0]; chosen = only.board; seq = only.seq; }
-    else {
+    else if (bk) {
+      chosen = bk.plays[0].b; seq = lp.plays.get(R.key(chosen)).seq;
+      gm.botLog.push({ kind: 'move', turn: gm.turnNo, dice: [d1, d2], ply: gm.ply, book: bk.page, n: lp.plays.size, ms: Math.round(performance.now() - t0),
+        list: bk.plays.slice(0, 8).map((x) => ({ name: R.notation(bb, x.b, d1, d2), e: x.eq, lv: 'book' })) });
+    } else {
       let r; try { r = await rank(bb, d1, d2, g, gm.ply, 'hi'); } catch (e) { return engineFail(e); }
       if (!live(token)) return;
       chosen = r.top[0].b; seq = lp.plays.get(R.key(chosen)).seq;
@@ -1098,13 +1130,15 @@ function botPanel(gm) {
   const L = gm.botLog[gm.botLog.length - 1]; if (!L) return '';
   let h = `<details class="botbox" ${S.ui.botOpen ? 'open' : ''} ontoggle="S.ui.botOpen=this.open"><summary>`;
   if (L.kind === 'move') {
-    h += `Open Sage's ${L.dice[0]}-${L.dice[1]} (turn ${L.turn}): <b>${esc(L.list[0].name)}</b> · ${L.ply}-ply${L.ms != null ? ` · ${(L.ms / 1000).toFixed(1)} s` : ''}</summary><table class="mini"><tr><th>Play</th><th>Equity</th><th>Diff</th><th>Depth</th></tr>`;
+    h += `Open Sage's ${L.dice[0]}-${L.dice[1]} (turn ${L.turn}): <b>${esc(L.list[0].name)}</b> · ${L.book ? 'XG opening book' : L.ply + '-ply'}${L.ms != null && !L.book ? ` · ${(L.ms / 1000).toFixed(1)} s` : ''}</summary><table class="mini"><tr><th>Play</th><th>Equity</th><th>Diff</th><th>Depth</th></tr>`;
     const top = L.list[0];
-    for (const x of L.list) h += `<tr><td>${esc(x.name)}</td><td>${eqs(x.e)}</td><td>${x === top ? '' : (x.lv === top.lv ? '−' + (top.e - x.e).toFixed(3) : '')}</td><td>${x.lv}-ply</td></tr>`;
-    h += `</table><div class="muted small">${plural(L.n, 'legal play')}; ${L.list.length < L.n ? `the best ${L.list.length} shown; ` : ''}win ${pct(top.p[0])}, gammon ${pct(top.p[1])}, lose a gammon ${pct(top.p[3])}.</div>`;
+    for (const x of L.list) h += `<tr><td>${esc(x.name)}</td><td>${eqs(x.e)}</td><td>${x === top ? '' : (x.lv === top.lv ? '−' + (top.e - x.e).toFixed(3) : '')}</td><td>${L.book ? 'book' : x.lv + '-ply'}</td></tr>`;
+    h += L.book ? `</table><div class="muted small">${plural(L.n, 'legal play')}; the book's ${L.list.length === 1 ? 'play' : L.list.length + ' plays'} shown. At ${L.ply}-ply Open Sage takes its first move from the XG opening book.</div>`
+      : `</table><div class="muted small">${plural(L.n, 'legal play')}; ${L.list.length < L.n ? `the best ${L.list.length} shown; ` : ''}win ${pct(top.p[0])}, gammon ${pct(top.p[1])}, lose a gammon ${pct(top.p[3])}.</div>`;
   } else if (L.kind === 'cube') {
     const c = L.c;
-    h += `Open Sage's cube (turn ${L.turn}): <b>${c.double ? 'double' : 'no double'}</b> · ${L.ply}-ply</summary>${cubeTable(c, 'bot')}`;
+    h += `Open Sage's cube (turn ${L.turn}): <b>${c.double && !L.quick ? 'double' : 'no double'}</b> · ${L.ply}-ply${L.quick ? ' quick look' : ''}</summary>${cubeTable(c, 'bot')}`;
+    if (L.quick) h += `<div class="muted small">A quick look at 2-ply: no double is ahead by more than ${CUBE_LINE.toFixed(2)}, so the ${PACE_PLY}-ply evaluation wasn't needed.</div>`;
   } else if (L.kind === 'answer') {
     h += `Open Sage's answer to your double: <b>${L.ans}</b> · ${L.ply}-ply</summary>${cubeTable(L.c, 'me')}`;
   } else if (L.kind === 'resign') {
@@ -1295,7 +1329,7 @@ let RVJOB = null;
 async function openReview(src, at) {
   if ($('rvFrame') || RVJOB) return;
   if (!ENG.weights || !ENG.pool) return toast('The engine is still loading');
-  let games, costs, title;
+  let games, costs, title, recs = null;      // recs: a game's number in this review -> its Progress record (for what the quiz keeps)
   try {
     if (src === 'current') {
       const gm = S.game; if (!gm || gm.phase !== 'over') return;
@@ -1303,17 +1337,19 @@ async function openReview(src, at) {
       games = R.replayGames({ games: [{ n: 1, score: [gm.score.me, gm.score.bot], crawford: gm.crawford, events: gm.events }] }, gm.rules);
       const RR = window.PG && PG.recOf ? PG.recOf(gm, S.match) : null, rolled = RR && RR.lvl === 'ro' ? PG.costsFor([[1, RR.id]]) : null;
       costs = costMap(rolled || compactDecs(gm.decisions, 1)); title = `Review: ${resultText(gm)}`;
+      if (RR && RR.id) recs = { 1: RR.id };
     } else {
       const e = S.saved.find((x) => x.id === src); if (!e) return;
       const chk = R.checkBgPlayMat(e.mat); games = chk.games; title = `Review: ${e.title}`;
       const rolled = window.PG && PG.costsFor ? PG.costsFor(chk.kind === 'match' ? games.map((G) => [G.n, `${e.id}-g${G.n}`]) : [[1, e.id]]) : null;
       if (!rolled && !(e.decs && e.decsPly === ER_PLY)) { const decs = await scoreSaved(e, games); if (!decs) return; e.decs = decs; e.decsPly = ER_PLY; save(); }
       costs = costMap(rolled || e.decs);
+      recs = chk.kind === 'match' ? Object.fromEntries(games.map((G) => [G.n, `${e.id}-g${G.n}`])) : { 1: e.id };
     }
   } catch (err) { RVJOB = null; renderMenu(); toast(`This game can't be reviewed: ${err.message || err}`, 4000); return; }
   const items = reviewItems(games, costs);
   if (!items.length) return toast('Nothing to review in this game');
-  await showReview(items, title, at);
+  await showReview(items, title, at, undefined, null, recs);
 }
 // Your decisions in a saved game, scored at 4-ply now (games saved before the review kept no results).
 async function scoreSaved(e, games) {
@@ -1369,7 +1405,8 @@ function rvClaude() {
 // qx (the Blunder Quiz's Explain, 2026-11-28): the same page, hidden, for one quiz position: Go deeper's analysis or the
 // Copy data for Max effort text, reported through qx's callbacks (review.js rvQx). The game's engine stops meanwhile, as
 // for a review, and comes back with closeReview().
-async function showReview(items, title, at, opp, qx) {
+const rvTimingChain = {};        // the timing records' writes in order, one chain a run (BGP_RV.timing)
+async function showReview(items, title, at, opp, qx, recs) {
   if (!qx && $('rvFrame') && $('rvFrame').classList.contains('qx') && window.BQ) BQ.xCancel();     // a review stops the quiz's explanation
   // The review's script goes into the frame inline, and its engine workers are made by this page (BGP_RV.worker): a frame
   // written with document.write isn't served by the offline app's service worker, so anything it fetched itself (its
@@ -1387,7 +1424,33 @@ async function showReview(items, title, at, opp, qx) {
   window.BGP_RV = { items, title, at: at || null, target: TARGET, explain: TARGET === 'tile', claude: TARGET === 'tile' ? rvClaude() : null,
     weights: ENG.weights, manifest: ENG.manifest, book: BOOK, workers: RV_WORKERS, opts: { swapColour: !!S.set.swapColour, mirror: !!S.set.mirror },
     botName: opp || 'Open Sage', close: closeReview, worker: () => { const w = new Worker('pa-worker.js'); RVW.push(w); return w; },
-    qx: qx || null, testRO: window.BGP_TEST_RO || 0 };
+    qx: qx || null, testRO: window.BGP_TEST_RO || 0,
+    // A Medium or High finished on the review page is kept for the Blunder Quiz (quiz.js keepFromReview; the user's
+    // request, 2026-11-29). recs maps a game's number in this review to its Progress record, which names the quiz's question.
+    keep: (r0) => {
+      try {
+        const r = JSON.parse(JSON.stringify(r0 || {})), it = items.find((x) => x.id === r.item);
+        return !qx && recs && it && window.BQ && BQ.keepFromReview ? BQ.keepFromReview(recs, it, r) : Promise.resolve('no');
+      } catch (e) { return Promise.resolve('no'); }
+    },
+    // ... and an analysis the database already keeps for one of the quiz's positions is shown here instead of a new one
+    // (quiz.js keptForReview; the user's rule, 2026-11-29: one High for a decision, wherever it is read).
+    kept: (r0) => {
+      try {
+        const r = JSON.parse(JSON.stringify(r0 || {})), it = items.find((x) => x.id === r.item);
+        return !qx && recs && it && window.BQ && BQ.keptForReview ? BQ.keptForReview(recs, it, r) : Promise.resolve(null);
+      } catch (e) { return Promise.resolve(null); }
+    },
+    // one timing record per explanation, into this tile's database (collection `timing`: the same schema in every tile)
+    // (one id a run: a Medium or High run rewrites its record as each step starts, then when it ends)
+    // its writes go one after another, so a later record is never overtaken by an earlier one still on its way
+    timing: (doc, id) => {
+      try {
+        if (!CAP.db) return;
+        const key = id || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`, copy = JSON.parse(JSON.stringify(doc));
+        rvTimingChain[key] = (rvTimingChain[key] || Promise.resolve()).then(() => CAP.db.doc(`timing/${key}`).set(copy)).catch(() => {});
+      } catch (e) { /* no database here */ }
+    } };
   const f = document.createElement('iframe'); f.id = 'rvFrame'; f.title = title; f.setAttribute('allow', 'clipboard-write');
   if (qx) { f.className = 'qx'; f.setAttribute('aria-hidden', 'true'); f.tabIndex = -1; }     // hidden: the quiz shows the result
   document.body.appendChild(f);

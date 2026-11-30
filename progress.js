@@ -931,7 +931,7 @@
     const n = games[0].n, costs = costMap((r.decs || []).map((d) => ({ g: n, t: d.t, k: d.k, c: d.c, n: d.n, b: d.b })));
     const opp = r.opp && !/^OpenSage-/.test(r.opp) ? r.opp : 'Open Sage';
     const items = reviewItems(games, costs, opp); if (!items.length) return toast('Nothing to review in this game');
-    await showReview(items, `Review: ${r.type === 'cash' ? 'cash game' : `${r.len}-point match, game ${n}`} vs ${opp}, ${when(r.at)}`, undefined, opp);
+    await showReview(items, `Review: ${r.type === 'cash' ? 'cash game' : `${r.len}-point match, game ${n}`} vs ${opp}, ${when(r.at)}`, undefined, opp, null, { [n]: id });
   }
   // The end-of-game panel's words on this game's progress record (tile).
   function endState(gm, M0) {

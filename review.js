@@ -695,8 +695,16 @@ function withAltB(A, id, board) {
 const rows2plays = (rows) => rows.map(([mv, e]) => ({ mv, eq: e / 10000, err: (rows[0][1] - e) / 10000 }));
 // Book data for a checker play, or null. board = Blue's view, Blue on roll.
 async function bookLookup(board, dice, cube, game) {
-  if (!BOOK || cube.value !== 1 || cube.owner !== 0) return null;
   const key = `${Math.max(...dice)}${Math.min(...dice)}`;
+  const hk = RVX && RVX.qx && RVX.qx.rank;
+  if (hk && Array.isArray(hk.rows) && hk.rows.length) {
+    const rows = JSON.parse(JSON.stringify(hk.rows)), turn = +hk.turn || 3;
+    let A = { kind: 'list', turn, page: String(hk.page || ''), plays: rows2plays(rows), level: String(hk.level || ''), src: String(hk.src || 'the tile\'s list'), srcNote: String(hk.srcNote || ''), calib: String(hk.calib || '') };
+    rows.forEach((r, i) => { if (turn < 3 && r[2] && r[2] !== 'b') A.plays[i].screen = true; });      // a row the tile rated at 3-ply because the book leaves the play out
+    if (turn < 3) { A = withAltB(A, hk.altId ? String(hk.altId) : null, board); if (turn === 2 && hk.page) A.rule = replyRule(String(hk.page), key, board, A.plays); }
+    return A;
+  }
+  if (!BOOK || cube.value !== 1 || cube.owner !== 0) return null;
   if (board.join() === START.join()) {
     if (dice[0] === dice[1]) return null;
     const page = openingPage(game);
@@ -818,8 +826,8 @@ async function analyzeCube(my, g, t0) {
 function bookRanked(r) {
   const A = r.book, worst = A.plays[A.plays.length - 1].err, best = A.plays[0];
   const deep = (p) => [3, 2, 1].find((k) => p['e' + k] != null);
-  const out = A.plays.map((x) => { const p = x.ref, lv = A.turn < 3 ? 6 : 3;
-    return { ...p, ref: p, lv, own: x.eq, e: x.eq, err: x.err, probs: p['p' + deep(p)] || p.p1, book: x }; });
+  const out = A.plays.map((x) => { const p = x.ref, lv = A.turn < 3 && !x.screen ? 6 : 3;
+    return { ...p, ref: p, lv, own: x.eq, e: x.eq, err: x.err, probs: p['p' + deep(p)] || p.p1, book: x, unlisted: !!x.screen }; });
   const listed = new Set(A.plays.map((x) => x.ref));
   const rest = r.plays.filter((p) => !listed.has(p)).map((p) => {
     const lv = [3, 2, 1].find((k) => p['e' + k] != null && best.ref['e' + k] != null);
@@ -1041,11 +1049,14 @@ function isRace(b) {
   if (b[25] || b[0]) return false;
   return minOpp > maxMe;
 }
+// What a kept explanation of a checker play depends on: the position, the colours' names, the play asked about, the
+// best play, the play compared with it, and whether each is rolled out. Any change makes a new explanation.
+const xKey = (sel, best, other) => `c:${gen}:${meName()}/${oppName()}:${sel.name}|${best.name}:${best.lv}|${other.name}:${other.lv}`;
 function explainTarget() {
   if (S.res.kind === 'checker') {
     const list = ranked(), sel = list[S.sel], best = list[0], other = sel === best ? list[1] : sel;
     const cost = best.e - other.e, changed = !best.book && other.e3 != null && best.e3 != null && other.e3 > best.e3;
-    return { key: `c:${gen}:${meName()}/${oppName()}:${sel.name}`, sel, best, other, cost, changed, close: cost < 0.02 || changed,
+    return { key: xKey(sel, best, other), sel, best, other, cost, changed, close: cost < 0.02 || changed,
       title: sel === best ? `Why ${best.name} is best` : `Why ${best.name} beats ${sel.name}` };
   }
   const L = cubeLevel(), v = cubeVerdict(L, S.pos.cube, S.pos.game);
@@ -1116,7 +1127,7 @@ function bookPromptText() {
   if (r.bookFloored) return `\nOpening book note: XG's page ${r.bookFloored} values every play of this roll at -1.000: the leader will drop the trailer's double (a free drop), so the play doesn't matter.\n`;
   if (!A || r.plays.some((p) => p.ro)) return '';
   const tmp = document.createElement('div'); tmp.innerHTML = bookNotes(r);
-  return `\n# Opening book notes (as the trainer shows them; quote the rule when it applies)\n${[...tmp.querySelectorAll('p')].map((x) => x.textContent).join('\n')}\n${A.turn < 3 ? 'This is an opening move (turn ' + A.turn + '): the ranking is the XG opening book\'s rollouts and is never rolled out again.' : 'Turn 3 of an opening line: the ranking is the trainer\'s stored Open Sage 3-ply list.'}\n`;
+  return `\n# Opening book notes (as the trainer shows them; quote the rule when it applies)\n${[...tmp.querySelectorAll('p')].map((x) => x.textContent).join('\n')}\n${A.turn < 3 ? 'This is an opening move (turn ' + A.turn + '): the ranking is the XG opening book\'s rollouts and is never rolled out again.' : 'Turn 3 of an opening line: the ranking is the stored list (' + A.src + ').'}\n`;
 }
 function promptChecker(t, data) {
   const list = ranked().slice(0, 8).map((p, i) => `${i + 1}. ${p.name}: ${i ? 'costs ' + Math.max(0, p.err).toFixed(3) : 'best'} (${lvTxt(p)}${p.unlisted ? ', not in the book' : ''})`).join('\n');
@@ -1232,17 +1243,32 @@ function promptCube(t, groups) {
 async function openExplain() {
   const t = explainTarget();
   const hit = xcache[t.key];
-  S.explain = { t, text: hit ? hit.text : '', by: hit ? hit.by : '', check: hit ? hit.check : null, prompt: hit ? hit.prompt : '', deep: hit ? hit.deep : [], state: hit ? 'done' : 'run', step: 'Gathering the facts on the phone…', err: '' };
+  S.explain = { t, stale: hit ? hit.stale || '' : '', secs: hit ? hit.secs || null : null, text: hit ? hit.text : '', by: hit ? hit.by : '', check: hit ? hit.check : null, prompt: hit ? hit.prompt : '', deep: hit ? hit.deep : [], state: hit ? 'done' : 'run', step: 'Gathering the facts on the phone…', err: '' };
   render();
   if (xcache[t.key]) return;
   const mine = S.explain;
-  if (!sampleFn) { mine.state = 'err'; mine.err = 'Claude is not available to this page here. Open the analyzer inside the Claude app, signed in, and allow it to ask Claude.'; render(); return; }
+  // BG Play: the analysis the database keeps for this decision, looked up beside the facts and shown as soon as it is found
+  const tk0 = performance.now();
+  let keptSecs = null;
+  const keptP = rvKept(t).then((k) => { if (k !== undefined) keptSecs = Math.round((performance.now() - tk0) / 10) / 100; if (k && S.explain === mine) rvKeptShow(mine, k); return k || null; });
+  if (!sampleFn && !(await keptP)) { mine.state = 'err'; mine.err = 'Claude is not available to this page here. Open the analyzer inside the Claude app, signed in, and allow it to ask Claude.'; render(); return; }
   let waitT = 0, stopT = 0;
   const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
   mine.abort = () => { try { ctrl && ctrl.abort(); } catch (e) {} };
   try {
+    const tq0 = performance.now();
     const prompt = nameSwap(S.res.kind === 'checker' ? promptChecker(t, await gatherChecker(t)) : promptCube(t, await gatherCube()));
     if (S.explain !== mine) return;
+    const tq1 = performance.now();
+    const kept = await keptP, tqk = performance.now();
+    if (S.explain !== mine) return;
+    if (kept) {            // nothing is asked of Claude: the kept analysis is this decision's explanation
+      mine.prompt = prompt; mine.state = 'done';
+      xcache[t.key] = { text: '', check: null, prompt, deep: mine.deep, by: '', secs: null };
+      const sec = (a, b) => Math.round((b - a) / 100) / 10;
+      timingLog({ level: 'kept', kind: S.res.kind, enginePass: false, total: sec(tk0, tqk), steps: [['database: the kept analysis found (beside the facts)', keptSecs], ['engine: facts for questions and the copy', sec(tq0, tq1)]] });
+      render(); return;
+    }
     mine.prompt = prompt; mine.step = 'Claude is writing… (uses your Claude usage)'; render();
     // Claude's permission prompt is drawn by the app, outside this page: in full screen it can't be seen.
     // So leave full screen until the first explanation has worked once on this phone.
@@ -1252,21 +1278,18 @@ async function openExplain() {
     stopT = setTimeout(() => { if (!mine.text) mine.abort(); }, 120000);
     const opts = { ...QUICK_MODEL, onText: ({ text }) => { if (S.explain === mine) { mine.text = text; if (mine.slow) { mine.slow = false; render(); } updateExplainText(); } } };
     if (ctrl) opts.signal = ctrl.signal;
-    const r = await sampleFn(prompt, opts);
+    const r = await sampleFn(prompt + nameSwap(QUICK_TASK), opts);
     mine.text = r.text || mine.text; mine.by = whoAnswered(r, QUICK_MODEL);
+    { const tq2 = performance.now(), sec = (a, b) => Math.round((b - a) / 100) / 10; mine.secs = { facts: sec(tq0, tq1), claude: sec(tqk, tq2) };
+      timingLog({ level: 'quick', kind: S.res.kind, total: sec(tq0, tq2), steps: [['engine: facts for the quick explanation', sec(tq0, tq1)],
+        // the lookup shows in the record only when it took time: beside the facts, and any wait for it after them
+        ...(keptSecs != null && keptSecs >= 0.05 ? [['database: looking for a kept analysis (beside the facts)', keptSecs]] : []), ...(sec(tq1, tqk) >= 0.1 ? [['database: waiting for that lookup after the facts', sec(tq1, tqk)]] : []),
+        ['Claude: quick explanation', sec(tqk, tq2)]] }); }
     try { localStorage.setItem('bgpa-sample-ok', '1'); } catch (e) {}
-    // Quality control: a second pass checks every claim in the draft against the same data, and fixes what's wrong.
+    // No second pass (2026-11-29): the quick explanation is a first read, labelled as not checked.
     if (S.explain !== mine) return;
-    mine.checking = true; mine.step = 'Checking every fact against the engine data…'; render();
-    clearTimeout(stopT); stopT = setTimeout(() => mine.abort(), 120000);
-    let check;
-    try {
-      const v = await sampleFn(verifyPrompt(prompt, mine.text), ctrl ? { ...QUICK_MODEL, signal: ctrl.signal } : { ...QUICK_MODEL });
-      check = parseCheck(v.text); check.by = whoAnswered(v, QUICK_MODEL);
-    } catch (e) { if (S.explain !== mine) return; check = { failed: true }; }
-    if (S.explain !== mine) return;
-    if (!check.failed) mine.text = check.text;
-    mine.check = check; mine.checking = false; mine.state = 'done'; xcache[t.key] = { text: mine.text, check, prompt, deep: mine.deep, by: mine.by };
+    const check = null;
+    mine.check = check; mine.checking = false; mine.state = 'done'; xcache[t.key] = { text: mine.text, check, prompt, deep: mine.deep, by: mine.by, secs: mine.secs };
   } catch (e) {
     mine.state = 'err';
     mine.err = e && e.code === 'rate_limited' ? 'Claude is busy; try again in a minute.'
@@ -1329,10 +1352,64 @@ function findPlay(name) {
 // answer and for its fact-check. If it can't answer here, the platform falls back to the most capable tier and says so.
 const DEEP_MODEL = { model: 'claude-opus-5-5', effort: 'high', modelTier: 'complex' };
 const QUICK_MODEL = { modelTier: 'default' };
+// The levels of a standard analysis (the user's decision, 2026-11-29; the method's "The levels"): the writer and the
+// fact verifier both run at the level's effort; there is no logic verifier. A page may ask for high at most.
+const XLEVELS = { medium: { name: 'Medium' }, high: { name: 'High' } };
+const levelOf = (l) => (XLEVELS[l] ? l : 'high');
+const levelModel = (l) => ({ ...DEEP_MODEL, effort: levelOf(l) });
+// The timing record of one explanation, for the tile's database (collection `timing`, one schema in every tile).
+const timingTile = () => (RVX && RVX.tile ? String(RVX.tile) : RV.qx ? 'bgplay-quiz' : 'bgplay-review');
+const timingId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+// A run's writes go one after another (a later record must not be overtaken by an earlier one still on its way).
+const timingChain = {};
+function timingDb(doc, id) {      // the host writes, one after another for a run (it outlives this frame)
+  try { if (RVX && RVX.timing) RVX.timing(doc, id || timingId()); } catch (err) { /* the host has no database */ }
+}
+function timingDoc(e) {
+  return { v: 2, state: e.state || 'done', error: e.error ? String(e.error).slice(0, 300) : '', at: new Date().toISOString(), tile: timingTile(), method: METHOD_VERSION, level: e.level, kind: e.kind, xgid: S.pos ? toXgid(S.pos) : '', question: !!e.question, enginePass: e.enginePass !== false,
+    workers: S.workers || 0, total: e.total, steps: (e.steps || []).map((s) => ({ n: String(s[0]), s: +s[1] || 0 })), tools: e.tools || null,
+    device: String(navigator.userAgent || '').slice(0, 160), cores: navigator.hardwareConcurrency || 0 };
+}
+// The timing log: the steps of the last 40 explanations made in this browser, to see where the time goes.
+function timingLog(e, id) {
+  try { timingDb(timingDoc(e), id); } catch (err) { /* never in the way of the answer */ }      // not awaited; at once, since BG Play's hidden page is closed right after its answer
+  if (e.state === 'running') return;                                                         // the browser's own log keeps finished runs only
+  try {
+    const a = JSON.parse(localStorage.getItem('bgpa-timing') || '[]');
+    a.push({ at: new Date().toISOString(), xgid: (S.pos ? toXgid(S.pos) : ''), workers: S.workers, ...e });
+    localStorage.setItem('bgpa-timing', JSON.stringify(a.slice(-40)));
+  } catch (err) { /* storage off */ }
+}
+async function copyTiming() {
+  let t = '[]'; try { t = localStorage.getItem('bgpa-timing') || '[]'; } catch (e) { /* storage off */ }
+  const text = `BG Position Analyzer timing log (${navigator.userAgent})\n${t}`;
+  try { await navigator.clipboard.writeText(text); toast('Timing log copied: paste it into the chat'); } catch (e) { toast('Copying was blocked here', 3000); }
+}
+function timingFoot(steps, total, tools) {
+  if (!steps || !steps.length) return '';
+  const cl = steps.filter((s) => s[0].startsWith('Claude')).reduce((a, s) => a + s[1], 0), en = steps.reduce((a, s) => a + s[1], 0) - cl;
+  return `<details class="xfoot muted"><summary>Timing: ${fmtSecs(total)} (engine ${fmtSecs(en)}, Claude ${fmtSecs(cl)})</summary><ul>${steps.map((s) => `<li>${esc(s[0])}: ${s[1].toFixed(1)} s</li>`).join('')}${tools && tools.calls ? `<li>Inside the Claude steps, engine tools it called (${tools.calls}): ${(tools.writer + tools.verifier).toFixed(1)} s</li>` : ''}</ul><button onclick="copyTiming()" style="min-height:28px">Copy the timing log</button></details>`;
+}
+// How long each level took the last time it ran here with its engine pass (this browser only; a convenience).
+function levelSecs() { try { return JSON.parse(localStorage.getItem('bgpa-level-secs') || '{}') || {}; } catch (e) { return {}; } }
+function levelLearn(l, secs) { try { const o = levelSecs(); o[l] = Math.round(secs); localStorage.setItem('bgpa-level-secs', JSON.stringify(o)); } catch (e) { /* storage off */ } }
+const fmtSecs = (t) => (t < 90 ? `${Math.max(5, Math.round(t / 5) * 5)} s` : `${Math.round(t / 60)} min`);
+const levelTime = (l) => { const t = levelSecs()[l]; return t ? `${fmtSecs(t)} last time` : 'not timed here yet'; };
+// The quick explanation (the user's decision, 2026-11-29): shown at once, about 60 words, one call and no check. It is
+// added to the prompt for that one call only; Medium and High build on the prompt without it.
+const QUICK_TASK = `
+
+=====
+# Your task now: the quick explanation
+The player is waiting and reads this first; a full analysis can follow. Ignore the answer format and the length described above. Write three short lines and nothing else, at most 60 words in all, each starting with its bold label:
+**Verdict:** the best play or cube action, and what the one in question costs.
+**Why:** the one decisive count from the data: the rolls, named, and what they do.
+**At the table:** one habit or count that would catch this next time.
+No table, no heading, no list of other plays. The ground rules above still hold: Blue and White (a name in parentheses where the data gives one), counts of rolls and never percentages, only numbers that are in the data, shots are not hits.`;
 // The project's one method for analysing a position (claude/position-analysis.md). rules.md and project-method.md are
 // generated from it; every deeper analysis is stamped with this version, and the Blunder Quiz makes again any
 // explanation that carries an older one or none.
-const METHOD_VERSION = '2026-11-28.1';
+const METHOD_VERSION = '2026-11-29.3';
 function whoAnswered(r, asked) {
   if (!r) return '';
   if (asked.model && r.modelApplied === asked.model) return `Opus 5.5, effort ${asked.effort}`;
@@ -1343,7 +1420,7 @@ function deepTools(log) {
   const g = S.pos.g, out = (name, input, r) => { const t = nameSwap(JSON.stringify(r)); log.push(`${name} ${JSON.stringify(input)} -> ${t}`); return t.length > 6000 ? t.slice(0, 6000) + '…' : t; };
   let calls = 0;
   const T = (name, description, props, run) => ({ name, description, inputSchema: { type: 'object', properties: props, required: Object.keys(props) },
-    execute: async (input) => { if (++calls > 10) throw new Error('Tool budget used (10 calls): write the answer now.'); return out(name, input, await run(input || {})); } });
+    execute: async (input) => { if (++calls > 10) throw new Error('Tool budget used (10 calls): write the answer now.'); const t0 = performance.now(); try { return out(name, input, await Promise.race([run(input || {}), new Promise((_, rej) => setTimeout(() => rej(new Error('This engine tool took too long on this device (over 20 s): write the answer without it.')), TOOL_MAX))])); } finally { log.ms = (log.ms || 0) + performance.now() - t0; } } });
   const tools = [];
   const evalX = T('evaluate_xgid', 'Analyse a different position given as an XGID (to test a what-if: a checker moved, a different roll, a different cube). With dice in the XGID: the best plays at 2-ply. Without dice: the cube decision at 2-ply. The side on roll in the XGID is the one deciding.',
     { xgid: { type: 'string', description: 'XGID=... ; the board part in the standard 26-character form' } },
@@ -1364,10 +1441,18 @@ function deepTools(log) {
       ranked().slice(0, 15).map((p) => ({ play: p.name, equity: +p.e.toFixed(3), error: +p.err.toFixed(3), depth: lvTxt(p) }))));
     tools.push(T('play_facts', 'Facts about the position after one play from the ranking: blots and White\'s shots at them (rolls of 36), made points, primes, anchors, pips, Blue\'s point-making rolls next turn, exact bear-off counts.',
       { play: { type: 'string', description: 'the play exactly as named in the ranking' } }, async ({ play }) => {
-        const p = findPlay(play); const [f] = await job({ cmd: 'facts', afters: [p.b], g }); return { play: p.name, ...f }; }));
-    tools.push(T('compare_plays', 'White\'s 21 replies after each of two plays, valued at 2-ply and grouped by what White does (hits, enters, makes a point...), with White\'s joker and awkward rolls after each: the over-the-board reason one play beats the other.',
+        const p = findPlay(play); const [f] = await job({ cmd: 'facts', afters: [p.b], g });
+        if (f.white_best_reply) {                                                             // as in the deep pass: the reply chosen at 3-ply
+          const rows = await rowsSoon(p, g);
+          if (rows) f.white_best_reply = replyHits3(rows);
+          else { delete f.white_best_reply; f.white_best_reply_note = 'the 3-ply reply counts for this play are still being worked out on the device: call play_facts for it again in a little while, or write without them'; }
+        }
+        return { play: p.name, ...f }; }));
+    tools.push(T('compare_plays', 'White\'s 21 replies after each of two plays, each reply chosen and valued at 3-ply, grouped by what White does (hits, enters, makes a point...), with White\'s joker and awkward rolls after each: the over-the-board reason one play beats the other.',
       { better: { type: 'string', description: 'play name' }, worse: { type: 'string', description: 'play name' } }, async ({ better, worse }) => {
-        const a = findPlay(better), b = findPlay(worse); return { better: a.name, worse: b.name, ...(await job({ cmd: 'why', best: a.b, other: b.b, g })) }; }));
+        const a = findPlay(better), b = findPlay(worse), [A, B] = await Promise.all([rowsSoon(a, g), rowsSoon(b, g)]);
+        if (!A || !B) return { better: a.name, worse: b.name, not_ready: 'the 3-ply replies after these plays are still being worked out on the device: call compare_plays again in a little while, or write without this comparison' };
+        return { better: a.name, worse: b.name, ...(await job({ cmd: 'whyGroup', A, B, ply: 3 })) }; }));
   } else {
     tools.push(T('blue_roll', 'For one of Blue\'s 21 rolls in this cube decision: Blue\'s best play, what it does, White\'s cube action afterwards (2-ply), White\'s replies that would leave a pass, bear-off details.',
       { roll: { type: 'string', description: 'for example 6-5 or 3-3' } }, async ({ roll }) => {
@@ -1382,6 +1467,33 @@ function deepTools(log) {
 // checker plays: a truncated3 rollout of the best play, the play in question and every play within 0.08, then the
 // Why section at 3-ply between the best and the play in question; cube decisions: the 4-ply verdict (or the rollout).
 const ALLROLLS = (() => { const r = []; for (let a = 1; a <= 6; a++) for (let b = a; b <= 6; b++) r.push([a, b]); return r; })();
+// One play's 21 White replies, each chosen and valued at 3-ply (the worker's replyRows with pick 3: the reply screen is
+// there). One roll is one job, so each worker takes the next roll as it comes free, and the doubles go first, since
+// they have the most replies (the engine orders its own roll jobs the same way). Until 2026-11-29 a play's rolls went
+// out in at most four fixed chunks, which spread the doubles unevenly and left workers idle. onRoll is called as each
+// roll comes back.
+const ROLL_ORDER = ALLROLLS.map((_, i) => i).sort((a, b) => (ALLROLLS[b][0] === ALLROLLS[b][1]) - (ALLROLLS[a][0] === ALLROLLS[a][1]) || a - b);
+async function replyRows3(after, g, onRoll) {
+  const got = {};
+  await Promise.all(ROLL_ORDER.map((i) => job({ cmd: 'replyRows', after, g, ply: 3, pick: 3, rolls: [ALLROLLS[i]] }).then((r) => { Object.assign(got, r); if (onRoll) onRoll(); })));
+  return Object.fromEntries(ALLROLLS.map((r) => `${Math.max(r[0], r[1])}-${Math.min(r[0], r[1])}`).map((k) => [k, got[k]]));
+}
+// A play's 3-ply reply rows for a tool call: at once when they are kept; else worked out in the background, and the
+// call waits TOOL_ROWS_WAIT ms for them and then goes on without (null). A later call finds them ready.
+const TOOL_ROWS_WAIT = 8000, TOOL_MAX = 20000;
+function rowsSoon(p, g) {
+  const x = S.explain; if (!x) return Promise.resolve(null);
+  const kept = (x.rows3 = x.rows3 || new Map()), busy = (x.rowsBusy = x.rowsBusy || new Map());
+  if (kept.has(p.name)) return Promise.resolve(kept.get(p.name));
+  if (!busy.has(p.name)) busy.set(p.name, replyRows3(p.b, g).then((r) => { kept.set(p.name, r); busy.delete(p.name); return r; }, () => { busy.delete(p.name); return null; }));
+  return Promise.race([busy.get(p.name), new Promise((res) => setTimeout(() => res(null), TOOL_ROWS_WAIT))]);
+}
+// The worker's white_best_reply counts (rolls on which the reply hits, hits two, or is a dance), from 3-ply reply rows.
+function replyHits3(rows) {
+  let one = 0, two = 0, dance = 0; const rolls = [];
+  for (const [k, r] of Object.entries(rows)) { if (r.dance) dance += r.w; if (r.hits.length) { one += r.w; rolls.push(k); } if (r.hits.length >= 2) two += r.w; }
+  return { reply_chosen_at: '3-ply', rolls_of_36_where_it_hits: one, rolls_of_36_where_it_hits_two_blots: two, rolls_of_36_where_white_dances: dance, hitting_rolls: rolls };
+}
 function isOpening(b) {
   const mine = b.map((v, i) => (i && i < 25 && v > 0 ? v : 0)), start = START.map((v, i) => (i && i < 25 && v > 0 ? v : 0));
   if (b[0] || b[25] || mine.join() !== start.join()) return false;
@@ -1399,23 +1511,33 @@ async function deepEnginePass(x, step) {
   let roLine;
   if (opening || before.length < 2) roLine = opening ? (r.book ? `Opening move (turn ${r.book.turn}): ranked from the ${r.book.src} (${r.book.srcNote}), never rolled out, as the project does; plays the book doesn't list are costed by the engine against the book's best play and never below its worst listed play.` : 'Opening move (turn 1 or 2) the book has no page for: not rolled out; the ranking is the engine\'s.') : 'Only one legal play.';
   else {
-    const names = new Set([before[0].name, x.t.sel.name, x.t.other.name, ...before.filter((p) => before[0].e - p.e <= 0.08).map((p) => p.name)]);
-    const pick = before.filter((p) => names.has(p.name)).slice(0, 8), need = pick.filter((p) => !(p.ref.ro && p.ref.roPreset === 3));
-    const prog = {}, show = () => { const v = Object.values(prog), f = v.length ? v.reduce((a, b) => a + b, 0) / v.length : 1; step(`Deep pass: rolling out ${pick.length} plays at truncated3 (as the project does)… ${Math.round(100 * f)}%`); };
-    need.forEach((_, i) => { prog[i] = 0; }); show();
-    await Promise.all(need.map((p, i) => job({ cmd: 'rollPlay', post: p.b, preset: P.preset, n: P.n, seed: 1, g }, ([d, t]) => { prog[i] = d / t; show(); })
-      .then((res) => { p.ref.ro = res; p.ref.roPreset = 3; prog[i] = 1; })));
-    // close.py's second round: a play left out that now lands within 0.08 of the rolled-out best is added (12 plays at most).
-    const mid = ranked(), top = mid[0], more = mid.filter((p) => p.lv !== 5 && top.e - p.e <= 0.08).slice(0, Math.max(0, 12 - pick.length));
+    const own = !!(r.rollout && r.rollout.done), had1 = before.some((p) => p.ref.ro && p.ref.roPreset === 1) && !before.some((p) => p.ref.ro && p.ref.roPreset === 3);
+    const P2 = own && had1 ? RO_PRESETS.quick : P;
+    const names = new Set([before[0].name, x.t.sel.name, x.t.other.name, ...(own ? [] : before.filter((p) => before[0].e - p.e <= 0.08).map((p) => p.name))]);
+    const pick = before.filter((p) => names.has(p.name)).slice(0, 8), need = pick.filter((p) => !(p.ref.ro && (own || p.ref.roPreset === 3)));
+    const plural = (n) => `${n} play${n === 1 ? '' : 's'}`;
+    if (need.length) {
+      const prog = {}, show = () => { const v = Object.values(prog), f = v.length ? v.reduce((a, b) => a + b, 0) / v.length : 1; step(`Deep pass: rolling out ${plural(need.length)}${pick.length > need.length ? ` (${pick.length - need.length} already rolled out)` : ''}… ${Math.round(100 * f)}%`); };
+      if (step.mark) step.mark(`engine: rollout of ${plural(need.length)} (${pick.length - need.length} more already rolled out)`);
+      need.forEach((_, i) => { prog[i] = 0; }); show();
+      await Promise.all(need.map((p, i) => job({ cmd: 'rollPlay', post: p.b, preset: P2.preset, n: P2.n, seed: 1, g }, ([d, t]) => { prog[i] = d / t; show(); })
+        .then((res) => { p.ref.ro = res; p.ref.roPreset = P2.preset; prog[i] = 1; })));
+    } else if (step.mark) step.mark(`engine: no rollout needed (${plural(pick.length)} already rolled out)`);
+    // close.py's second round: a play left out that now lands within 0.08 of the rolled-out best is added (12 plays at
+    // most). Not after the player's own rollout, which is not widened.
+    const mid = ranked(), top = mid[0], more = own ? [] : mid.filter((p) => p.lv !== 5 && top.e - p.e <= 0.08).slice(0, Math.max(0, 12 - pick.length));
     if (more.length) {
       const prog2 = {}; more.forEach((_, i) => { prog2[i] = 0; });
       const show2 = () => { const v = Object.values(prog2); step(`Deep pass: second round, rolling out ${more.length} more play${more.length > 1 ? 's' : ''}… ${Math.round(100 * v.reduce((a, b) => a + b, 0) / v.length)}%`); };
+      if (step.mark) step.mark(`engine: rollout, second round, ${plural(more.length)}`);
       show2();
       await Promise.all(more.map((p, i) => job({ cmd: 'rollPlay', post: p.b, preset: P.preset, n: P.n, seed: 1, g }, ([d, t]) => { prog2[i] = d / t; show2(); })
         .then((res) => { p.ref.ro = res; p.ref.roPreset = 3; prog2[i] = 1; })));
       pick.push(...more);
     }
-    roLine = `Close-plays rollout at truncated3 (3-ply early, 2-ply late, truncated at 7 moves, 360 games per play): ${pick.length} plays (${pick.map((p) => p.name).join('; ')})${more.length ? ', in two rounds' : ''}, ${((performance.now() - t0) / 1000).toFixed(0)} s.`;
+    const list = pick.map((p) => p.name).join('; '), was = pick.length - more.length - need.length;
+    roLine = own ? `The player had already rolled this position out (${P2.label}), and that rollout is the ranking: the analysis rests on ${plural(pick.length)} (${list}); ${need.length ? `${plural(need.length)} of them had no rollout and ${need.length === 1 ? 'was' : 'were'} rolled out now at the same setting` : 'nothing was rolled out again'}. Plays outside that rollout keep their 4-ply values.`
+      : `Close-plays rollout at truncated3 (3-ply early, 2-ply late, truncated at 7 moves, 360 games per play): ${pick.length} plays (${list})${was ? `, ${was} of them already rolled out` : ''}${more.length ? ', in two rounds' : ''}, ${((performance.now() - t0) / 1000).toFixed(0)} s.`;
   }
   const after = ranked(), best = after[0];
   const cmp = x.t.sel.name !== best.name ? after.find((p) => p.name === x.t.sel.name) : after[1];
@@ -1425,31 +1547,43 @@ async function deepEnginePass(x, step) {
   if (opening) changes.length = 0;
   const ties = after.filter((p) => p !== best && p.lv === 5 && p.err < 0.01).map((p) => p.name);
   let why = null, facts = [];
+  // White's replies are chosen at 3-ply among the screened replies (the 8 best at 1-ply, within 0.16 of the best;
+  // the 16 within 0.32 where the 3-ply values scatter those), as the project's toolkit does (the user's decisions of
+  // 2026-11-28 and 2026-11-29), so the hit counts here and in a chat agree.
+  const rows3 = (x.rows3 = x.rows3 || new Map()), top5 = after.slice(0, 5);          // by play name; the tools reuse them
   if (cmp) {
-    step(`Deep pass: White's 21 replies after ${best.name} and ${cmp.name} at 3-ply…`);
-    const parts = Math.max(1, Math.min(S.workers, 4)), chunks = Array.from({ length: parts }, (_, i) => ALLROLLS.filter((_, j) => j % parts === i));
-    const rowsFor = async (p) => Object.assign({}, ...(await Promise.all(chunks.map((c) => job({ cmd: 'replyRows', after: p.b, g, ply: 3, rolls: c })))));
-    const [A, B] = await Promise.all([rowsFor(best), rowsFor(cmp)]);
+    if (step.mark) step.mark('engine: 3-ply replies after the two compared plays');
+    let rolled = 0; const say = () => step(`Deep pass: White's replies after ${best.name} and ${cmp.name}, each chosen at 3-ply… ${rolled} of 42 rolls`);
+    const tick = () => { rolled++; say(); };
+    say();
+    const [A, B] = await Promise.all([replyRows3(best.b, g, tick), replyRows3(cmp.b, g, tick)]);
+    rows3.set(best.name, A); rows3.set(cmp.name, B);
     why = await job({ cmd: 'whyGroup', A, B, ply: 3 });
   }
+  if (step.mark) step.mark('engine: facts for the top plays');
   step('Deep pass: facts for the top plays…');
-  facts = await job({ cmd: 'facts', afters: after.slice(0, 5).map((p) => p.b), before: S.pos.board, g });
+  facts = await job({ cmd: 'facts', afters: top5.map((p) => p.b), before: S.pos.board, g });
+  for (const [i, p] of top5.entries()) {       // the rolls on which White's reply really hits, from the 3-ply replies
+    if (!facts[i].white_best_reply) continue;
+    if (rows3.has(p.name)) facts[i].white_best_reply = replyHits3(rows3.get(p.name));
+    else { delete facts[i].white_best_reply; facts[i].white_best_reply_note = 'not computed up front for this play: call play_facts for its reply counts (chosen at 3-ply) if the answer needs them'; }
+  }
   return `# Deep pass (the project's deep pass for a checker play, computed on the phone with the same engine)
 ${roLine}
 Ranking (cost = equity behind the best; rolled-out plays are compared with rolled-out plays):
 ${lines.join('\n')}
 ${opening ? '' : `Changes from the ${before[0].book ? 'stored 3-ply' : '4-ply'} ranking: ${changes.length ? changes.join('; ') : 'none of the costs moved by 0.005 or more'}.`}${bookPromptText()}${ties.length ? `\nWithin 0.01 of the best after the rollout: ${ties.join('; ')} (too close to separate at truncated3; a full rollout could).` : ''}
 ${why ? `\n# Why section at 3-ply: ${best.name} (best) against ${cmp.name}
-White's best reply to each of its 21 rolls after each play (chosen at 1-ply, valued at 3-ply), grouped by what it does after ${best.name} | after ${cmp.name}; 'share' adds up to the 3-ply gap (${why.gap_3ply}); negative favours ${best.name}; favours = the play the group favours; part_of_gap = the share divided by the whole gap (above 1 when other groups pull the other way). White's replies use the board's numbering.
+White's best reply to each of its 21 rolls after each play (each reply chosen at 3-ply among White's leading replies: the 8 best at 1-ply, within 0.16 of the best, or the 16 within 0.32 where the 3-ply values move those far apart; the project's toolkit chooses the same way), grouped by what it does after ${best.name} | after ${cmp.name}; 'share' adds up to the 3-ply gap (${why.gap_3ply}); negative favours ${best.name}; favours = the play the group favours; part_of_gap = the share divided by the whole gap (above 1 when other groups pull the other way). White's replies use the board's numbering.
 ${JSON.stringify(why)}` : ''}
-\n# Facts after each of the top plays (play_changes: points made and given up, White checkers hit; blots and White's shots at them in rolls of 36; white_best_reply: the rolls on which White's best reply actually hits, hits two, or dances; white_entering when White is on the bar; points, primes, anchors, pips, next-roll point making, bear-off counts)
+\n# Facts after each of the top plays (play_changes: points made and given up, White checkers hit; blots and White's shots at them in rolls of 36; white_best_reply (given for the best play and the play compared with it; for another play, call play_facts): the rolls on which White's best reply, chosen at 3-ply, actually hits, hits two, or dances; white_entering when White is on the bar; points, primes, anchors, pips, next-roll point making, bear-off counts)
 ${after.slice(0, 5).map((p, i) => `${p.name}: ${JSON.stringify(facts[i])}`).join('\n')}`;
 }
 function deepPrompt(x, q, data) {
   // x.prompt, the quick answer, earlier answers and the question already use the colours on screen; the rest is
   // written with Blue = the side on roll, so it goes through nameSwap (Swap colour) before those are put in.
   const T = '\u0001T\u0001', P = '\u0001P\u0001', Q = '\u0001Q\u0001';
-  const prior = (x.deep || []).filter((d) => d.state === 'done').map((d) => `Question: ${d.q || '(none: the player wanted more depth)'}\nAnswer:\n${d.text}`).join('\n\n');
+  const prior = !q ? '' : (x.deep || []).filter((d) => d.state === 'done').map((d) => `Question: ${d.q || '(none: the player wanted more depth)'}\nAnswer:\n${d.text}`).join('\n\n');
   const cube = S.res.kind !== 'checker';
   const tpl = `=====
 ${METHOD}
@@ -1472,7 +1606,7 @@ ${cube ? `- First line: the cube verdict for both sides and what the wrong actio
 - One table of the top 3-5 plays, as a markdown table (a header row, a separator row of dashes, one row per play, cells split by |; keep cells short): cost, and facts a player can see over the board (rolls that hit, blots, points made or given up, anchors, pips when they matter). No win or gammon percentage columns.
 - "Why <the best play> wins": 3-5 bullets from the 3-ply Why section's top groups, in table terms, the decisive count first: name the rolls (high die first), say what White does with them after each play, and what follows; then the trade-off in plain words. A count of rolls on which White hits is about White's best reply, not about shots: say which one each count is.
 - "Why <the play in question> is tempting": one or two sentences on its real attraction, when it is not the best play.`}
-- ${q ? 'Answer the player\'s question directly, and test their reasoning against the groups: say which parts hold and which don\'t, with the rolls that show it.' : x.text ? 'Cover what the quick explanation missed.' : 'Explain the whole decision: why the best play (or cube action) beats the one played in the game.'}
+- ${q ? 'Answer the player\'s question directly, and test their reasoning against the groups: say which parts hold and which don\'t, with the rolls that show it.' : 'Explain the whole decision: this answer stands on its own, so say again what the quick explanation got right, and correct anything it got wrong.'}
 - The ground rules in section 1a above still apply (Blue and White; rolls as counts and game chances in coarse words; only numbers from the data, the deep pass or a tool result; shots are not hits; entering rolls like with like), and so do exact bear-off counts and borderline decisions argued both ways. The format above replaces the quick explanation's layout and length: prose, one table, no headers, about 300 words plus the table. End with a line starting "At the table:" (a count or a habit that would have caught this; if the count alone favours the play in question, also name what the count misses), then a line starting "Confidence:" (the engine level, and whether the gap is clear of the rollout's error or too close to call).
 - Tools are available for anything the tables don't cover (say what you tested).`;
   return `${x.prompt}\n\n` + nameSwap(tpl).replace(T, () => x.text).replace(P, () => prior).replace(Q, () => q);
@@ -1486,7 +1620,7 @@ function maxEffortText(q) {
   const Q = '\u0001Q\u0001', D = '\u0001D\u0001', E = '\u0001E\u0001';   // filled in after nameSwap: already in screen colours
   const prb = (P) => (P ? ` | Blue wins ${pct(P[0])} (gammons ${pct(P[1])}, backgammons ${pct(P[2])}), White wins ${pct(1 - P[0])} (gammons ${pct(P[3])}, backgammons ${pct(P[4])})` : '');
   const L = [q ? `Analyze this position, using this engine data as a start, and this additional information: ${Q}` : 'Analyze this position, using this engine data as a start.', '',
-    RV.qx ? '(Exported from the Blunder Quiz in my BG Play tile, with the BG Position Analyzer\'s engine analysis: Open Sage, run on my device. Blue is the side on roll: X in the XGID. White is the opponent: O.)'
+    RV.qx ? `(Exported from ${RV.qx.from ? String(RV.qx.from) : 'the Blunder Quiz in my BG Play tile'}, with the BG Position Analyzer's engine analysis: Open Sage, run on my device. Blue is the side on roll: X in the XGID. White is the opponent: O.)`
       : '(Exported from my BG Position Analyzer, which runs the Open Sage engine on my phone. Blue is the side on roll: X in the XGID, at the bottom of the board. White is the opponent: O.)', '',
     toXgid(S.pos), gameText(),
     cube ? `Cube decision: Blue is on roll and deciding whether to ${S.pos.cube.owner === 1 ? 'redouble' : 'double'}; White decides whether to take.` : `Blue to play ${S.pos.dice[0]}-${S.pos.dice[1]}.`,
@@ -1538,26 +1672,56 @@ async function copyMaxEffort() {
 const maxBtn = (label) => `<button onclick="${label.endsWith('…') ? 'deepAsk()' : 'copyMaxEffort()'}" style="min-height:30px" title="Copies the position, the engine's results so far and a prompt, for a new chat in the Backgammon Analysis project at Max effort">${label}</button>`;
 function flawAsk() { const x = S.explain; if (!x) return; x.flaw = true; deepAsk(); }
 function deepAsk() { const x = S.explain; if (!x) return; x.asking = true; render(); setTimeout(() => { const el = $('deepQ'); if (el) el.focus(); }, 50); }
-async function runDeeper(retryOf) {
+async function runDeeper(retryOf, level) {
   const x = S.explain; if (!x || !x.prompt) return;
   const q = retryOf ? retryOf.q : String(($('deepQ') && $('deepQ').value) || x.qDraft || '').trim();
   if (retryOf) x.deep.splice(x.deep.indexOf(retryOf), 1);
-  const d = { q, text: '', state: 'run', step: 'Deep pass on the phone…', check: null };
+  const d = { q, level: levelOf(retryOf ? retryOf.level : level), text: '', state: 'run', step: 'Deep pass on the phone…', check: null, t0: Date.now() };
+  const fresh = !x.deepData, T = [], tid = timingId();
+  let ended = false;
+  // The run's timing record (one id): the steps so far, an open step counted up to now.
+  const trec = (state, error) => {
+    const now = performance.now(), steps = T.map((t) => [t.name, Math.round((t.ms == null ? now - t.t0 : t.ms) / 100) / 10]);
+    timingLog({ state, error, level: d.level, kind: S.res ? S.res.kind : '', question: !!q, enginePass: fresh, total: Math.round((Date.now() - d.t0) / 100) / 10, steps, tools: d.toolSecs || null }, tid);
+  };
+  // mark(name) starts a timed step and closes the one before it; mark() closes the last
+  const mark = (name) => { const now = performance.now(); if (T.length && T[T.length - 1].ms == null) T[T.length - 1].ms = now - T[T.length - 1].t0; if (name) { T.push({ name, t0: now, ms: null }); trec('running'); } };
   x.deep.push(d); x.asking = false; x.qDraft = ''; render(); scrollDeep();
   const ctrl = new AbortController(); d.abort = () => { try { ctrl.abort(); } catch (e) {} };
   const stopT = setTimeout(() => d.abort(), RV.qx ? 900000 : 600000), log = [], live = () => S.explain === x;
   try {
     const step = (m) => { d.step = m; if (live()) updateExplainText(); };
+    step.mark = mark; if (fresh) mark('engine: start of the deep pass');
     // A follow-up reuses the first deeper round's engine work (the rollout and the 3-ply Why are already done).
     const data = x.deepData || await deepEnginePass(x, step); x.deepData = data;
     if (!live()) return;
-    step('Claude is writing the project-style analysis… (stronger model; about a minute)');
+    if (S.res.kind === 'checker') {
+      const list = ranked(), sel = list.find((p) => p.name === x.t.sel.name) || list[0], best = list[0], other = sel === best ? list[1] || best : sel, key = xKey(sel, best, other);
+      S.sel = Math.max(0, list.indexOf(sel));              // the selected row stays on the play explained (the rollout re-ranked)
+      if (key !== x.t.key) {
+        delete xcache[x.t.key];
+        if (best.name !== x.t.best.name) { x.stale = `The rollout changed the best play from ${x.t.best.name} to ${best.name} after the quick explanation was written, so it was withdrawn. The analysis below uses the rolled-out ranking.`; x.text = ''; x.by = ''; }
+        x.t = { ...x.t, key, title: sel === best ? `Why ${best.name} is best` : `Why ${best.name} beats ${sel.name}` };
+        xcache[key] = { text: x.text, stale: x.stale || '', check: x.check, prompt: x.prompt, deep: x.deep, by: x.by, secs: x.secs };
+      }
+    }
+    if (!q) {            // BG Play: the rolled-out ranking may now agree with an analysis the database keeps at this level or above: it is shown, nothing is written
+      const k = await rvKept(explainTarget(), d.level);
+      if (!live()) return;
+      if (k) {
+        mark(); const steps = T.map((t) => [t.name, Math.round((t.ms || 0) / 100) / 10]);
+        Object.assign(d, rvKeptEntry(k));
+        ended = true; timingLog({ state: 'done', level: 'kept', kind: S.res.kind, question: false, enginePass: fresh, total: Math.round((Date.now() - d.t0) / 100) / 10, steps }, tid);
+        clearTimeout(stopT); render(); scrollDeep(); return;
+      }
+    }
+    mark(`Claude: writer (${d.level})`); step(`${XLEVELS[d.level].name}: Claude is writing the analysis…`);
     const prompt = deepPrompt(x, q, data);
-    const r = await sampleFn(prompt, { ...DEEP_MODEL, signal: ctrl.signal, tools: deepTools(log),
+    const r = await sampleFn(prompt, { ...levelModel(d.level), signal: ctrl.signal, tools: deepTools(log),
       onText: ({ text }) => { if (live()) { d.text = text; updateExplainText(); } } });
-    d.text = r.text || d.text; d.by = whoAnswered(r, DEEP_MODEL); d.model = (r && r.modelApplied) || null; d.tier = (r && r.modelTierApplied) || null;
+    d.text = r.text || d.text; d.by = whoAnswered(r, levelModel(d.level)); d.model = (r && r.modelApplied) || null; d.tier = (r && r.modelTierApplied) || null;
     if (!live()) return;
-    d.step = 'The fact verifier is checking every statement against the engine…'; d.checking = true; render();
+    mark(`Claude: fact verifier (${d.level})`); d.step = 'The fact verifier is checking every statement against the engine…'; d.checking = true; render();
     let check;
     try {
       const base = `${x.prompt}\n\n${nameSwap(`=====\n${METHOD}\n\n=====\n${data}`)}${log.length ? `\n\n# Tool results the deeper analysis used (engine, computed on the phone)\n${log.join('\n')}` : ''}`;
@@ -1565,10 +1729,18 @@ async function runDeeper(retryOf) {
     } catch (e) { if (!live()) return; check = { failed: true }; }
     if (!live()) return;
     d.check = check; d.method = METHOD_VERSION; d.checking = false; d.state = 'done'; d.tools = log.length + ((check && check.tools) || 0);
+    mark(); d.timing = T.map((t) => [t.name, Math.round((t.ms || 0) / 100) / 10]);
+    d.toolSecs = { calls: d.tools, writer: Math.round((log.ms || 0) / 100) / 10, verifier: Math.round(((check && check.toolMs) || 0) / 100) / 10 };
+    d.secs = (Date.now() - d.t0) / 1000; if (fresh) levelLearn(d.level, d.secs);
+    ended = true; timingLog({ state: 'done', level: d.level, kind: S.res.kind, question: !!q, enginePass: fresh, total: Math.round(d.secs * 10) / 10, steps: d.timing, tools: d.toolSecs }, tid);
+    rvKeep(d, q);
   } catch (e) {
     d.state = 'err';
     d.err = e && e.code === 'rate_limited' ? 'Claude is busy; try again in a minute.' : e && (e.name === 'AbortError' || e.code === 'aborted') ? (RV.qx ? 'No answer within fifteen minutes.' : 'No answer within ten minutes.')
       : 'Deeper analysis failed: ' + ((e && e.message) || String(e));
+    ended = true; trec(live() ? 'failed' : 'left', (e && (e.code || e.name) ? `${e.code || e.name}: ` : '') + ((e && e.message) || String(e)));
+  } finally {
+    if (!ended) trec('left');                     // the player closed the explanation or moved on before the answer
   }
   clearTimeout(stopT);
   if (live()) { render(); scrollDeep(); }
@@ -1624,29 +1796,29 @@ function revisePrompt(base, draft, wrong, issues, lint) {
 
 =====
 # Your task now: revise your analysis once
-You wrote the analysis below. Two verifiers read it against the data above, and a code check ran on it. Fix what is wrong and keep what is right: the same format and about the same length, no new claim unless the data above supports it, and delete a claim you can't support. Return only the revised analysis in the same markdown format, with no preface and no notes.
+You wrote the analysis below. A fact verifier read it against the data above, and a code check ran on it. Fix what is wrong and keep what is right: the same format and about the same length, no new claim unless the data above supports it, and delete a claim you can't support. Return only the revised analysis in the same markdown format, with no preface and no notes.
 ${wrong.length ? `\nFacts found wrong or unsupported:\n${wrong.map((f) => `- "${f.claim}" (${f.verdict}): ${f.evidence || ''}${f.fix ? ` Fix: ${f.fix}` : ''}`).join('\n')}` : ''}${issues.length ? `\nReasoning findings:\n${issues.map((f) => `- "${f.where}": ${f.problem}${f.suggestion ? ` Suggestion: ${f.suggestion}` : ''}`).join('\n')}` : ''}${lint.length ? `\nCode check:\n${lint.map((l) => '- ' + l).join('\n')}` : ''}
 
 # Analysis
 ${draft}`;
 }
 async function verifyDeep(base, d, q, ctrl, step, live) {
-  const vlog = [], lint1 = lintText(d.text), opts = { ...DEEP_MODEL, signal: ctrl.signal };
+  const vlog = [], lint1 = lintText(d.text), opts = { ...levelModel(d.level), signal: ctrl.signal };
   // one after the other, not together: a page's calls to Claude can be rate-limited, and a refused verifier is a lost check
   const soft = (e) => { if (e && (e.name === 'AbortError' || e.code === 'aborted')) throw e; return null; };
   const fv = await sampleFn(factPrompt(base, d.text, lint1), { ...opts, tools: deepTools(vlog) }).catch(soft);
-  if (live()) step('The logic verifier is checking the reasoning…');
-  const lv = await sampleFn(logicPrompt(base, d.text, q), opts).catch(soft);
-  const facts = fv ? parseObj(fv.text) : { failed: true }, logic = lv ? parseObj(lv.text) : { failed: true };
-  if (facts.failed && logic.failed) return { failed: true };
+  // No logic verifier (the user's decision, 2026-11-29); logicPrompt stays for a later request.
+  const facts = fv ? parseObj(fv.text) : { failed: true }, logic = { problems: [] };
+  if (facts.failed) return { failed: true };
   const wrong = (Array.isArray(facts.problems) ? facts.problems : []).filter((f) => f && f.claim);
   const issues = (Array.isArray(logic.problems) ? logic.problems : []).filter((f) => f && f.where && f.problem);
   const out = { v: 2, errors: [], n: +facts.checked || 0, wrong: wrong.length, logic: issues.length, lint: lint1.length, tools: vlog.length,
-    factsFailed: !!facts.failed, logicFailed: !!logic.failed, by: whoAnswered(fv || lv, DEEP_MODEL) };
+    factsFailed: !!facts.failed, logicFailed: false, noLogic: true, level: d.level, toolMs: vlog.ms || 0, by: whoAnswered(fv, levelModel(d.level)) };
   wrong.forEach((f) => out.errors.push({ claim: f.claim, why: f.evidence || f.verdict || '', fix: f.fix || '' }));
   issues.forEach((f) => out.errors.push({ claim: f.where, why: f.problem, fix: f.suggestion || '' }));
   if (!wrong.length && !issues.length && !lint1.length) return out;
-  if (live()) step('The writer is revising from the verifiers’ reports…');
+  if (step.mark) step.mark(`Claude: revision (${d.level})`);
+  if (live()) step('The writer is revising from the verifier’s report…');
   const rv = await sampleFn(revisePrompt(base, d.text, wrong, issues, lint1), opts);
   const text = String((rv && rv.text) || '').trim().replace(/^```(?:markdown)?\n/, '').replace(/\n```$/, '');
   if (text.length > 80) { d.text = text; out.revised = true; }
@@ -1657,8 +1829,8 @@ function verifyFoot(c, retry) {
   if (!c || c.v !== 2) return checkFoot(c, retry);
   const part = [];
   part.push(c.factsFailed ? 'the fact verifier gave no result' : `${c.n} statement${c.n === 1 ? '' : 's'} checked, ${c.wrong} wrong or unsupported`);
-  part.push(c.logicFailed ? 'the logic verifier gave no result' : `${c.logic} reasoning finding${c.logic === 1 ? '' : 's'}`);
-  const head = `✓ Verified (facts and reasoning): ${part.join('; ')}${c.revised ? '; the writer revised once' : ''}${c.lintLeft ? `; ${c.lintLeft} code-check note${c.lintLeft === 1 ? '' : 's'} left` : ''}.`;
+  if (!c.noLogic) part.push(c.logicFailed ? 'the logic verifier gave no result' : `${c.logic} reasoning finding${c.logic === 1 ? '' : 's'}`);
+  const head = `✓ Verified (${c.noLogic ? 'facts' : 'facts and reasoning'}): ${part.join('; ')}${c.revised ? '; the writer revised once' : ''}${c.lintLeft ? `; ${c.lintLeft} code-check note${c.lintLeft === 1 ? '' : 's'} left` : ''}.`;
   if (!c.errors.length) return `<div class="xfoot ok">${head}</div>`;
   return `<details class="xfoot ok"><summary>${head} (tap to see)</summary><ul>${c.errors.map((e) => `<li>${esc(e.claim)} <span class="muted">(${esc(e.why || '')})</span>${e.fix ? ` → ${esc(e.fix)}` : ''}</li>`).join('')}</ul></details>`;
 }
@@ -1678,24 +1850,26 @@ function retryDeep(i) { const x = S.explain; if (x && x.deep[i]) runDeeper(x.dee
 function scrollDeep() { const el = document.querySelector('#xtext .deep:last-child'); if (el) el.scrollIntoView({ block: 'start', behavior: 'smooth' }); }
 function deepHtml() {
   const x = S.explain; if (!x || !x.deep || !x.deep.length) return '';
-  return x.deep.map((d, i) => `<div class="deep"><div class="dq">Deeper${d.q ? `: <i>${esc(d.q)}</i>` : ''}</div>${md(d.text || '') || `<p class="muted">${d.step}</p>`}
+  return x.deep.map((d, i) => d.kept ? rvKeptHtml(d) : `<div class="deep"><div class="dq">${d.level && XLEVELS[d.level] ? XLEVELS[d.level].name : 'Deeper'}${d.q ? `: <i>${esc(d.q)}</i>` : ''}</div>${md(d.text || '') || `<p class="muted">${d.step}</p>`}
     ${d.state === 'err' ? `<div class="xfoot close">${esc(d.err)} <button style="min-height:28px;margin-left:4px" onclick="retryDeep(${i})">Try again</button></div>`
       : d.state === 'run' ? `<div class="xfoot"><span class="status"><span class="run">${d.step}</span></span></div>`
-      : verifyFoot(d.check, `retryDeep(${i})`) + `<div class="xfoot muted">${d.tools ? `Checked ${d.tools} thing${d.tools > 1 ? 's' : ''} with the engine. ` : ''}Written by ${d.by || '?'}${d.check && d.check.by ? `; ${d.check.v === 2 ? 'verified' : 'fact-checked'} by ${d.check.by}` : ''}.${d.method ? ` Method ${d.method}.` : ''}</div>`}</div>`).join('');
+      : verifyFoot(d.check, `retryDeep(${i})`) + `<div class="xfoot muted">${d.tools ? `Checked ${d.tools} thing${d.tools > 1 ? 's' : ''} with the engine. ` : ''}Written by ${d.by || '?'}${d.check && d.check.by ? `; ${d.check.v === 2 ? 'verified' : 'fact-checked'} by ${d.check.by}` : ''}.${d.method ? ` Method ${d.method}.` : ''}${d.secs ? ` Took ${fmtSecs(d.secs)}.` : ''}</div>` + timingFoot(d.timing, d.secs, d.toolSecs)}</div>`).join('');
 }
 function deepFoot() {
-  const x = S.explain; if (!x || x.state !== 'done' || !x.prompt) return '';
+  const x = S.explain; if (!x || x.state !== 'done') return '';
+  if (!x.prompt) return rvKeptRank(x) ? '<div class="xfoot muted">One moment: the engine\'s facts for questions and the copy…</div>' : '';
   if (x.deep.some((d) => d.state === 'run')) return `<div class="xfoot">${maxBtn('Copy data for Max effort')} <span class="muted">copies what's done so far</span></div>`;
   const again = x.deep.some((d) => d.state === 'done');
+  const lv = (l, ask) => `<button class="${ask ? 'primary' : ''}" onclick="runDeeper(null,'${l}')" style="min-height:30px" title="The standard analysis with the writer and the fact verifier at ${l} effort">${ask ? 'Ask at ' : ''}${XLEVELS[l].name}</button>`;
   if (x.asking) return `<div class="xfoot deepform"><textarea id="deepQ" rows="2" placeholder="${x.flaw ? 'What was wrong with the explanation? Type it, then press Report a flaw' : again ? 'Your follow-up question' : 'What did the explanation miss? Ask a question (optional)'}" oninput="S.explain.qDraft=this.value">${esc(x.qDraft || '')}</textarea>
-    <div class="row"><button class="primary" onclick="runDeeper()">${again ? 'Ask' : 'Go deeper'}</button>${maxBtn('Copy data for Max effort')}<button onclick="copyFlaw()" title="Copies what you typed as a flaw report, with the position, for a chat in the project">Report a flaw</button><button onclick="S.explain.asking=false;S.explain.flaw=false;render()">Cancel</button></div>
+    <div class="row" style="flex-wrap:wrap">${lv('medium', true)}${lv('high', true)}${maxBtn('Copy data for Max effort')}<button onclick="copyFlaw()" title="Copies what you typed as a flaw report, with the position, for a chat in the project">Report a flaw</button><button onclick="S.explain.asking=false;S.explain.flaw=false;render()">Cancel</button></div>
     <div class="muted" style="margin-top:3px">Copy data for Max effort: your question, the XGID and the engine's results so far, for a new chat in the project. Report a flaw: type what was wrong, then paste the copy into a chat there.</div></div>`;
-  return `<div class="xfoot"><div class="row"><button onclick="deepAsk()" style="min-height:30px">${again ? 'Ask a follow-up…' : 'Go deeper…'}</button>${maxBtn('Copy data for Max effort…')}<button onclick="flawAsk()" style="min-height:30px" title="Type what was wrong; the copy goes into a chat in the project">Report a flaw…</button></div>
-    <div class="muted" style="margin-top:3px">${again ? 'Follow-up: Claude sees the answers above and reuses the engine work.' : 'Go deeper: the standard analysis (rollout, 3-ply why, Opus 5.5, two verifiers; a few minutes).'} Copy: your question, the XGID and the engine's results, to paste into a new chat at Max effort.</div></div>`;
+  return `<div class="xfoot"><div class="row" style="flex-wrap:wrap">${rvKeptRank(x) < 1 ? lv('medium') : ''}${rvKeptRank(x) < 2 ? lv('high') : ''}<button onclick="deepAsk()" style="min-height:30px">${again ? 'Ask a follow-up…' : 'Ask a question…'}</button>${maxBtn('Copy data for Max effort…')}<button onclick="flawAsk()" style="min-height:30px" title="Type what was wrong; the copy goes into a chat in the project">Report a flaw…</button></div>
+    <div class="muted" style="margin-top:3px">${rvLevelNote(x)}${again ? ' A follow-up question builds on the answers above.' : ''} Copy: the XGID and the engine's results, to paste into a new chat.</div></div>`;
 }
 function retryExplain() { if (S.explain && S.explain.abort) S.explain.abort(); delete xcache[S.explain && S.explain.t.key]; openExplain(); }
 function closeExplain() { if (S.explain && S.explain.abort && S.explain.state === 'run') S.explain.abort(); if (S.explain && S.explain.deep) S.explain.deep.forEach((d) => { if (d.state === 'run' && d.abort) { d.abort(); d.state = 'err'; d.err = 'Stopped when you left the explanation.'; } }); S.explain = null; render(); }
-function updateExplainText() { const el = $('xtext'); if (el && S.explain) el.innerHTML = (md(S.explain.text || '') || (S.explain.state === 'run' ? `<p class="muted">${S.explain.step}</p>` : '')) + deepHtml(); }
+function updateExplainText() { const el = $('xtext'); if (el && S.explain) el.innerHTML = (S.explain.stale ? `<p class="muted">${esc(S.explain.stale)}</p>` : '') + (md(S.explain.text || '') || (S.explain.state === 'run' ? `<p class="muted">${S.explain.step}</p>` : '')) + deepHtml(); }
 function sideExplain() {
   const x = S.explain, t = x.t;
   let foot;
@@ -1707,7 +1881,7 @@ function sideExplain() {
     <div class="xbody${x.checking ? ' checking' : ''}" id="xtext"></div>
     ${x.state === 'err' ? `<div class="xfoot close">${x.err} <button style="min-height:28px;margin-left:4px" onclick="retryExplain()">Try again</button> ${maxBtn('Copy data for Max effort')}</div>`
       : x.state === 'run' && x.slow ? `<div class="xfoot close">No reply from Claude yet. If a permission prompt is open, answer it. <button style="min-height:28px;margin-left:4px" onclick="retryExplain()">Try again</button></div>`
-      : x.state === 'run' ? `<div class="xfoot"><span class="status"><span class="run">${x.step}</span></span></div>` : checkFoot(x.check) + (x.by ? `<div class="xfoot muted"><b>Quick take</b> by ${x.by}${x.check && x.check.by ? `; checked once by ${x.check.by}` : ''}. A fast first read, not the standard analysis: Go deeper runs the full method (rollout, Opus 5.5, two verifiers).</div>` : '') + foot + deepFoot()}`;
+      : x.state === 'run' ? `<div class="xfoot"><span class="status"><span class="run">${x.step}</span></span></div>` : (x.check ? checkFoot(x.check) : '') + (x.by ? `<div class="xfoot muted"><b>Quick explanation</b> by ${x.by}${x.secs ? ` in ${fmtSecs(x.secs.facts + x.secs.claude)} (facts ${x.secs.facts.toFixed(1)} s, Claude ${x.secs.claude.toFixed(1)} s)` : ''}: a first read, not checked. Medium and High run the standard analysis.</div>` : '') + foot + deepFoot()}`;
   updateExplainText();
 }
 
@@ -2193,7 +2367,9 @@ function rvShow(it) {
   S.board = it.board.slice(); S.dice = it.dice && !cv ? it.dice.slice() : null; S.decision = S.dice ? 'checker' : 'cube';
   S.cube = { ...it.cube }; S.game = { ...it.game };
   const o = (RVX && RVX.opts) || {}, sw = !!o.swapColour;
-  S.colorSwap = it.who === 'me' ? sw : !sw; S.mirror = !!o.mirror; applyLook();
+  S.colorSwap = it.who === 'me' ? sw : !sw; S.mirror = !!o.mirror;
+  if (o.palette && o.palette.light && o.palette.dark) S.palette = canonPalette(String(o.palette.light), String(o.palette.dark));   // a host with other checker colours (the opening tiles: white and black)
+  applyLook();
   S.rvItem = it; S.rvPlayed = !cv && it.played && it.played.after ? it.played.after.slice() : null; RV.follow = true;
 }
 function rvFlip() { return !!(S.rvItem && S.rvItem.who === 'bot'); }
@@ -2273,6 +2449,7 @@ function rvCubePlayed(L) {
 // For Explain and Go deeper: who Blue and White are, and what was played (Blue/White words; the prompt renames them).
 function rvContext() {
   const it = S.rvItem; if (!it) return '';
+  if (RV.qx && RV.qx.context) return ' ' + String(RV.qx.context);     // the opening tiles: a drill, not a game played against Open Sage
   const eng = /^open ?sage/i.test(RV.bot) ? `${RV.bot}, the engine the user played` : `${RV.bot}, the user's opponent`, blue = it.who === 'me' ? 'the user' : eng, white = it.who === 'me' ? eng : 'the user';
   let did = '';
   if (rvCubeView()) did = ` This is the cube decision before Blue's roll; in the game Blue ${S.pos && S.pos.cube.owner === 2 ? 'had no access to the cube and' : 'did not double, then'} rolled ${it.dice[0]}-${it.dice[1]} and played ${it.played.name}.`;
@@ -2316,6 +2493,91 @@ function rvMenu() {
   }, { passive: true });
 })();
 function rvHint() { try { if (!localStorage.getItem('bgplay-rv-swipe') && RV.items.some((x) => x.dice)) setTimeout(() => toast('Swipe the list sideways for the cube decision before the roll', 3500), 1500); } catch (e) {} }
+// ------------------------------------------------------------- kept for the Blunder Quiz (the user's request, 2026-11-29)
+// "When I do a medium or high explain on the review page … it should be saved to the quiz to avoid wasting that effort."
+// A Medium or High that finishes here (not the quiz's own hidden run) is handed to BG Play (RVX.keep), which keeps it
+// for the Blunder Quiz's Explain when the position is one of the quiz's. Only the standard analysis of the game's own
+// decision is handed over: not an answer to a typed question, not another play picked from the list, not the cube view
+// of a roll. BG Play answers 'kept' when it stored it.
+function rvKeep(d, q) {
+  try {
+    const it = S.rvItem, x = S.explain;
+    if (!RVX || typeof RVX.keep !== 'function' || RV.qx || q || !it || !x || !d || d.state !== 'done' || !d.text) return;
+    if (rvCubeView() || (S.res.kind === 'checker') !== !!it.dice) return;
+    const t = explainTarget(), out = { item: it.id, kind: S.res.kind, title: t.title };
+    if (S.res.kind === 'checker') {
+      if (!S.rvPlayed || !t.sel || !sameB(t.sel.b, S.rvPlayed)) return;
+      out.playedB = S.rvPlayed.slice(); out.bestB = t.best.b.slice(); out.best = t.best.name; out.played = t.sel.name;
+    } else { out.you = /^(Double|Redouble)$/.test(t.v.you) ? 'Double' : 'No double'; out.opp = String(t.v.opp || ''); }
+    out.userName = rvFlip() ? oppName() : meName();          // the user's colour as the text names it
+    const c = d.check, ck = c ? { failed: !!c.failed, by: String(c.by || ''), errors: (c.errors || []).map((e) => ({ claim: String(e.claim || ''), fix: String(e.fix || ''), why: String(e.why || '') })) } : null;
+    if (ck && c.v === 2) Object.assign(ck, { v: 2, n: c.n || 0, wrong: c.wrong || 0, logic: c.logic || 0, revised: !!c.revised, factsFailed: !!c.factsFailed, logicFailed: !!c.logicFailed, noLogic: !!c.noLogic });
+    let copy = ''; try { copy = maxEffortText(''); } catch (e) { copy = ''; }
+    Object.assign(out, { md: String(d.text), by: String(d.by || ''), model: d.model || null, tier: d.tier || null, method: d.method || null, level: d.level || null,
+      secs: d.secs || 0, timing: d.timing || null, toolSecs: d.toolSecs || null, check: ck, tools: d.tools || 0, copy });
+    Promise.resolve(RVX.keep(out)).then((r) => {
+      if (r === 'kept') { toast('Kept for the Blunder Quiz', 2200); d.keptRank = RV_RANK[d.level] || 2; }
+      else if (r === 'a higher level is kept' || r === 'the full review is kept') d.keptRank = 2;
+      if (d.keptRank && S.explain === x) render();           // the level's button goes: this decision's analysis is kept
+    }).catch(() => {});
+  } catch (e) { /* never in the way of the answer */ }
+}
+// ------------------------------------------------------------- an analysis the database already keeps (the user's rule, 2026-11-29)
+// "If a high already exists in the database, reuse it in the review. The high explanation should always be the same for
+// a review, the blunder/error quiz, and in-tile runs." BG Play keeps one explanation for each of the quiz's positions: a
+// full game review's section, else the Medium or High made in the quiz or kept from this page (quiz.js xOf). When
+// Explain opens here on the game's own decision, that explanation is asked for (RVX.kept) and shown as it is: nothing
+// is asked of Claude. A level's button is offered only above what is kept (High over a kept Medium), so a decision has
+// one High wherever it is read. A typed question still gets its own answer; another play picked from the list, the
+// cube view of a roll and positions that aren't the quiz's are explained as before.
+const RV_RANK = { medium: 1, high: 2 };
+const rvKeptRank = (x) => (x && x.deep ? x.deep.reduce((m, d) => Math.max(m, d.state === 'done' ? d.keptRank || 0 : 0), 0) : 0);
+// -> undefined: nothing to look up here; null: looked up, nothing kept (or only below `min`); else the kept explanation
+async function rvKept(t, min) {
+  try {
+    const it = S.rvItem;
+    if (!RVX || typeof RVX.kept !== 'function' || RV.qx || !it || !t || !S.res) return undefined;
+    if (rvCubeView() || (S.res.kind === 'checker') !== !!it.dice) return undefined;
+    const ask = { item: it.id, kind: S.res.kind };
+    if (S.res.kind === 'checker') {
+      if (!S.rvPlayed || !t.sel || !sameB(t.sel.b, S.rvPlayed)) return undefined;
+      ask.playedB = S.rvPlayed.slice(); ask.bestB = t.best.b.slice();
+    } else { ask.you = /^(Double|Redouble)$/.test(t.v.you) ? 'Double' : 'No double'; ask.opp = String(t.v.opp || ''); }
+    const k0 = await Promise.race([Promise.resolve(RVX.kept(ask)), new Promise((r) => setTimeout(() => r(null), 3000))]);
+    const k = k0 && typeof k0 === 'object' ? JSON.parse(JSON.stringify(k0)) : null;
+    if (!k || !k.md) return null;
+    k.rank = k.kind === 'review' ? 2 : RV_RANK[k.level] || 2;
+    return k.rank >= (RV_RANK[min] || 1) ? k : null;
+  } catch (e) { return null; }
+}
+// The kept explanation as one of the explanation's answers (S.explain.deep), finished.
+function rvKeptEntry(k) {
+  const c = k.check && typeof k.check === 'object' ? { ...k.check, errors: Array.isArray(k.check.errors) ? k.check.errors : [] } : null;
+  return { q: '', level: k.kind === 'review' ? null : RV_RANK[k.level] ? k.level : 'high', text: String(k.md), state: 'done', step: '', check: c, checking: false, by: String(k.by || ''), method: k.method || '',
+    secs: +k.secs || 0, timing: Array.isArray(k.timing) ? k.timing.map((s) => (Array.isArray(s) ? [String(s[0]), +s[1] || 0] : [String(s.n), +s.s || 0])) : null,
+    toolSecs: k.toolSecs || null, tools: +k.tools || 0, kept: k, keptRank: k.rank };
+}
+function rvKeptShow(x, k) { x.deep.push(rvKeptEntry(k)); x.state = 'done'; x.step = ''; render(); }
+function rvKeptHtml(d) {
+  const k = d.kept, same = 'The Blunder Quiz shows the same text; nothing new was asked of Claude.';
+  const day = (s) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || '')), t = m ? new Date(+m[1], +m[2] - 1, +m[3]) : new Date(Date.parse(s)); return isNaN(t) ? '' : t.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }); };
+  if (k.kind === 'review') {
+    const r = k.rev || {}, link = /^https:\/\//.test(r.link || '') ? r.link : '', name = `"${String(r.title || 'the review').replace(/^Match review:\s*/, '')}"${r.date ? ` (${day(r.date) || r.date}${r.time ? `, ${r.time}` : ''})` : ''}`;
+    return `<div class="deep"><div class="dq">From the full game review</div><p class="muted">${link ? `<a href="${esc(link)}" target="_blank" rel="noopener">${esc(name)}</a>` : esc(name)}. Model: ${esc(r.model || 'unknown')}; effort: ${esc(r.effort || 'unknown')}.${r.method ? ` Method ${esc(r.method)}.` : ''} ${same}</p>
+      ${r.cm ? '<p class="muted">This review analysed the cash game as a match at 0-0, so its numbers come from match play.</p>' : ''}${r.note ? `<p class="muted">${esc(r.note)}</p>` : ''}${k.other ? '<p class="muted">The same position, in the same kind of game, came up in that reviewed game: this is its analysis.</p>' : ''}${k.n > 1 ? `<p class="muted">This part of the review covers ${k.n} positions together.</p>` : ''}
+      ${k.h ? `<p><b>${esc(k.h)}</b></p>` : ''}${md(d.text)}</div>`;
+  }
+  const when = day(k.at), c = d.check;
+  return `<div class="deep"><div class="dq">${XLEVELS[d.level].name} <span class="muted" style="font-weight:400">· kept</span></div>${md(d.text)}
+    ${c && c.failed && c.v !== 2 ? '<div class="xfoot muted">Not fact-checked: the check didn\'t return a result.</div>' : verifyFoot(c, '')}
+    <div class="xfoot muted">Kept: made ${k.from === 'review' ? 'on the review page' : 'in the Blunder Quiz'}${when ? ` on ${when}` : ''}${d.secs ? `, in ${fmtSecs(d.secs)}` : ''}. ${same} Written by ${esc(d.by || 'a model not recorded')}${c && c.by ? `; ${c.v === 2 ? 'verified' : 'fact-checked'} by ${esc(c.by)}` : ''}.${d.method ? ` Method ${esc(d.method)}.` : ''}</div>${timingFoot(d.timing, d.secs, d.toolSecs)}</div>`;
+}
+function rvLevelNote(x) {
+  const r = rvKeptRank(x);
+  if (r >= 2) return 'This decision\'s analysis is kept: the review, the Blunder Quiz and this page show the same text, so no new High is written. A question gets its own answer.';
+  if (r === 1) return `High: the standard analysis (rollout, 3-ply why, Opus 5.5 writer and fact verifier) at high effort, ${levelTime('high')}; it replaces the kept Medium, here and in the Blunder Quiz.`;
+  return `Medium and High: the standard analysis (rollout, 3-ply why, Opus 5.5 writer and fact verifier) at that effort. Medium: ${levelTime('medium')}. High: ${levelTime('high')}.`;
+}
 // ------------------------------------------------------------- the Blunder Quiz's Explain (BG Play, 2026-11-28)
 // BG Play opens this page hidden for one quiz position (RVX.qx) and reuses its explanation code: mode 'deeper' runs Go
 // deeper (the project's deep pass on the device, then Claude Opus 5.5 at high effort, two verifiers and one revision) without the
@@ -2345,21 +2607,41 @@ async function rvQx() {
     }
     await until(() => RULES && METHOD, 30000, 'The explanation rules did not load');
     say('Gathering the facts on this device…');
+    const tq0 = performance.now();
     const t = explainTarget();
     const prompt = nameSwap(S.res.kind === 'checker' ? promptChecker(t, await gatherChecker(t)) : promptCube(t, await gatherCube()));
     if (RV.qxStop) throw new Error('Stopped');
-    x = S.explain = { t, text: '', by: '', check: null, prompt, deep: [], state: 'done', step: '', err: '', qDraft: X.q || '' };
+    x = S.explain = { t, text: String(X.quick || ''), by: '', check: null, prompt, deep: [], state: 'done', step: '', err: '', qDraft: X.q || '' };
     if (X.mode === 'copy') { X.onDone({ title: t.title, copy: copy() }); return; }
     if (!sampleFn) throw new Error('Claude is not available to this tile here');
+    if (X.mode === 'quick') {                               // the quick explanation: one call, as the analyzer's Explain makes it
+      say('Claude is writing the quick explanation…'); const tq1 = performance.now();
+      const ctrl = new AbortController(), stop0 = X.abort; X.abort = () => { stop0(); try { ctrl.abort(); } catch (e) {} };
+      const r = await sampleFn(prompt + nameSwap(QUICK_TASK), { ...QUICK_MODEL, signal: ctrl.signal, onText: ({ text }) => { try { X.onText(text); } catch (e) {} } });
+      if (RV.qxStop) throw new Error('Stopped');
+      x.text = String((r && r.text) || '');
+      { const sec = (a, b) => Math.round((b - a) / 100) / 10, tq2 = performance.now();      // before onDone: the host closes this page after it
+        timingLog({ level: 'quick', kind: S.res.kind, total: sec(tq0, tq2), steps: [['engine: facts for the quick explanation', sec(tq0, tq1)], ['Claude: quick explanation', sec(tq1, tq2)]] }); }
+      X.onDone({ title: t.title, md: x.text, by: whoAnswered(r, QUICK_MODEL), quick: true, copy: copy() });
+      return;
+    }
     let lastStep = '', lastText = '';
     poll = setInterval(() => { const d = x.deep[0]; if (!d) return; if (d.step !== lastStep) { lastStep = d.step; say(d.step); } if (d.text && d.text !== lastText) { lastText = d.text; try { X.onText(d.text); } catch (e) {} } }, 300);
-    await runDeeper();
+    await runDeeper(null, X.level);                         // Medium or High: the writer and the fact verifier at that effort
     clearInterval(poll);
     const d = x.deep[0];
     if (!d || d.state !== 'done') throw new Error((d && d.err) || 'The deeper analysis did not finish');
     const c = d.check, ck = c ? { failed: !!c.failed, by: String(c.by || ''), errors: (c.errors || []).map((e) => ({ claim: String(e.claim || ''), fix: String(e.fix || ''), why: String(e.why || '') })) } : null;
-    if (ck && c.v === 2) Object.assign(ck, { v: 2, n: c.n || 0, wrong: c.wrong || 0, logic: c.logic || 0, revised: !!c.revised, factsFailed: !!c.factsFailed, logicFailed: !!c.logicFailed });
-    X.onDone({ title: t.title, md: String(d.text || ''), by: String(d.by || ''), model: d.model || null, tier: d.tier || null, method: d.method || null, check: ck, tools: d.tools || 0, copy: copy() });
+    if (ck && c.v === 2) Object.assign(ck, { v: 2, n: c.n || 0, wrong: c.wrong || 0, logic: c.logic || 0, revised: !!c.revised, factsFailed: !!c.factsFailed, logicFailed: !!c.logicFailed, noLogic: !!c.noLogic });
+    // what the analysis is about (the play explained and the best play after the deep pass, or the cube actions), so a
+    // full game review can tell whether this kept analysis is its own decision's (claude/game-reviews-howto.md)
+    let dec = null;
+    try {
+      const t2 = explainTarget(); dec = { kind: S.res.kind, userName: rvFlip() ? oppName() : meName() };
+      if (S.res.kind === 'checker') { if (S.rvPlayed && t2.sel && sameB(t2.sel.b, S.rvPlayed)) Object.assign(dec, { played: t2.sel.name, best: t2.best.name, playedB: S.rvPlayed.slice(), bestB: t2.best.b.slice() }); }
+      else Object.assign(dec, { you: /^(Double|Redouble)$/.test(t2.v.you) ? 'Double' : 'No double', opp: String(t2.v.opp || '') });
+    } catch (e) { dec = null; }
+    X.onDone({ title: t.title, md: String(d.text || ''), by: String(d.by || ''), model: d.model || null, tier: d.tier || null, method: d.method || null, level: d.level || null, secs: d.secs || 0, timing: d.timing || null, toolSecs: d.toolSecs || null, check: ck, tools: d.tools || 0, copy: copy(), dec });
   } catch (e) {
     clearInterval(poll);
     try { X.onError(String((e && e.message) || e), copy()); } catch (e2) {}
