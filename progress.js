@@ -919,7 +919,11 @@
     if (DS.due && now >= DS.due && !DS.writing) dsWrite();                          // a write a hidden window's timer held back
     if (DS.benchAt && now >= DS.benchAt) dvBenchDue();
     // hidden: the speed measured again every 5 minutes while nothing is rolling out (a window hidden for long may slow down)
-    if (!visible() && DV.room && !RO.busy && !DV.bench && now - (DS.benchLast || DS.dbAt || now) >= HID_BENCH) dvBench(true);
+    // (2026-12-02, the user's "Add that.") on screen too, while nothing else has the engine (dvQuiet): the copies are ranked
+    // by the latest reading, the user's choice, so a PC that has slowed gives the turn away and one that has recovered must
+    // be able to see it. A reading taken on screen at a busy moment stayed until the window was next hidden or shown
+    // (64.1 from 03:37 to 05:44 UTC that night).
+    if ((!visible() || dvQuiet()) && DV.room && !RO.busy && !DV.bench && now - (DS.benchLast || DS.dbAt || now) >= HID_BENCH) dvBench(true);
     // this copy's own watchdog: rolling out, and no rollout job has finished for RO_STALL
     if (RO.busy && ENG.pool && now - Math.max(RO.jobAt || 0, RO.passAt || 0) >= RO_STALL) dvRestart('pool-restart');
     dvBehind(now); dvRecover(now);
@@ -1179,6 +1183,9 @@
     return !gameActive() && !$('rvFrame') && !(BQx && (BQx.on || (BQx._PA && BQx._PA.run))) && !RO.busy && !TR.busy && !TR.q.length && !TR.out.length
       && !S.saved.some((x) => ['queued', 'sending', 'error'].includes(x.status)) && (!visible() || now - DV.touch >= UNTOUCHED);
   }
+  // Nothing else has the engine (for the speed test's repeat on screen, 2026-12-02): no game, review, Blunder Quiz or
+  // Proactive Analysis, no rollout, no game being scored or waiting to be.
+  const dvQuiet = () => { const B = window.BQ; return !gameActive() && !$('rvFrame') && !(B && (B.on || (B._PA && B._PA.run))) && !RO.busy && !TR.busy && !TR.q.length; };
 
   // ------------------------------------------------------------- the database
   async function store(rec) {
