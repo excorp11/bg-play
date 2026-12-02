@@ -184,7 +184,7 @@
           TR.cur = { id: x.id, at: x.at }; paint();
           const rec = await scoreGame(x);
           if (!rec) { stop = true; break; }                // the engine stopped (a review opened): carried on after the restart
-          await store(rec); paint();
+          await store(rec); paint(); dsWant();            // the record's want: the others see it (2026-12-01, evening)
         }
         TR.cur = null;
         if (stop) break;
@@ -310,7 +310,7 @@
   // bear-offs 4-ply. When a game is done, its record takes the rolled-out costs (the 4-ply cost stays as c4, not shown) and
   // lvl 'ro'; until then Progress shows its 4-ply figures. Newest games first, while the tile is open (with it open on more
   // than one device, on the fastest: see DV); a game cut short carries on from its last decision (kept in the browser).
-  const RO = { busy: false, cur: null, left: 0, n: +window.BGP_RO_N || 360, cubeN: +window.BGP_RO_CUBEN || 432, preset: 3, cache: {} };   // (tests set fewer games)
+  const RO = { busy: false, cur: null, left: 0, jobs: 0, n: +window.BGP_RO_N || 360, cubeN: +window.BGP_RO_CUBEN || 432, preset: 3, cache: {} };   // (tests set fewer games)
   const RO_KEY = 'bgplay-ro', WIDE = 0.08, RO_MAX = 6, NOCONTACT = new Set(['race', 'bearoff']);
   try { RO.cache = JSON.parse(localStorage.getItem(RO_KEY) || '{}') || {}; } catch (e) { RO.cache = {}; }
   const roSave = () => { try { localStorage.setItem(RO_KEY, JSON.stringify(RO.cache)); } catch (e) { /* redone next time */ } };
@@ -319,19 +319,54 @@
   const roList = () => [...TR.docs.values()].filter(roPending).sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
   async function roKick() {
     if (TARGET !== 'tile' || RO.busy || TR.busy || TR.q.length || !TR.loaded || ENG.state !== 'ready' || !ENG.pool || RO.off || window.BGP_NO_ROLLOUT) return;
+    dvPeers();                                           // (2026-12-01, evening) the records' word is fresh, as the room's
     if (!dvMine()) return;                               // another copy of the tile does them (see DV below)
     let list = roList(); if (!list.length) return;
-    RO.busy = true; RO.yield = false; RO.left = list.length; dvExtra(); paint();
+    RO.busy = true; RO.yield = false; RO.left = list.length; RO.passAt = Date.now(); dvExtra(); dvTook(); paint(); dsWant();
     try {
       while (list.length && ENG.state === 'ready' && ENG.pool && !TR.q.length && !RO.yield) {
-        RO.cur = { id: list[0].id, done: 0, n: 0 }; paint();
+        // (2026-12-02: a phone back from 21 minutes in the background began rolling out a game the computer had finished
+        // meanwhile, on what it knew from before) the record is read again first: a copy whose listener is late (hidden, or
+        // just awake) may hold a game another copy has rolled out since, or one that is gone
+        if (!(await roFresh(list[0]))) { list = roList(); RO.left = list.length; paint(); continue; }
+        RO.cur = { id: list[0].id, done: 0, n: 0 }; RO.gameAt = Date.now(); paint(); dsWant();   // the record shows the game soon (the claim)
+        // (2026-12-01, evening) what the pass does, for the record's ro: the pool's jobs and their own ms, the threads, on
+        // screen or not (a pass in a window hidden for long seemed 5 times slower while the short speed test was not)
+        const P0 = ENG.pool, s0 = P0 ? { ...P0.roStat } : { jobs: 0, ms: 0 }, th = P0 ? roCap(P0.n) + P0.extra.length : 0, v0 = visible(), vn = DS.visN;
         const rec = await roRecord(list[0]);
         if (!rec) break;                                   // the engine stopped (a review opened), or another copy took over
         await store(rec);
+        const P1 = ENG.pool, st = P1 ? P1.roStat : { jobs: 0, ms: 0 }, b0 = P1 === P0 ? s0 : { jobs: 0, ms: 0 };   // a restarted pool: what the new one counted
+        DS.ro = { s: Math.round((Date.now() - RO.gameAt) / 1000), j: st.jobs - b0.jobs, ms: Math.round(st.ms - b0.ms), th, v: DS.visN !== vn || visible() !== v0 ? 'mix' : v0 ? 'on' : 'off', n: (rec.ro && +rec.ro.n) || 0 };
+        // (2026-12-02: the last pass alone was overwritten by the next game before it could be read) the last three, in words
+        DS.roH = (DS.roH || []).concat(`${DS.ro.n}d ${DS.ro.s}s ${DS.ro.v} ${iso().slice(11, 16)}`).slice(-3);
+        DS.roN++; DS.roLast = iso(); DS.roSecs = Math.round((Date.now() - RO.gameAt) / 1000); dsWant();   // for the status record
         list = roList(); RO.left = list.length; paint();
       }
-    } finally { RO.busy = false; RO.cur = null; RO.yield = false; RO.last = Date.now(); paint(); }
+    } finally { RO.busy = false; RO.cur = null; RO.yield = false; RO.last = Date.now(); paint(); dsWant(); }
   }
+  // Is this record still waiting for its rollout, as the database has it now? False when it was rolled out or deleted
+  // meanwhile (this copy's own record follows). With no database, a record not sent yet, or a read that fails: true.
+  async function roFresh(r) {
+    if (!TR.db || TR.out.some((o) => o.id === r.id)) return true;
+    try {
+      const d = await TR.db.doc('progress/' + r.id).get(), x = d && d.exists !== false && typeof d.data === 'function' ? d.data() : null;
+      if (!x) { if (d && d.exists === false) { TR.docs.delete(r.id); if (window.BQ) BQ.refresh(); return false; } return true; }
+      if (x.v === V && !roPending(x)) { TR.docs.set(r.id, x); if (window.BQ) BQ.refresh(); return false; }
+      return true;
+    } catch (e) { return true; }
+  }
+  // This copy starts rolling out because the copy that would lead is stalled (see dvPeers): noted in its status record.
+  function dvTook() {
+    if (!DV.room && !DS.db) return;                      // (2026-12-01, evening) a stalled record peer too, and with no room
+    const raw = dvPick(dvCands(true)), p = raw && !raw.me ? DV.peers.find((x) => x.peer === raw.peer) : null;
+    if (p && p.stalled) note('took-over:' + p.label);
+  }
+  // A rollout job finished: counted (the others see this copy's progress, job by job) and the watchdog's clock reset.
+  // At most one presence send from here every 5 s (a computer finishing 8 rollouts at once; the room's rate limit is
+  // unknown): the count is kept for every job, and the beat and the other callers send it as before.
+  const PR_EVERY = +window.BGP_PR_EVERY || 5000;
+  const roJob = (pr) => pr.then((x) => { RO.jobs++; RO.jobAt = Date.now(); if (RO.jobAt - (RO.prAt || 0) >= PR_EVERY) { RO.prAt = RO.jobAt; RO.prSends = (RO.prSends || 0) + 1; dvPresence(); } return x; });
   async function roRecord(r) {
     const want = r.decs.filter(roWants), done = RO.cache[r.id] || (RO.cache[r.id] = {}), now = () => new Date().toISOString();
     let mine = [];
@@ -374,7 +409,7 @@
     add(best); add(rk.plays.find((p) => R.same(p.b, d.after)));
     for (const p of top) if (best.e[rk.depth] - p.e[rk.depth] <= WIDE && pick.length < RO_MAX) add(p);
     for (const p of at3) if (at3[0].e[3] - p.e[3] <= WIDE && pick.length < RO_MAX) add(p);
-    const out = await Promise.all(pick.map((p) => job({ cmd: 'rollPlay', post: p.b, preset: RO.preset, n: RO.n, seed: 1, g: d.g }, 'ro')));
+    const out = await Promise.all(pick.map((p) => roJob(job({ cmd: 'rollPlay', post: p.b, preset: RO.preset, n: RO.n, seed: 1, g: d.g }, 'ro'))));
     const rows = pick.map((p, i) => ({ b: p.b, e: out[i].e, se: out[i].se, name: R.notation(d.board, p.b, d.dice[0], d.dice[1]) })).sort((a, b) => b.e - a.e);
     const played = rows.find((x) => R.same(x.b, d.after));
     return { cost: Math.max(0, rows[0].e - played.e), counted: true, best: rows[0].name, bestB: rows[0].b, src: 'rollout', cands: rows, playedE: played.e, n: rk.plays.length, ply: 'ro' };
@@ -382,7 +417,7 @@
   // A cube decision (the doubler's board, as at 4-ply): no double and double/take rolled out; double/pass is +1.
   async function roCube(d) {
     const parts = 4, per = Math.max(36, Math.round(RO.cubeN / parts / 36) * 36);
-    const out = await Promise.all(Array.from({ length: parts }, (_, i) => job({ cmd: 'rollCube', board: d.board, preset: RO.preset, n: per, seed: 1 + i * 7919, g: d.g }, 'ro')));
+    const out = await Promise.all(Array.from({ length: parts }, (_, i) => roJob(job({ cmd: 'rollCube', board: d.board, preset: RO.preset, n: per, seed: 1 + i * 7919, g: d.g }, 'ro'))));
     const mean = (k) => out.reduce((a, o) => a + o[k], 0) / out.length, nd = mean('nd'), dt = mean('dt');
     const probs = [0, 1, 2, 3, 4].map((i) => out.reduce((a, o) => a + o.p[i], 0) / out.length);
     const beav = !d.g.a1 && !!d.g.bea && d.g.co !== 2 && dt < 0;          // as the analyzer: a beaver doubles the take's value
@@ -477,9 +512,22 @@
   // last 2 minutes keeps its turn (a review open on it, say). The 4-ply records stay with the device a game was played
   // on. Without the room (no connection) each copy rolls out on its own, as before. On a computer, the copy rolling out
   // adds workers that take only rollouts, up to 8 at once with two cores left over, and lets them go 2 minutes after.
+  // 2026-12-01 (a computer's copy stopped for 9 hours with nothing to say why): any number of copies; each device has a
+  // name and an id (bgplay-dev) and a status record in the database (devices/<id>, see DS); a clock in a worker
+  // (clock.js) that a hidden window doesn't slow down drives the beat, the kick and the watchdogs; the speed is measured
+  // again when the window is hidden or shown and after a silence; a copy that keeps the turn but makes no progress for
+  // 5 minutes loses it (stalled), and a copy rolling out keeps it unless another is over 1.25 times as fast; a copy whose
+  // own rollouts stop restarts its engine; the progress listener is set again when the others have newer records; and
+  // on a computer, as a last resort, the page reloads itself when idle (see dvRecover).
   const PROTO = 1, BEAT = +window.BGP_DV_BEAT || 30000, STALE = +window.BGP_DV_STALE || 180000, GRACE = 120000,
     SETTLE = +window.BGP_DV_SETTLE || 3000, RO_THREADS = 8, EXTRA_IDLE = +window.BGP_RO_IDLE || 120000;   // (tests set shorter times)
-  const DV = { room: null, solo: false, wait: true, me: '', t0: 0, peers: [], seen: new Map(), per: 0, fails: 0, bench: null, beat: 0, pres: '', st: '', label: devLabel() };
+  const TICK = +window.BGP_TICK || Math.min(15000, Math.round(BEAT / 2)), GAP = +window.BGP_GAP || 120000,
+    STALL = +window.BGP_DV_STALL || 300000, RO_STALL = +window.BGP_RO_STALL || 300000, RESTART = +window.BGP_RESTART_GAP || 600000,
+    HIDE_BENCH = +window.BGP_HIDE_BENCH || 60000, SHOW_BENCH = +window.BGP_SHOW_BENCH || 5000, RECOVER = +window.BGP_RECOVER || 600000,
+    BEHIND = +window.BGP_BEHIND || 180000, UNTOUCHED = +window.BGP_UNTOUCHED || 300000, LEAD_X = 1.25,
+    RELOAD = typeof window.BGP_RELOAD === 'function' ? window.BGP_RELOAD : null;   // (tests: a reload goes to the hook)
+  const DV = { room: null, solo: false, wait: true, me: '', t0: 0, peers: [], seen: new Map(), per: 0, fails: 0, bench: null, beat: 0, pres: '', st: '', label: devLabel(),
+    name: '', waitAt: 0, restarts: [], sick: 0, asked: false, touch: Date.now(), benchMs: 0, inRoom: new Map() };
   DV.mob = /iPhone|iPad|Android/.test(DV.label);
   function devLabel() {
     const ua = navigator.userAgent || '';
@@ -492,51 +540,276 @@
     if (/Linux/.test(ua)) return 'Linux computer';
     return 'other device';
   }
-  function setRoom(room) {
-    if (TARGET !== 'tile' || DV.room) return;
-    if (!room || typeof room.presence !== 'function' || typeof room.peers !== 'function') { if (DV.wait) dvSolo(); return; }
-    DV.room = room; DV.wait = false; DV.solo = false; DV.t0 = 0;
-    try { room.onPeers(() => dvUpdate(), () => dvSolo()); } catch (e) { dvSolo(); return; }
-    dvPresence(); dvBench();
-    setInterval(() => { if (!DV.room) return; DV.beat++; dvUpdate(); dvPresence(); }, BEAT);   // a beat: the others see this copy is alive
-    setTimeout(() => { if (DV.room && !DV.me) dvSolo(); }, 20000);                              // the room never answered
+  // This device's name and id (made once): the name is its kind ("Windows PC") unless the owner typed one; a second
+  // device of the same kind becomes "Windows PC 2" when the status records first arrive (dsSnap).
+  const DEV_KEY = 'bgplay-dev', NAME_MAX = 24;
+  const DS = { id: '', typed: false, checked: false, db: null, on: false, started: false, dbAt: 0, others: new Map(), last: '', lastW: 0, due: 0, timer: 0, vt: 0,
+    writing: false, force: false, fails: 0, writes: 0, sizes: [], ev: [], gaps: [], err: '', app: 0, up: '', vis: true, visAt: '', scOn: 0, scOnAt: '', scOff: 0, scOffAt: '',
+    roLast: '', roN: 0, roSecs: 0, la: '', unsubP: null, behind: 0, resubs: 0, resubAt: 0, since: {}, benchAt: 0, benchVis: true, edit: null,
+    got: false, polls: 0, pollFails: 0, pollAt: 0, polling: null, x: {}, busy: false, ro: null, wAt: 0, chk: null, visN: 0 };   // (2026-12-01, evening: see dvPoll, dsRec)
+  const iso = (t) => new Date(t == null ? Date.now() : t).toISOString().slice(0, 19) + 'Z';      // to the second (a smaller record)
+  const visible = () => document.visibilityState !== 'hidden';
+  (function devId() {
+    let x = null; try { x = JSON.parse(localStorage.getItem(DEV_KEY) || 'null'); } catch (e) { x = null; }
+    if (!x || typeof x.id !== 'string' || x.id.length !== 10) { const a = new Uint8Array(10); crypto.getRandomValues(a); x = { id: Array.from(a, (v) => 'abcdefghijklmnopqrstuvwxyz0123456789'[v % 36]).join(''), name: '' }; }
+    DS.id = x.id; DS.typed = !!x.typed; DS.checked = !!x.checked; DV.name = String(x.name || DV.label).slice(0, NAME_MAX);
+    DS.up = iso(); DS.vis = visible(); DS.visAt = DS.up; dsKeep();
+  })();
+  function dsKeep() { try { localStorage.setItem(DEV_KEY, JSON.stringify({ id: DS.id, name: DV.name, typed: DS.typed ? 1 : 0, checked: DS.checked ? 1 : 0 })); } catch (e) { /* kept for this visit */ } }
+  // ------------------------------------------------------------- one working copy a device (2026-12-02)
+  // (the user's PC had two pages of the tile open, one made by the Claude app for a reason not known: both took a handed-off
+  // Proactive Analysis run, 3 ms apart, and both wrote devices/<id>) The pages that share this browser's storage share the
+  // device id; of them exactly one does the device's background work (the status record, the speed test, the poll, the
+  // rollouts, runs handed over, the reload): the one holding the Web Lock 'bgplay-working-<id>', first come, first served,
+  // never stolen. The others are second windows: they play, show, review and explain, and queue for the lock, so one takes
+  // over when the working copy's page goes. ask: not answered yet (nothing done); yes; no. No Web Locks, or the request
+  // refused: yes, as before (lk 0). A second window tells the working copy about itself in localStorage (bgplay-second):
+  // the working copy's record says how many wait for the lock now and what the last one was (sw).
+  // 2026-12-02, later (SPEC C2: a page can exist and not run, paused by the app or frozen, and keep the lock: the page the
+  // user looks at would stay a second window for ever) the working copy writes a heartbeat (bgplay-working) every tick; a
+  // second window that sees it unchanged for LOCK_QUIET of its own running time takes the lock (steal, 'quiet'), at most
+  // twice a page and not within 10 minutes of the last taking by any page (bgplay-taken); the user can take it too (Use
+  // this window, 'user'). A working copy whose lock is taken steps down in place: a second window, queued again.
+  const SW_KEY = 'bgplay-second', HB_KEY = 'bgplay-working', TAKEN_KEY = 'bgplay-taken';
+  const LOCK_QUIET = +window.BGP_LOCK_QUIET || 90000, LOCK_GAP = +window.BGP_LOCK_GAP || 40000, TAKE_GAP = +window.BGP_TAKE_GAP || 600000;
+  const SOLE = { st: 'ask', lk: 0, name: '', n: 0, swAt: 0, t: 0, askAt: 0, err: 0, gen: 0, ac: null, why: '', takes: 0, taking: false,
+    pg: Math.random().toString(36).slice(2, 10), hbT: 0, w: { v: undefined, since: 0, last: 0 } };
+  const sole = () => SOLE.st === 'yes', second = () => SOLE.st === 'no';
+  // One lock request: its callback makes this page the working copy (a null lock: onNull); the lock taken from it later
+  // (its promise rejects) makes it step down. Other failures go to the caller.
+  function soleReq(opts, onNull, why) {
+    let g = 0;
+    const p = navigator.locks.request(SOLE.name, opts, (lock) => {
+      if (!lock) { if (onNull) onNull(); return null; }
+      g = ++SOLE.gen; soleSet('yes', 1, why); return new Promise(() => {});      // held for the life of the page
+    });
+    // A request that held the lock and rejects had it taken: never a lock-error, and never queued a second time. (The
+    // page may have stepped down already: soleBeat saw the other's heartbeat before the rejection came.)
+    return Promise.resolve(p).catch((e) => { if (!g) throw e; if (g === SOLE.gen && sole()) soleDown(); });
   }
-  function dvSolo() { DV.wait = false; DV.solo = true; DV.room = null; DV.peers = []; paint(); roKick(); }
-  // The other copies open now (any device of yours; a guest's copy never), each heard from in the last 3 minutes.
+  // (review 2026-12-02) a queued request failing never makes this page the working copy: another may hold the lock, and
+  // double work is the worse failure; it stays a second window (a device with no working copy until a reload)
+  const lockErr = () => { if (!SOLE.err) { SOLE.err = 1; note('lock-error'); } };
+  function soleQueue() {
+    const ac = typeof AbortController === 'function' ? new AbortController() : null, sig = ac ? ac.signal : undefined;
+    SOLE.ac = ac;
+    try { soleReq(sig ? { signal: sig } : {}, null, '').catch(() => { if (!(sig && sig.aborted)) lockErr(); }); } catch (e) { lockErr(); }
+  }
+  function soleAsk() {
+    SOLE.name = 'bgplay-working-' + DS.id; SOLE.askAt = Date.now();
+    setTimeout(soleSilent, LOCK_SILENT + 50);           // (and the clock's tick: a hidden page's timers are slowed)
+    const L = navigator.locks;
+    if (!L || typeof L.request !== 'function') return soleSet('yes', 0);
+    const fall = () => { if (SOLE.st === 'ask') soleSet('yes', 0); };
+    try { soleReq({ ifAvailable: true }, () => { soleSet('no', 1); soleQueue(); }, '').catch(fall); } catch (e) { fall(); }   // (never steal at load)
+  }
+  // a lock that never answers: after 8 s, the working copy as before this fix (lk 0)
+  const LOCK_SILENT = +window.BGP_LOCK_SILENT || 8000;
+  function soleSilent() { if (SOLE.st === 'ask' && SOLE.askAt && Date.now() - SOLE.askAt >= LOCK_SILENT) { soleSet('yes', 0); note('lock-silent'); } }
+  function soleSet(st, lk, why) {
+    const was = SOLE.st; if (was === st || was === 'yes') return;      // (yes -> no: soleDown alone)
+    if (was === 'no') swWrite(true);                     // (no longer a second window)
+    SOLE.st = st; SOLE.lk = lk; SOLE.t = Math.round(performance.now());     // (t: when, for the tests and measurements)
+    if (st === 'no') { swWrite(); dvPresence(); paint(); if (window.BQ && BQ.sole) BQ.sole(); return; }
+    // the working copy: what one does, from now on
+    SOLE.why = why || ''; SOLE.taking = false;
+    if (was === 'no') { if (DS.db) DS.dbAt = Date.now(); note(why ? 'window-took-over:' + why : 'window-took-over'); }   // (its work starts now: the record waits for the speed test)
+    SOLE.hbT = 0; soleBeat(); dvPresence(); if (!DV.per) dvBench(); dsStart(); dsWant(true); if (dvPollNeed()) dvPoll(); swQuery(); roKick();
+    if (window.BQ && BQ.tick) BQ.tick();
+    if (window.BQ && BQ.sole) BQ.sole();
+    paint();
+  }
+  // The lock taken from this page (another page stole it): a second window in place. A rollout pass in hand stops as
+  // when another copy takes the lead; a status write waiting is dropped; a Proactive Analysis run in hand goes on.
+  function soleDown() {
+    SOLE.st = 'no'; SOLE.n = 0; SOLE.why = ''; SOLE.t = Math.round(performance.now());
+    if (RO.busy) { RO.yield = true; if (ENG.pool) try { ENG.pool.cancelRo(); } catch (e) { /* gone */ } }
+    clearTimeout(DS.timer); DS.timer = 0; DS.due = 0; clearTimeout(DS.vt);
+    note('stepped-down');                               // (kept: written if this page becomes the working copy again)
+    swWrite(); dvPresence(); soleQueue();
+    if (window.BQ && BQ.sole) BQ.sole();
+    paint();
+  }
+  // the heartbeat (the working copy, every tick); a heartbeat of another page newer than this page's own last one: the
+  // lock was taken and the rejection hasn't come yet (a page that wakes up): step down now
+  function soleBeat() {
+    let x = null; try { x = JSON.parse(localStorage.getItem(HB_KEY) || 'null'); } catch (e) { x = null; }
+    if (SOLE.lk && SOLE.hbT && x && x.pg !== SOLE.pg && +x.t > SOLE.hbT) return soleDown();     // (lk 0: no lock to lose)
+    const t = Date.now();
+    try { localStorage.setItem(HB_KEY, JSON.stringify({ t, up: DS.up, pg: SOLE.pg })); SOLE.hbT = t; } catch (e) { /* changes nothing else */ }
+  }
+  // a second window, every tick: the heartbeat unchanged for LOCK_QUIET of this page's own running (the watch starts
+  // again when the value changes, and when this page's own previous tick is over LOCK_GAP old: it was paused itself)
+  function soleWatch(now) {
+    let v = null; try { v = localStorage.getItem(HB_KEY); } catch (e) { v = null; }
+    const W = SOLE.w;
+    if (!W.last || now - W.last > LOCK_GAP || v !== W.v) { W.v = v; W.since = now; }
+    W.last = now;
+    if (now - W.since >= LOCK_QUIET && soleMay(now)) soleTake('quiet');
+  }
+  // may this page take the lock by itself? its own storage works (else the heartbeat means nothing), twice a page at
+  // most, and no taking by any page in the last 10 minutes (no ping-pong whatever goes wrong)
+  function soleMay(now) {
+    try { const k = 'bgplay-probe', v = SOLE.pg + now; localStorage.setItem(k, v); if (localStorage.getItem(k) !== v) return false; localStorage.removeItem(k); } catch (e) { return false; }
+    if (SOLE.takes >= 2) return false;
+    let last = 0; try { last = +localStorage.getItem(TAKEN_KEY) || 0; } catch (e) { return false; }
+    return !(now - last < TAKE_GAP);
+  }
+  // Taking the lock (steal): 'quiet' (above) or 'user' (Use this window). The queued request is withdrawn first (the
+  // working copy itself must not count as waiting). A failure leaves this page a second window, queued again.
+  function soleTake(why) {
+    if (!second() || SOLE.taking || !navigator.locks) return false;
+    SOLE.taking = true; SOLE.takes++;
+    try { localStorage.setItem(TAKEN_KEY, String(Date.now())); } catch (e) { /* the user's taking works all the same */ }
+    if (SOLE.ac) { try { SOLE.ac.abort(); } catch (e) { /* gone */ } SOLE.ac = null; }
+    const bad = () => { SOLE.taking = false; if (second()) { lockErr(); soleQueue(); } };
+    try { soleReq({ steal: true }, null, why).then(() => { SOLE.taking = false; }, bad); } catch (e) { bad(); }
+    return true;
+  }
+  // a second window's details, for the working copy's record: when it learns it is second, when shown or hidden, on
+  // pagehide (gone), on the tick at most once a minute
+  function swWrite(gone) {
+    if (!second()) return;
+    SOLE.swAt = Date.now();
+    try { localStorage.setItem(SW_KEY, JSON.stringify({ at: iso(), up: DS.up, app: DS.app ? 1 : 0, vis: visible() ? 'on' : 'off', wh: `${innerWidth}x${innerHeight}`, gone: gone ? iso() : '' })); } catch (e) { /* not kept */ }
+  }
+  // the working copy: how many second windows wait for the lock now (refreshed on the tick; a write never waits for it)
+  function swQuery() {
+    if (!sole() || !SOLE.lk) return;
+    try {
+      navigator.locks.query().then((s) => { const n = ((s && s.pending) || []).filter((x) => x && x.name === SOLE.name).length; if (n !== SOLE.n) { SOLE.n = n; dsWant(); if (isOpen()) paint(); } }, () => {});
+    } catch (e) { /* not known */ }
+  }
+  function swStr() {
+    let x = null; try { x = JSON.parse(localStorage.getItem(SW_KEY) || 'null'); } catch (e) { x = null; }
+    const t = (s) => (typeof s === 'string' ? s.slice(11, 19) : '?');
+    const last = x && typeof x === 'object' && Date.now() - (Date.parse(x.at) || 0) < 864e5
+      ? `last: ${t(x.up)} app${x.app ? 1 : 0} ${x.vis === 'off' ? 'off' : 'on'} ${String(x.wh || '').slice(0, 11)}, seen ${t(x.at)}${x.gone ? `, gone ${t(x.gone)}` : ''}` : '';
+    return SOLE.n || last ? `${SOLE.n} now${last ? '; ' + last : ''}`.slice(0, 120) : null;
+  }
+  function setRoom(room, err) {
+    if (TARGET !== 'tile' || DV.room) return;
+    DV.asked = !!room || !!err;                        // a room was offered (or asking failed): being alone is worth recovering from
+    if (!room || typeof room.presence !== 'function' || typeof room.peers !== 'function') { if (DV.wait) dvSolo(err ? 'room-error' : ''); return; }
+    DV.room = room; DV.wait = false; DV.solo = false; DV.t0 = 0;
+    try { room.onPeers(() => dvUpdate(), () => dvSolo('room-lost')); } catch (e) { dvSolo('room-lost'); return; }
+    try { if (typeof room.onConnection === 'function') room.onConnection((c) => dvConn(!!c), () => {}); } catch (e) { /* a platform without it */ }
+    dvPresence(); dvBench();
+    setTimeout(() => { if (DV.room && !DV.me) dvSolo('room-silent'); }, 20000);                // the room never answered
+  }
+  function dvSolo(why) { if (why && !DV.solo) note(why); DV.wait = false; DV.solo = true; DV.room = null; DV.peers = []; paint(); roKick(); dsWant(); }
+  // A beat (every 30 s, from the clock): the others see this copy is alive.
+  function dvBeat() { if (!DV.room && !DS.db) return; DV.beat++; dvUpdate(); dvPresence(); }
+  // The other copies open now (any device of yours; a guest's copy never), each heard from in the last 3 minutes. For
+  // each, its progress (sig: the game it is rolling out, decisions done, rollout jobs finished) and since when it last
+  // changed: a copy that has had the turn while games waited, with no progress for STALL, is stalled and loses the turn
+  // until its progress moves again (or no games wait).
+  // 2026-12-01, evening (a minimized computer's room connection is paused by the platform after 5 minutes while the
+  // computer stays alive and writes its status record): every other device known by a fresh status record that says it
+  // is ready joins the list as a record peer, unless a live room peer stands for it (the newer word wins: a room peer
+  // quiet for over 2 beats loses to a record written after it). A record peer that has had the turn while games waited
+  // and shows no game in hand for REC_CLAIM (3 minutes; one in hand: STALL) is stalled until its record moves, even when
+  // no games wait: a copy that writes records but never takes a game costs one wait, not one a game.
   function dvPeers() {
-    let list = []; try { list = DV.room.peers() || []; } catch (e) { list = []; }
+    let list = []; if (DV.room) try { list = DV.room.peers() || []; } catch (e) { list = []; }
+    // (to find out why two copies didn't see each other, 2026-12-01) every other document the room lists, as it came:
+    // kind, yours or not, guest, this tile's presence or not; seconds since its presence changed; its device name
+    try { DV.raw = list.filter((p) => p && !p.sameTab).slice(0, 6).map((p) => { const x = p.presence || {}; return `${String(p.kind || '?')[0]}${p.isMe ? 1 : 0}${p.guest ? 1 : 0}${x.bgp === PROTO ? 1 : 0}${x.sec ? 's' : ''}:${Math.min(9999, Math.round((Date.now() - (+p.updatedAt || 0)) / 10000) * 10)}:${String(x.dev || '').slice(0, 14)}`; }).join(' | '); } catch (e) { DV.raw = 'error'; }
     const now = Date.now(), out = [];
     for (const p of list) {
       if (!p) continue;
       if (p.sameTab) { DV.me = String(p.peer); continue; }
       const x = p.presence || {};
-      if (p.kind !== 'viewer' || p.isMe === false || p.guest || x.bgp !== PROTO || now - (+p.updatedAt || 0) > STALE) continue;
-      const s = DV.seen.get(p.peer) || {}; if (x.ok) s.ok = now; DV.seen.set(p.peer, s);
-      out.push({ peer: String(p.peer), label: String(x.dev || 'other device').slice(0, 30), sc: +x.sc || 0, ok: !!x.ok, ready: !!x.ok || !!(s.ok && now - s.ok < GRACE),
-        cur: typeof x.cur === 'string' ? x.cur.slice(0, 80) : '', d: +x.d || 0, nd: +x.nd || 0 });
+      // (2026-12-02) a second window of any device does none of its device's work: not a peer (its device's working copy is,
+      // live or by its record), so it neither stands for its device nor counts as one of this device's copies
+      if (x.sec) continue;
+      // (SPEC C2) in the working copy, any other page of this device is not a copy: one that lost the lock while frozen
+      // still shows its old presence until it wakes (and then steps down)
+      if (sole() && x.did === DS.id) continue;
+      // yours: the platform says so, or it carries the id of one of your devices' status records (an owner-only collection)
+      const own = p.isMe !== false || (typeof x.did === 'string' && DS.others.has(x.did));
+      if (p.kind !== 'viewer' || !own || p.guest || x.bgp !== PROTO || now - (+p.updatedAt || 0) > STALE) continue;
+      const s = DV.seen.get(p.peer) || { sigAt: now }; if (x.ok) s.ok = now; s.at = now; DV.seen.set(p.peer, s);
+      const q = { peer: String(p.peer), label: String(x.dev || 'other device').slice(0, 30), did: typeof x.did === 'string' ? x.did.slice(0, 12) : '', sc: +x.sc || 0, ok: !!x.ok,
+        ready: !!x.ok || !!(s.ok && now - s.ok < GRACE), cur: typeof x.cur === 'string' ? x.cur.slice(0, 80) : '', d: +x.d || 0, nd: +x.nd || 0,
+        vis: x.vis == null ? null : +x.vis ? 1 : 0, pr: +x.pr || 0, q: +x.q || 0, la: typeof x.la === 'string' ? x.la.slice(0, 30) : '', upd: +p.updatedAt || 0 };
+      const sig = `${q.cur}|${q.d}|${q.pr}`; if (s.sig !== sig) { s.sig = sig; s.sigAt = now; s.stall = false; }
+      if (q.did) DV.inRoom.set(q.did, now);              // when this copy last saw that device in the room (the card)
+      out.push(q);
+    }
+    for (const r of DS.others.values()) {
+      // (2026-12-02) in a second window this device's record is the working copy's, a copy like any other
+      if (!r || (r.id === DS.id && !second()) || r.v !== 1 || r.ok !== 1 || !(+r.sc > 0)) continue;     // an older build never writes ok
+      // only a copy that can be alive outside the room: a record saying its room connection is on, read by a copy whose
+      // connection is on and that doesn't see it in the room, is from a copy closed (or reloaded) since; a minimized
+      // computer writes conn 0 when its room is paused, a copy with no room null; this copy off the room counts them all
+      if (r.conn === 1 && dsConn() === 1) continue;
+      const at = Date.parse(r.at) || 0; if (now - at > REC_FRESH) continue;
+      const i = out.findIndex((q) => q.did === r.id);
+      if (i >= 0) { if (now - out[i].upd > 2 * BEAT + 5000 && at > out[i].upd) out.splice(i, 1); else continue; }
+      const k = 'rec:' + r.id, s = DV.seen.get(k) || { sigAt: now }; s.ok = now; s.at = now; DV.seen.set(k, s);
+      const q = { peer: k, rec: true, did: r.id, label: String(r.name || 'other device').slice(0, 30), sc: +r.sc, ok: true, ready: true, cur: r.cur ? String(r.cur.id) : '', d: r.cur ? +r.cur.d || 0 : 0,
+        nd: r.cur ? +r.cur.n || 0 : 0, vis: r.vis === 'on' ? 1 : 0, pr: +r.jobs || 0, q: +r.left || 0, la: '', at };
+      const sig = `${r.up}|${q.cur}|${q.d}|${q.pr}`; if (s.sig !== sig) { s.sig = sig; s.sigAt = now; s.stall = false; }
+      out.push(q);
+    }
+    for (const [k, s] of DV.seen) if (now - (s.at || 0) > 3600000) DV.seen.delete(k);      // gone for an hour
+    const waiting = TR.loaded && roList().length > 0;
+    if (!waiting) DV.waitAt = 0; else if (!DV.waitAt) DV.waitAt = now;
+    for (const q of out) {
+      const s = DV.seen.get(q.peer);
+      if (q.rec) { if (!s.stall && waiting && s.ledAt && now - Math.max(DV.waitAt, s.sigAt, s.ledAt) >= (q.cur ? STALL : REC_CLAIM)) s.stall = true; }
+      else if (!waiting) s.stall = false;
+      else if (!s.stall && s.ledAt && now - Math.max(DV.waitAt, s.sigAt, s.ledAt) >= STALL) s.stall = true;
+      q.stalled = !!s.stall; q.since = s.sigAt;
     }
     DV.peers = out;
     if (DV.me && !DV.t0) DV.t0 = now;
+    const L = dvLeader();                                // since when each copy has had the turn, as this copy sees it
+    for (const q of out) { const s = DV.seen.get(q.peer); s.ledAt = L && L.peer === q.peer ? s.ledAt || now : 0; }
   }
-  const dvOk = () => !RO.off && !window.BGP_NO_ROLLOUT && ENG.state === 'ready' && !!ENG.pool && TR.loaded && DV.per > 0;
+  const dvSick = () => !!(DV.sick && Date.now() - DV.sick < 3 * RESTART);
+  const dvOk = () => sole() && !RO.off && !window.BGP_NO_ROLLOUT && ENG.state === 'ready' && !!ENG.pool && TR.loaded && DV.per > 0 && !dvSick();
   // Rollouts this copy can run at once when it's free: its workers but one, or on a computer up to 8 with extra workers.
   const dvTarget = () => (DV.mob ? 0 : Math.min(RO_THREADS, (navigator.hardwareConcurrency || 2) - 2));
   const dvThreads = () => Math.max(1, (ENG.pool ? ENG.pool.n : S.set.workers) - 1, dvTarget());
   const dvScore = () => r3(DV.per * dvThreads() * (+window.BGP_DEV_SPEED || 1));
   const dvSettled = () => !!(DV.room && DV.me && DV.t0 && Date.now() - DV.t0 >= SETTLE);
-  // The fastest copy that's ready (this one included), or null.
-  function dvLeader() {
-    const c = DV.peers.filter((p) => p.ready && p.sc > 0);
-    if (dvOk()) c.push({ peer: DV.me, label: DV.label, sc: dvScore(), me: true });
-    c.sort((a, b) => b.sc - a.sc || (a.peer < b.peer ? -1 : a.peer > b.peer ? 1 : 0));
-    return c[0] || null;
+  // Does this copy know the others well enough to pick (2026-12-01, evening)? In the room: settled. With no room: the
+  // status records have come once, or 5 s have passed since the database came (none to come).
+  const dvKnows = () => (DV.room ? dvSettled() : !!(DS.db && (DS.got || Date.now() - DS.dbAt >= 5000)));
+  // The ready copies (this one included), fastest first, stalled ones left out unless asked for. The speeds compared to
+  // one decimal (a record's precision), ties by device id (else peer id): two copies reach the same order from each
+  // other's published figures (2026-12-01, evening).
+  const r1 = (x) => Math.round(x * 10) / 10, cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  function dvCands(all) {
+    const c = DV.peers.filter((p) => p.ready && p.sc > 0 && (all || !p.stalled));
+    if (dvOk()) c.push({ peer: DV.me, did: DS.id, label: DV.name, sc: dvScore(), me: true, cur: RO.busy && RO.cur ? RO.cur.id : '' });
+    return c.sort((a, b) => r1(b.sc) - r1(a.sc) || (a.did && b.did && a.did !== b.did ? cmp(a.did, b.did) : cmp(a.peer, b.peer)));   // (two windows of one device: one id)
   }
-  // May this copy roll out? On its own, or when it is the fastest ready copy (once the room has had time to answer).
-  const dvMine = () => DV.solo || (!DV.wait && dvSettled() && !!(dvLeader() || {}).me);
+  // Who leads: a copy rolling out now (the fastest of those) keeps the turn unless the fastest ready copy is over 1.25
+  // times as fast; with none rolling out, the fastest. Every copy gets the same answer from the same presence.
+  function dvPick(c) {
+    const top = c[0]; if (!top) return null;
+    const inc = c.find((x) => x.cur);
+    return inc && !(top.sc > LEAD_X * inc.sc) ? inc : top;
+  }
+  function dvLeader() { return dvPick(dvCands(false)); }
+  // May this copy roll out? On its own (no room, no database), or when it is the fastest ready copy (once the room has
+  // had time to answer, or with no room the status records: 2026-12-01, evening).
+  const dvMine = () => sole() && (!DV.room && !DS.db ? DV.solo : !DV.wait && dvKnows() && !!(dvLeader() || {}).me);
   // The copy that rolls out instead of this one, if another does.
-  function dvOther() { if (DV.solo || !dvSettled()) return null; const L = dvLeader(); return L && !L.me ? L : null; }
+  function dvOther() { if (!dvKnows()) return null; const L = dvLeader(); return L && !L.me ? L : null; }
+  // The room's connection going off and on (for the status record: the last 6 changes; a reconnect within 3 s is not kept).
+  function dvConn(c) {
+    const now = Date.now(), L = DV.rc || (DV.rc = []), last = L[L.length - 1];
+    if (c && last && !last.c && now - last.t < 3000) L.pop(); else if (!last || last.c !== c) L.push({ c, t: now });
+    if (L.length > 6) L.splice(0, L.length - 6);
+    dsWant();
+    if (!c) dvPoll();                                    // the room's word stops: the database's (2026-12-01, evening)
+  }
   function dvUpdate() {
-    if (!DV.room) return;
+    if (!DV.room && !DS.db) return;                      // (with no room, the status records: 2026-12-01, evening)
     dvPeers();
     if (RO.busy && !RO.yield && dvOther()) { RO.yield = true; if (ENG.pool) ENG.pool.cancelRo(); }   // a faster copy takes over
     else if (!RO.busy) roKick();
@@ -544,24 +817,37 @@
     const st = statusLine(); if (st !== DV.st) { DV.st = st; paint(); }
   }
   function dvPresence() {
-    if (!DV.room) return;
+    if (!DV.room || SOLE.st === 'ask') return;            // (2026-12-02: not before it knows whether it is a second window)
     const c = RO.busy && RO.cur ? RO.cur : null;
-    const x = { bgp: PROTO, dev: DV.label, sc: DV.per ? dvScore() : 0, ok: dvOk() ? 1 : 0, cur: c ? c.id : null, d: c ? c.done : 0, nd: c ? c.n : 0, beat: DV.beat };
+    const x = { bgp: PROTO, dev: DV.name, did: DS.id, sc: DV.per ? dvScore() : 0, ok: dvOk() ? 1 : 0, cur: c ? c.id : null, d: c ? c.done : 0, nd: c ? c.n : 0, beat: DV.beat,
+      vis: visible() ? 1 : 0, pr: RO.jobs, q: TR.loaded ? roList().length : 0, la: DS.la || null };
+    if (second()) x.sec = 1;                             // a second window: the others leave it out (dvPeers)
     const s = JSON.stringify(x); if (s === DV.pres) return; DV.pres = s;
     try { Promise.resolve(DV.room.presence(x)).catch(() => {}); } catch (e) { /* the room has gone: dvSolo follows */ }
   }
   // How fast this copy rolls out: a short rollout (18 games at truncated3 from an opening position) on up to 3 workers at
-  // once, timed in the workers (games a second per worker).
+  // once, timed in the workers (games a second per worker). Again (again = true) when the window is hidden or shown and
+  // after a silence: a hidden window can be slower; the last of each kind is kept (scOn, scOff).
   const BENCH = [0, -2, 0, 0, 0, 2, 4, 0, 2, 0, 0, 0, -5, 5, 0, 0, 0, -3, 0, -5, 0, 0, 0, 0, 2, 0], BENCH_G = { cv: 1, co: 0, jac: 1, bea: 1, a1: 0, a2: 0, cr: 0 };
-  function dvBench() {
-    if (DV.per || DV.bench || DV.solo || !DV.room || ENG.state !== 'ready' || !ENG.pool) return;
-    const P = ENG.pool, k = Math.max(1, Math.min(3, P.n - 1)), n = +window.BGP_BENCH_N || 18;
+  const BENCH_RETRY = +window.BGP_BENCH_RETRY || 30000;
+  function dvBench(again) {
+    // (2026-12-02: the user's PC read 56 against 94 idle, measured during a rollout pass, close to the phone's 51: it
+    // could have lost the turn) never again while a pass or a game's scoring runs: the test would time the engine
+    // against its own work. Put off and tried again every 30 s (watch); the first measurement of a visit is not put off.
+    if (!sole()) return;                                // (2026-12-02: the working copy's alone)
+    if (again && DV.per && (RO.busy || TR.busy)) { DS.benchAt = Date.now() + BENCH_RETRY; DS.benchVis = visible(); return; }
+    if ((DV.per && !again) || DV.bench || (!DV.room && !DS.db) || ENG.state !== 'ready' || !ENG.pool) return;   // (with no room, for the record)
+    const P = ENG.pool, k = Math.max(1, Math.min(3, P.n - 1)), n = +window.BGP_BENCH_N || 18, vis = visible(), t0 = performance.now();
     DV.bench = Promise.all(Array.from({ length: k }, () => P.run({ cmd: 'rollPlay', post: BENCH, preset: RO.preset, n, seed: 7, g: BENCH_G }, 'lo')))
       .then((rs) => {
         const sp = rs.filter((r) => r && r.ok && r.ms > 0).map((r) => n / (r.ms / 1000));
-        if (sp.length) DV.per = sp.reduce((a, x) => a + x, 0) / sp.length; else if (++DV.fails >= 2) DV.per = 1e-6;   // still a copy that can roll out
+        if (sp.length) {
+          DV.per = sp.reduce((a, x) => a + x, 0) / sp.length; DV.benchMs = performance.now() - t0;
+          const sc = Math.round(dvScore() * 10) / 10; if (vis) { DS.scOn = sc; DS.scOnAt = iso(); } else { DS.scOff = sc; DS.scOffAt = iso(); }
+          DS.benchLast = Date.now(); DS.sp = (DS.sp || []).concat({ t: DS.benchLast, v: vis ? 1 : 0, s: sc }).slice(-8);   // the last 8 measurements, for the status record
+        } else if (++DV.fails >= 2 && !DV.per) DV.per = 1e-6;   // still a copy that can roll out
       })
-      .catch(() => {}).finally(() => { DV.bench = null; if (DV.per) { dvPresence(); dvUpdate(); } });
+      .catch(() => {}).finally(() => { DV.bench = null; if (DV.per) { dvPresence(); dvUpdate(); dsStart(); dsWant(); } });
   }
   // The copy rolling out, on a computer: extra workers for the rollouts (see Pool.addRo), up to 8 rollouts at once.
   function dvExtra() {
@@ -569,10 +855,329 @@
     const k = Math.max(0, dvTarget() - Math.max(1, P.n - 1)) - P.extra.length;
     if (k > 0) P.addRo(k).catch(() => {});
   }
-  // The other open copies, for the Progress screen: "your iPhone", "your Mac (2 windows)".
+  // The other open copies, for the Progress screen without the database: "your iPhone", "your Mac (2 windows)".
   function dvAlso() {
     const m = new Map(); for (const p of DV.peers) m.set(p.label, (m.get(p.label) || 0) + 1);
     return [...m].map(([l, n]) => esc(l) + (n > 1 ? ` (${n} windows)` : '')).join(' and ');
+  }
+
+  // ------------------------------------------------------------- the clock and the watchdogs (2026-12-01)
+  // A tick every 15 s from clock.js (a worker: a hidden window doesn't slow it down), or from a page timer when the
+  // worker can't run. Each tick: the kick (Progress's queue and rollouts), the beat every second tick, the watchdogs
+  // and the status record. A tick more than 2 minutes after the one before is a silence (the computer slept, or the
+  // browser stopped the page): it is recorded, and the copy wakes up: beats, looks at the others, kicks, and measures
+  // its speed again.
+  // lag (2026-12-01, evening): the seconds between the clock worker sending a tick and the page handling it, on screen
+  // and hidden (does a hidden window's main thread hear its workers late?): [count, sum, max] each.
+  const CLK = { w: null, t: 0, n: 0, last: 0, vis: true, ms: 0, cnt: 0, lag: { on: [0, 0, 0], off: [0, 0, 0] } };
+  const KICK_EVERY = Math.max(1, Math.round(15000 / TICK)), BEAT_EVERY = Math.max(1, Math.round(BEAT / TICK));
+  function clockStart() {
+    if (CLK.w || CLK.t) return;
+    try {
+      const w = new Worker('clock.js');
+      w.onmessage = (ev) => tick(+ev.data || 0);           // the worker's send time: the tick's lag (see CLK.lag)
+      w.onerror = w.onmessageerror = (e) => { if (e && e.preventDefault) e.preventDefault(); clockPage('the clock stopped'); };
+      w.postMessage({ ms: TICK }); CLK.w = w;
+    } catch (e) { clockPage('the clock could not start'); }
+  }
+  function clockPage(why) {
+    if (CLK.w) { try { CLK.w.terminate(); } catch (e) { /* gone */ } CLK.w = null; }
+    if (why) dsErr(why);
+    if (!CLK.t) CLK.t = setInterval(tick, TICK);     // as before: the page's own timer
+  }
+  function tick(sent) {
+    if (window.__bgpFrozen) return;                     // (TESTS ONLY: a frozen page, which headless Chrome can't make; tests/two_windows.py)
+    const t0 = performance.now(), now = Date.now(), was = CLK.last, off = !CLK.vis;
+    CLK.last = now; CLK.vis = visible(); CLK.n++;
+    if (SOLE.st === 'ask') soleSilent(); else if (sole()) soleBeat(); else soleWatch(now);     // (2026-12-02: the lock's heartbeat)
+    if (sent > 0) { const L = CLK.lag[CLK.vis ? 'on' : 'off'], d = Math.max(0, now - sent) / 1000; L[0]++; L[1] += d; if (d > L[2]) L[2] = d; }
+    try {
+      if (was && now - was > GAP) {
+        DS.gaps.push({ a: iso(was), b: iso(now), off: off ? 1 : 0 }); DS.gaps = DS.gaps.slice(-5); note('gap');
+        dvBeat(); if (DV.room) dvPeers(); kickTick(); dvBench(true); if (dvPollNeed()) dvPoll();
+      } else {
+        if (CLK.n % KICK_EVERY === 0) kickTick();
+        if (CLK.n % BEAT_EVERY === 0) dvBeat();
+      }
+      watch(now);
+    } catch (e) { dsErr('tick: ' + (e.message || e)); }
+    CLK.ms += performance.now() - t0; CLK.cnt++;
+  }
+  // What init's 15 s timer did: the queue, the rollouts, unsent records, the extra workers let go when idle.
+  function kickTick() {
+    if (!TR.busy && TR.q.length) kick(); else roKick(); if (TR.out.length) flush(); dsCheck();
+    if (window.BQ && BQ.tick) BQ.tick();                // (2026-12-01, evening: the Blunder Quiz's hook on the clock)
+    const P = ENG.pool; if (P) { P.pump(); if (P.extra.length && !RO.busy && Date.now() - (RO.last || 0) > EXTRA_IDLE) P.dropExtra(); }
+  }
+  function watch(now) {
+    if (DS.db && !DS.started && now - DS.dbAt >= 30000) dsStart();
+    if (DS.started && now - DS.lastW >= DS_BEAT) dsWant(true);                    // the heartbeat
+    // (2026-12-01, evening) rolling out while another copy may know this one only by its record: written every RO_REC
+    // (it changes with the jobs); the Blunder Quiz's busy flag: every RO_REC, as a heartbeat
+    else if (DS.started && now - DS.lastW >= RO_REC) { if (DS.busy) dsWant(true); else if (RO.busy && dvDepends()) dsWant(); }
+    if (dvPollDue(now)) dvPoll();                                                   // the database asked (see dvPoll)
+    if (DS.due && now >= DS.due && !DS.writing) dsWrite();                          // a write a hidden window's timer held back
+    if (DS.benchAt && now >= DS.benchAt) dvBenchDue();
+    // hidden: the speed measured again every 5 minutes while nothing is rolling out (a window hidden for long may slow down)
+    if (!visible() && DV.room && !RO.busy && !DV.bench && now - (DS.benchLast || DS.dbAt || now) >= HID_BENCH) dvBench(true);
+    // this copy's own watchdog: rolling out, and no rollout job has finished for RO_STALL
+    if (RO.busy && ENG.pool && now - Math.max(RO.jobAt || 0, RO.passAt || 0) >= RO_STALL) dvRestart('pool-restart');
+    dvBehind(now); dvRecover(now);
+    if (sole()) swQuery(); else if (second() && now - SOLE.swAt >= 60000) swWrite();      // (2026-12-02: second windows)
+  }
+  // Restarts the engine (its workers), at most once in 10 minutes; a second time within 30 minutes also marks this copy
+  // not ready for 30 minutes (or until a reload), so another copy takes the rollouts. The pass that was cut short ends
+  // (its jobs end as cancelled) and starts again when the engine is back (startPool kicks Progress).
+  function dvRestart(why) {
+    const now = Date.now(), last = DV.restarts[DV.restarts.length - 1] || 0;
+    if (last && now - last < RESTART) return false;
+    if (last && now - last < 3 * RESTART) DV.sick = now;
+    DV.restarts = DV.restarts.concat(now).slice(-5); RO.jobAt = now; note(why);
+    try { restartPool(); } catch (e) { dsErr('restart: ' + (e.message || e)); }
+    dvPresence(); return true;
+  }
+  // Something happened worth keeping in the status record: 'start', 'gap', 'took-over:<name>', 'pool-restart',
+  // 'worker-died', 'resub', 'reload:<why>', 'room-lost', ...
+  function note(e) {
+    if (TARGET !== 'tile') return;
+    if (e === 'worker-storm') { note('worker-died'); dvRestart('pool-restart'); return; }
+    DS.ev.push({ t: iso(), e: String(e).slice(0, 40) }); DS.ev = DS.ev.slice(-10); dsWant();
+  }
+  function dsErr(t) { DS.err = String(t).slice(0, 100); }
+  // The window hidden or shown: written 2 s later (a flicker writes once), and the speed measured again 60 s after it
+  // was hidden (if it still is) or 5 s after it was shown.
+  function onVis() {
+    const v = visible(); if (v === DS.vis) return;
+    DS.vis = v; DS.visAt = iso(); DS.visN++; if (v) DV.touch = Date.now(); swWrite();
+    clearTimeout(DS.vt); DS.vt = setTimeout(() => dsWant(), 2000);
+    const ms = v ? SHOW_BENCH : HIDE_BENCH; DS.benchAt = Date.now() + ms; DS.benchVis = v; setTimeout(dvBenchDue, ms + 50);
+    dvPresence();
+  }
+  function dvBenchDue() { if (!DS.benchAt || Date.now() < DS.benchAt) return; DS.benchAt = 0; if (visible() === DS.benchVis) dvBench(true); }
+
+  // ------------------------------------------------------------- the status records (2026-12-01)
+  // devices/<id> in the database: what each copy is doing and has done, for the Devices card on every device. Written
+  // when the engine is ready and the speed known (or 30 s after the database came), when the window is hidden or shown,
+  // when a rollout pass starts or ends and when a game's rollout is done, on an event, and every 5 minutes; never twice
+  // within 20 s (wants in between become one later write), never when nothing but the time changed (the 5-minute
+  // heartbeat excepted: its time is the news), one at a time. A record over 30 days old is deleted by the copy that sees it.
+  const HID_BENCH = +window.BGP_HID_BENCH || 300000;
+  const DS_BEAT = +window.BGP_DS_BEAT || 300000, DS_MIN = +window.BGP_DS_MIN || 20000, DS_OLD = 30 * 864e5;
+  // (2026-12-01, evening) a record counts for 2 minutes past its heartbeat; a record peer that never takes a game loses the
+  // turn after REC_CLAIM; the poll's pace; a pass's record every RO_REC while another copy may depend on it
+  const REC_FRESH = +window.BGP_REC_FRESH || DS_BEAT + 120000, REC_CLAIM = +window.BGP_REC_CLAIM || 180000, POLL = +window.BGP_POLL || 60000, RO_REC = +window.BGP_RO_REC || 45000;
+  function dsRoom() { return DV.solo ? 'alone' : DV.room && DV.me ? 'ok' : 'waiting'; }
+  // The games whose rollouts wait (the newest 3), for the copies that read this record (see dvPoll).
+  const dsWantIds = () => (TR.loaded ? roList().slice(0, 3).map((r) => r.id) : []);
+  const dsConn = () => (DV.room && typeof DV.room.connected === 'function' ? (DV.room.connected() ? 1 : 0) : null);
+  function dsLag() {
+    const f = (k) => { const L = CLK.lag[k]; return L[0] ? `${(L[1] / L[0]).toFixed(1)}/${L[2].toFixed(1)} ${k}` : ''; };
+    return [f('on'), f('off')].filter(Boolean).join(', ') || null;
+  }
+  // the polls, for the record (2026-12-02: did a hidden copy's own check find the game?): polls, failures, records read
+  // by id, and the last poll's time
+  const dsPl = () => (DS.polls ? `${DS.polls}p ${DS.pollFails}f ${DS.fetched || 0}r ${iso(DS.pollAt).slice(11, 19)}` : null);
+  function dsRec() {
+    const c = RO.busy && RO.cur ? { id: RO.cur.id, d: RO.cur.done, n: RO.cur.n } : null, L = dvKnows() ? dvLeader() : null, P = ENG.pool, rc = DV.rc || [];
+    const r = { v: 1, id: DS.id, name: DV.name, label: DV.label, app: DS.app, ver: VERSION, cores: navigator.hardwareConcurrency || 0, workers: P ? P.workers.length : 0,
+      up: DS.up, at: iso(), vis: visible() ? 'on' : 'off', visAt: DS.visAt, room: dsRoom(), lead: L ? (L.me ? 'this' : L.label) : null,
+      sc: DV.per ? Math.round(dvScore() * 10) / 10 : 0, scOn: DS.scOn, scOnAt: DS.scOnAt || null, scOff: DS.scOff, scOffAt: DS.scOffAt || null,
+      conn: dsConn(), pn: DV.peers.length, seen: DV.raw || null,
+      sp: (DS.sp || []).map((x) => `${x.s} ${x.v ? 'on' : 'off'} ${iso(x.t).slice(11, 16)}`).join(', ') || null,
+      rc: (DV.rc || []).map((x) => (x.c ? 'on ' : 'off ') + iso(x.t).slice(11, 19)).join(', ') || null,
+      left: TR.loaded ? roList().length : 0, cur: c, roLast: DS.roLast || null, roN: DS.roN, roSecs: DS.roSecs, jobs: RO.jobs, gaps: DS.gaps.slice(), ev: DS.ev.slice(), err: DS.err || null,
+      // (2026-12-01, evening) for the copies that know this one by its record: ready, the games waiting, when the room's
+      // connection last changed, the last game's rollout as measured, the clock's lag, the other modules' extras
+      ok: dvOk() ? 1 : 0, want: dsWantIds(), connAt: rc.length ? iso(rc[rc.length - 1].t) : null, ro: DS.ro || null, roH: (DS.roH || []).join(', ') || null, lag: dsLag(), pl: dsPl(),
+      lk: SOLE.lk, sw: swStr() };                         // (2026-12-02: the lock held, or a fallback; second windows)
+    if (Object.keys(DS.x).length) r.x = { ...DS.x };
+    while (JSON.stringify(r).length > 1500 && r.ev.length > 3) r.ev.shift();          // kept small: the oldest events go first
+    return r;
+  }
+  function dsStart() {
+    if (!DS.db || DS.started || DS.off || !sole()) return;      // (2026-12-02: the working copy writes the record)
+    if (!(ENG.state === 'ready' && DV.per > 0) && Date.now() - DS.dbAt < 30000) return;
+    DS.started = true; note('start');
+  }
+  function dsWant(force) {
+    if (!DS.db || !DS.started || DS.off || !sole()) return;
+    if (force) DS.force = true;
+    const at = Math.max(Date.now(), DS.lastW + DS_MIN);
+    if (DS.due && DS.due <= at) return;                // one is set already, no later
+    DS.due = at; clearTimeout(DS.timer); DS.timer = setTimeout(dsWrite, at - Date.now() + 5);
+  }
+  async function dsWrite(now) {
+    clearTimeout(DS.timer); DS.timer = 0;
+    if (!DS.db || DS.off || !sole()) return;
+    if (DS.writing) { DS.due = 0; return dsWant(); }
+    if (!now && Date.now() < DS.lastW + DS_MIN) { DS.due = 0; return dsWant(); }
+    DS.due = 0;
+    const rec = dsRec(), key = JSON.stringify({ ...rec, at: 0, seen: 0, lag: 0, pl: 0, sw: SOLE.n });   // (sw: its count alone)
+    if (key === DS.last && !DS.force) return;
+    DS.force = false; DS.writing = true; DS.lastW = Date.now();
+    try {
+      await DS.db.doc('devices/' + DS.id).set(rec);
+      DS.last = key; DS.writes++; DS.fails = 0; DS.wAt = Date.now(); DS.sizes = DS.sizes.concat(JSON.stringify(rec).length).slice(-20); DS.others.set(DS.id, rec);
+    } catch (e) {
+      // refused three times: no more. (2026-12-01, evening: the records now carry the coordination) a transient failure
+      // (unavailable: the platform's "retry"; resource_exhausted: its rate limit; offline) doesn't count, the next
+      // heartbeat tries again; revoked switches off at once.
+      const c = e && e.code; dsErr('saving the status: ' + (c || (e && e.message) || e));
+      if (c === 'revoked') DS.off = true;
+      else if (!(c === 'unavailable' || c === 'resource_exhausted' || (!c && navigator.onLine === false)) && ++DS.fails >= 3) DS.off = true;
+    }
+    finally { DS.writing = false; }
+  }
+  // Every copy listens to the records (the Devices card).
+  function dsListen(db) {
+    try {
+      const r = db.collection('devices').onSnapshot((snap) => { try { dsSnap(snap); } catch (e) { dsErr('reading the status: ' + (e.message || e)); } },
+        (err) => { dsErr('reading the status: ' + ((err && (err.code || err.message)) || err)); });
+      DS.unsubD = typeof r === 'function' ? r : null;
+    } catch (e) { dsErr('reading the status: ' + (e.message || e)); }
+  }
+  function dsSnap(snap) {
+    const m = new Map(), now = Date.now();
+    for (const d of snap.docs || []) {
+      const x = d.data(); if (!x || x.v !== 1 || typeof x.id !== 'string') continue;
+      if (x.id !== DS.id && now - (Date.parse(x.at) || 0) > DS_OLD) { dsDrop(x.id); continue; }
+      m.set(x.id, x);
+    }
+    DS.others = m;
+    if (!DS.checked) {                                  // the first time: a name another device has already gets a number
+      DS.checked = true;
+      if (!DS.typed) {
+        const taken = new Set([...m.values()].filter((x) => x.id !== DS.id).map((x) => x.name));
+        if (taken.has(DV.name)) { let n = 2; while (taken.has(`${DV.label} ${n}`)) n++; DV.name = `${DV.label} ${n}`.slice(0, NAME_MAX); dvPresence(); dsWant(); }
+      }
+      dsKeep();
+    }
+    DS.got = true;
+    if (isOpen()) paint();
+    if (window.BQ && BQ.devs) BQ.devs();
+    dvUpdate();                                         // new records acted on at once (2026-12-01, evening)
+  }
+  // 2026-12-01, evening: the state the others act on changed (ready, the games waiting, the room's connection): written.
+  function dsCheck() {
+    if (!DS.started) return;
+    const k = [dvOk() ? 1 : 0, dsWantIds().join(), dsConn()].join('|');
+    if (k !== DS.chk) { DS.chk = k; dsWant(); }
+  }
+  // May another copy depend on this one's record? Its room connection is off or it has none, or a device with a fresh
+  // record is not live in this copy's room. Two copies that see each other in the room write no more than before.
+  function dvDepends() {
+    if (dsConn() !== 1) return true;
+    const now = Date.now(), live = new Set(DV.peers.filter((p) => !p.rec && p.did).map((p) => p.did));
+    return [...DS.others.values()].some((r) => r.id !== DS.id && now - (Date.parse(r.at) || 0) <= REC_FRESH && !live.has(r.id) && r.conn !== 1);   // (conn 1 not seen: closed)
+  }
+  // ------------------------------------------------------------- the poll (2026-12-01, evening)
+  // A minimized computer's room connection is paused by the platform 5 minutes after the window is hidden, and a hidden
+  // window hears late of new documents (2.5 minutes in the one case seen), while its explicit reads and writes work. So
+  // a copy that can't count on live delivery (hidden, its room connection off, or no room) reads the status records
+  // itself: every POLL (a minute) while another device's record is under 15 minutes old, else at the heartbeat's pace;
+  // from the clock (watch), one at a time; at once when the room's connection goes off and after a silence. The games
+  // the others say wait (their records' want, 3 a poll at most) that this copy doesn't have are read by id. On screen
+  // with the room connected: never.
+  const dvPollNeed = () => !!(TARGET === 'tile' && sole() && DS.db && (!visible() || !DV.room || dsConn() === 0));
+  function dvPollDue(now) {
+    if (DS.polling || !dvPollNeed()) return false;
+    const young = [...DS.others.values()].some((r) => r.id !== DS.id && now - (Date.parse(r.at) || 0) < 900000);
+    return now - (DS.pollAt || DS.dbAt) >= (young ? POLL : DS_BEAT);
+  }
+  function dvPoll() {
+    if (!DS.db || !sole()) return Promise.resolve(false);
+    if (DS.polling) return DS.polling;
+    DS.pollAt = Date.now(); DS.polls++;
+    return (DS.polling = (async () => {
+      try {
+        dsSnap(await DS.db.collection('devices').get());
+        const now = Date.now(), ids = [];
+        for (const r of DS.others.values()) {
+          if (r.id === DS.id || now - (Date.parse(r.at) || 0) > REC_FRESH || !Array.isArray(r.want)) continue;
+          for (const id of r.want) if (typeof id === 'string' && ids.length < 3 && !ids.includes(id) && (TR.docs.get(id) || {}).v !== V) ids.push(id);
+        }
+        await dvFetch(ids);
+        return true;
+      } catch (e) { DS.pollFails++; dsErr('poll: ' + (e.code || e.message || e)); return false; }
+      finally { DS.polling = null; if (window.BQ && BQ.devs) BQ.devs(); }
+    })());
+  }
+  // Progress records read by id (those this copy lacks), then what the progress listener does after an update.
+  async function dvFetch(ids) {
+    let got = 0;
+    for (const id of TR.db ? ids : []) {
+      const d = await TR.db.doc('progress/' + id).get(), x = d && d.exists ? d.data() : null;
+      if (x && x.v === V) { TR.docs.set(id, x); got++; if (typeof x.added === 'string' && x.added > (DS.la || '')) DS.la = x.added; }
+    }
+    if (got) { DS.fetched = (DS.fetched || 0) + got; tryAdopt(); scan(); paint(); roKick(); if (window.BQ) BQ.refresh(); }
+    return got;
+  }
+  // For the Blunder Quiz: records it was told of that this copy lacks (at most 10 a call); the number read, never throws.
+  async function dvNeed(ids) {
+    try {
+      const want = [...new Set((Array.isArray(ids) ? ids : []).filter((id) => typeof id === 'string' && id && (TR.docs.get(id) || {}).v !== V))].slice(0, 10);
+      return await dvFetch(want);
+    } catch (e) { dsErr('need: ' + (e.code || e.message || e)); return 0; }
+  }
+  // For the Blunder Quiz (2026-12-01, evening): the other devices this copy knows, newest word first.
+  function dvDevs() {
+    const now = Date.now(), m = new Map();
+    for (const p of DV.peers) if (!p.rec && p.did !== DS.id) { const id = p.did || 'peer:' + p.peer; m.set(id, { id, name: p.label, live: true, fresh: false, ok: !!p.ready, sc: p.sc, vis: p.vis == null ? null : p.vis ? 'on' : 'off', at: 0, x: {}, t: now }); }
+    for (const r of DS.others.values()) {
+      if (r.id === DS.id) continue;
+      const at = Date.parse(r.at) || 0, fresh = now - at <= REC_FRESH, o = m.get(r.id), x = r.x && typeof r.x === 'object' ? { ...r.x } : {};
+      if (o) { o.fresh = fresh; o.at = at; o.x = x; } else m.set(r.id, { id: r.id, name: r.name, live: false, fresh, ok: r.ok === 1, sc: +r.sc || 0, vis: r.vis === 'on' || r.vis === 'off' ? r.vis : null, at, x, t: at });
+    }
+    return [...m.values()].sort((a, b) => b.t - a.t).map(({ t, ...o }) => o);
+  }
+  function dsSetX(k, v) {
+    const was = JSON.stringify(DS.x);
+    if (v == null) delete DS.x[k]; else DS.x[k] = JSON.parse(JSON.stringify(v));
+    if (JSON.stringify(DS.x) !== was) dsWant();
+  }
+  function dsDrop(id) { try { const d = DS.db.doc('devices/' + id); if (d && typeof d.delete === 'function') Promise.resolve(d.delete()).catch(() => {}); } catch (e) { /* left for next time */ } }
+  // The owner's name for this device (the Devices card's Rename).
+  function dvRename(on) { DS.edit = on ? DV.name : null; paint(); if (on) setTimeout(() => { const el = $('dvName'); if (el) { el.focus(); el.select(); } }, 0); }
+  function dvSave() {
+    const v = String(DS.edit == null ? '' : DS.edit).replace(/\s+/g, ' ').trim().slice(0, NAME_MAX);
+    DS.edit = null;
+    if (v && v !== DV.name) { DV.name = v; DS.typed = true; DS.checked = true; dsKeep(); dvPresence(); note('renamed'); }
+    paint();
+  }
+  function dvKey(ev) { if (ev.key === 'Enter') { ev.preventDefault(); dvSave(); } else if (ev.key === 'Escape') { ev.preventDefault(); dvRename(false); } }
+
+  // ------------------------------------------------------------- getting the listener and the room back (2026-12-01)
+  // The progress listener: when another copy has had newer records than this one for 3 minutes and nothing here is
+  // unsent, it is set again (at most once in 10 minutes, 3 times a visit).
+  function dvBehind(now) {
+    if (!DS.db || !TR.db) return;
+    const top = DV.peers.reduce((a, p) => (p.la > a ? p.la : a), '');
+    if (top && top > (DS.la || '')) { if (!DS.behind) DS.behind = now; } else DS.behind = 0;
+    if (DS.behind && now - DS.behind >= BEHIND && !TR.out.length && DS.resubs < 3 && (!DS.resubAt || now - DS.resubAt >= 600000)) {
+      DS.resubs++; DS.resubAt = now; note('resub'); listen(TR.db);
+    }
+  }
+  // The last resort, on a computer only: the page reloads itself when one of these has lasted 10 minutes: alone (no
+  // room) while online; the progress listener failed; still behind after 3 tries; marked not ready by its watchdog.
+  // Only when idle (no game, review, Blunder Quiz or Proactive Analysis, no rollout, nothing unsent, and the window
+  // hidden or untouched for 5 minutes); at most once in 30 minutes and 3 times a day.
+  function dvRecover(now) {
+    if (DV.mob || DS.reloading || !(DS.db || DV.asked) || !sole()) return;     // (a second window is not ready by design)
+    const c = { alone: DV.solo && DV.asked && navigator.onLine !== false, listener: !!TR.dbErr, behind: !!DS.behind && DS.resubs >= 3, 'not-ready': dvSick() };
+    for (const k in c) DS.since[k] = c[k] ? DS.since[k] || now : 0;
+    const why = Object.keys(c).find((k) => DS.since[k] && now - DS.since[k] >= RECOVER);
+    if (!why || !dvIdle(now)) return;
+    let L = []; try { L = JSON.parse(localStorage.getItem('bgplay-reload') || '[]').filter((t) => now - t < 864e5); } catch (e) { L = []; }
+    if (L.length >= 3 || (L.length && now - L[L.length - 1] < 1800000)) return;
+    try { localStorage.setItem('bgplay-reload', JSON.stringify(L.concat(now))); } catch (e) { return; }   // no record of it: no reload
+    DS.reloading = true; note('reload:' + why);
+    const go = () => { try { (RELOAD || (() => location.reload()))(why); } catch (e) { /* stays */ } };
+    Promise.race([dsWrite(true), sleep(3000)]).then(go, go);
+  }
+  function dvIdle(now) {
+    const BQx = window.BQ;
+    return !gameActive() && !$('rvFrame') && !(BQx && (BQx.on || (BQx._PA && BQx._PA.run))) && !RO.busy && !TR.busy && !TR.q.length && !TR.out.length
+      && !S.saved.some((x) => ['queued', 'sending', 'error'].includes(x.status)) && (!visible() || now - DV.touch >= UNTOUCHED);
   }
 
   // ------------------------------------------------------------- the database
@@ -591,16 +1196,24 @@
   }
   function setDb(db) {
     if (!db || TR.db) return; TR.db = db;
+    listen(db);
+    if (TARGET === 'tile') { DS.db = db; DS.dbAt = Date.now(); dsListen(db); dsStart(); }       // the status records (see DS)
+  }
+  // The progress listener (set again by dvBehind when the others have newer records: the old one stopped first).
+  function listen(db) {
+    if (DS.unsubP) { try { DS.unsubP(); } catch (e) { /* gone already */ } DS.unsubP = null; }
     try {
-      db.collection('progress').onSnapshot((snap) => {
-        const m = new Map(), pend = [];
-        for (const d of snap.docs) { const x = d.data(); if (x && x.v === V) m.set(d.id, x); else if (x && x.pending === 1 && typeof x.games === 'string') pend.push([d.id, x]); }
+      const un = db.collection('progress').onSnapshot((snap) => {
+        const m = new Map(), pend = []; let la = '';
+        for (const d of snap.docs) { const x = d.data(); if (x && x.v === V) { m.set(d.id, x); if (typeof x.added === 'string' && x.added > la) la = x.added; } else if (x && x.pending === 1 && typeof x.games === 'string') pend.push([d.id, x]); }
+        DS.la = la;                                    // the newest record this copy has from the database (the others compare)
         for (const r of TR.out) m.set(r.id, r);
         TR.docs = m; TR.loaded = true; TR.dbErr = ''; tryAdopt();
         for (const [id, x] of pend) enqueueExt(id, x);
         flush(); scan(); paint(); roKick();
         if (window.BQ) BQ.refresh();               // the Blunder Quiz takes the new blunders
       }, (err) => { TR.dbErr = String((err && (err.code || err.message)) || err); paint(); });
+      DS.unsubP = typeof un === 'function' ? un : null;
     } catch (e) { TR.dbErr = String(e.message || e); }
   }
 
@@ -701,12 +1314,15 @@
     const v = TR.view;
     return all().filter((r) => (v.type === 'all' || r.type === v.type) && (!v.len || r.len === v.len));
   }
+  // (2026-12-02) seen from a second window, the copy that leads may be this device's working copy: named as such
+  const OTHER_WIN = 'this device\'s other window', dvOwn = (L) => !!(L && !L.me && second() && L.did === DS.id);
+  const dvWhere = (L) => (dvOwn(L) ? esc(OTHER_WIN) : 'your ' + esc(L.label)), dvLead = (L) => (L.me ? DV.name : dvOwn(L) ? OTHER_WIN : L.label);
   function statusLine() {
     const n = TR.q.reduce((a, x) => a + (x.ids ? x.ids.filter((id) => !tracked(id)).length : 1), 0);
     if (TR.dbErr) return `<span class="bad">The progress records can't be read here: ${esc(TR.dbErr)}</span>`;
     if (n) return `<span class="run">Adding ${plural(n, 'game')} to your progress${ENG.state === 'ready' ? '' : ' (when the engine is free)'}…</span>`;
     const left = all().filter(roPending).length, L = left ? dvOther() : null;
-    if (L) return `<span class="run">Rolling out your close decisions on your ${esc(L.label)}: ${plural(left, 'game')} to go${L.cur && L.nd ? ` (this one ${Math.min(L.d, L.nd)} of ${L.nd})` : ''}…</span>`;
+    if (L) return `<span class="run">Rolling out your close decisions on ${dvWhere(L)}: ${plural(left, 'game')} to go${L.cur && L.nd ? ` (this one ${Math.min(L.d, L.nd)} of ${L.nd})` : ''}…</span>`;
     if (left) return `<span class="run">Rolling out your close decisions: ${plural(left, 'game')} to go${RO.cur && RO.cur.n ? ` (this one ${RO.cur.done} of ${RO.cur.n})` : ''}${ENG.state === 'ready' ? '' : ', when the engine is free'}…</span>`;
     if (TR.err) return `<span class="bad">${esc(TR.err)}</span>`;
     return '';
@@ -726,7 +1342,9 @@
     if (S.ui.menu === 'imported' && typeof renderMenu === 'function') renderMenu();     // a paste's summary: games added
     if (!isOpen()) { if (typeof renderSide === 'function' && S.game && S.game.phase === 'over') renderSide(); return; }
     const ov = $('progOv'), body = ov.querySelector('.pgbody'), top = body ? body.scrollTop : 0;
+    const fe = document.activeElement, sel = fe && fe.id === 'dvName' ? [fe.selectionStart, fe.selectionEnd] : null;   // typing a name: kept
     ov.innerHTML = page();
+    if (sel) { const el = $('dvName'); if (el) { el.focus(); try { el.setSelectionRange(sel[0], sel[1]); } catch (e) { /* fine */ } } }
     const nb = ov.querySelector('.pgbody'); if (nb) nb.scrollTop = top;
     hookChart();
   }
@@ -740,6 +1358,7 @@
     h += '</div>';
     if (!recs.length) {
       h += `<div class="card"><p>${all().length ? 'No games in this selection yet.' : 'No games tracked yet. Every game you finish in BG Play is added here: your PR, the plays you found, the cube, the luck.'}</p></div>`;
+      if (TR.db) h += dvCard();
       return h + '</div></div>';
     }
     const list = counted(recs), A = agg(list), m = metricOf(v.metric), P = seriesOf(METRICS[0], recs), last = P[P.length - 1];
@@ -782,7 +1401,8 @@
     h += `<p class="muted small">${notes[m.k]}</p>`;
     const nRo = recs.filter((r) => r.lvl === 'ro').length;
     h += `<p class="muted small">Your costs: rolled out (Open Sage truncated rollouts, 360 games a play, about XG Roller++) where the decision was close or your play wasn't the best, once a game's rollout is done (${nRo} of ${plural(recs.length, 'game')} so far); otherwise ${ER_PLY}-ply, and turns 1-2 from the XG opening book. The opponent's stay at ${ER_PLY}-ply.</p>`;
-    if (!DV.solo && DV.peers.length) {
+    if (TR.db) h += dvCard();                           // the Devices card (with the database), else the old line
+    else if (!DV.solo && DV.peers.length) {
       const L = dvSettled() ? dvLeader() : null;
       h += `<p class="muted small">The tile is also open on your ${dvAlso()}. Rollouts go to the fastest copy that's ready${L ? `: ${L.me ? `this one (${esc(DV.label)})` : `your ${esc(L.label)}`}` : ''}.</p>`;
     }
@@ -933,13 +1553,76 @@
     const items = reviewItems(games, costs, opp); if (!items.length) return toast('Nothing to review in this game');
     await showReview(items, `Review: ${r.type === 'cash' ? 'cash game' : `${r.len}-point match, game ${n}`} vs ${opp}, ${when(r.at)}`, undefined, opp, null, { [n]: id });
   }
+  // The Devices card (2026-12-01): one line per device with a status record (and any open copy without one), this
+  // device first, then the others most recently seen first, at most 6: open or not, on screen or in the background,
+  // what it is doing, its speed, its last silence.
+  const hm = (t) => { const d = new Date(t), h = d.getHours(); return `${h % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')} ${h < 12 ? 'am' : 'pm'}`; };
+  const at12 = (s) => { const t = typeof s === 'number' ? s : Date.parse(s); if (!t) return ''; return Date.now() - t < 864e5 ? hm(t) : `${day(new Date(t).toISOString())}, ${hm(t)}`; };
+  const ago = (t) => { const m = Math.max(0, Math.round((Date.now() - t) / 60000)); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `on ${day(new Date(t).toISOString())}`; };
+  const rolling = (left, d, n) => `rolling out: ${plural(Math.max(1, left), 'game')} to go${n ? ` (this one ${Math.min(d, n)} of ${n})` : ''}`;
+  const ALONE = 'working alone (no connection to the other copies)';
+  const SEC_NOTE = 'This is a second BG Play window on this device. The other window does its background work (rollouts, runs handed over). This one takes over when the other closes or stops answering.';
+  // (SPEC C2) Use this window: not while a run of this device goes on in the other window (its notice is shown instead)
+  const useBtn = () => (window.BQ && BQ.runElsewhere && BQ.runElsewhere() ? '' : ' ' + btn('Use this window', "PG.soleTake('user')", 'small').replace('<button', '<button id="dvUse"'));
+  function dvCard() {
+    const now = Date.now(), L = dvKnows() ? dvLeader() : null, live = new Map();
+    for (const p of DV.peers) live.set(p.did || 'peer:' + p.peer, p);
+    const list = [...DS.others.values()].filter((r) => r.id !== DS.id).map((r) => ({ r, p: live.get(r.id) || null }));
+    for (const [k, p] of live) if (k !== DS.id && !DS.others.has(k)) list.push({ r: null, p });   // open, with no record (an older version)
+    for (const x of list) x.t = x.p && !x.p.rec ? now : Date.parse(x.r.at) || 0;
+    list.sort((a, b) => b.t - a.t);
+    // (2026-12-02) a second window: this device's line is the working copy's (its record, and the room's word), with a note;
+    // the working copy: a note when other windows are open
+    const w = second() ? DS.others.get(DS.id) : null, one = (n) => `Also open in ${n} other window${n === 1 ? '' : 's'} on this device: only this one does background work.`;
+    const own = w ? dvRow(w, live.get(DS.id) || null, false, L, now, SEC_NOTE, true) : dvRow(dsRec(), null, true, L, now, second() ? SEC_NOTE : sole() && SOLE.n > 0 ? one(SOLE.n) : '');
+    const rows = [own].concat(list.slice(0, 5).map((x) => dvRow(x.r, x.p, false, L, now)));
+    return `<div class="card dvcard"><h2>Devices</h2>${rows.join('')}</div>`;
+  }
+  function dvRow(r, p, mine, L, now, note, self) {
+    const fresh = mine || !!p || (r && now - (Date.parse(r.at) || 0) <= REC_FRESH);
+    const name = mine ? DV.name : r ? r.name : p.label, bits = [];
+    // (2026-12-01, evening) a fresh record is trusted, a candidate or not: its on screen bit and what it does are shown
+    // ("after some time covered and unused, the in background label disappears"); a record that isn't fresh shows neither
+    // on screen or not: the room's word is the newest; the time it changed comes from the record
+    const vis = mine ? visible() : p && p.vis != null ? !!p.vis : r ? r.vis === 'on' : null, visAt = r && (r.vis === 'on') === vis ? r.visAt : null;
+    // ... except a record from a copy closed since (it says its room connection is on, this copy's is on, it isn't here)
+    const gone = !mine && !p && !!r && r.conn === 1 && dsConn() === 1;
+    if (fresh && !gone && vis != null) bits.push(vis ? 'on screen' : `in the background${visAt ? ` since ${at12(visAt)}` : ''}`);
+    // (2026-12-01, evening: the user's request) both times on every line: in the live room, and the status record
+    if (mine) {
+      const c = dsConn(), rc = DV.rc || [], off = rc.length && !rc[rc.length - 1].c ? rc[rc.length - 1].t : 0;
+      bits.push(!DV.room ? 'room: none' : c === 0 ? `room: off${off ? ` since ${at12(off)}` : ''}` : 'room: connected', `record: ${DS.wAt ? ago(DS.wAt) : 'none'}`);
+    } else {
+      const inRoom = p && !p.rec, said = !r ? 0 : r.conn === 1 ? Date.parse(r.at) || 0 : r.conn === 0 ? Date.parse(r.connAt) || 0 : 0;
+      const seen = Math.max(r || p ? DV.inRoom.get(r ? r.id : p.did) || 0 : 0, said);
+      bits.push(inRoom ? 'room: now' : seen ? `room: ${ago(seen)}` : 'room: not seen', `record: ${r ? ago(Date.parse(r.at) || 0) : 'none'}`);
+    }
+    let doing = '';
+    const rl = (x) => (second() && x === DV.name ? OTHER_WIN : x);     // (a record's leader: this device's, from a second window)
+    if (mine) doing = DV.solo && !DS.db ? ALONE : RO.busy && RO.cur ? rolling(RO.left, RO.cur.done, RO.cur.n) : L ? (L.me ? 'rolls out next' : `waiting for ${dvLead(L)}`) : '';
+    else if (p) doing = p.stalled ? `${p.rec ? 'not answering' : 'not responding'} since ${at12(p.since)}` : p.cur ? rolling(p.q, p.d, p.nd) : L ? (L.peer === p.peer ? 'rolls out next' : `waiting for ${dvLead(L)}`) : '';
+    else if (fresh && !gone && 'ok' in r) doing = r.cur ? rolling(r.left, r.cur.d, r.cur.n) : r.ok === 0 ? 'engine busy' : r.lead === 'this' ? 'rolls out next' : r.lead ? `waiting for ${rl(r.lead)}` : '';   // a new build's record
+    else if (fresh && !gone) doing = r.room === 'alone' ? ALONE : r.cur ? rolling(r.left, r.cur.d, r.cur.n) : r.lead === 'this' ? 'rolls out next' : r.lead ? `waiting for ${rl(r.lead)}` : '';   // an older build's
+    if (doing) bits.push(doing);
+    const sc = mine ? (DV.per ? dvScore() : 0) : p ? p.sc : r.sc, on = r ? +r.scOn || 0 : 0, off = r ? +r.scOff || 0 : 0, n0 = (x) => Math.round(x);
+    if (on >= 0.5 && off >= 0.5 && Math.abs(on - off) > 0.1 * Math.max(on, off)) bits.push(`rollout games a second: ${n0(off)} in the background, ${n0(on)} on screen`);   // (not a rank: 2026-12-01, evening)
+    else if (sc >= 0.5) bits.push(`${n0(sc)} rollout games a second`);
+    const g = r && Array.isArray(r.gaps) ? r.gaps[r.gaps.length - 1] : null;
+    if (g && now - (Date.parse(g.b) || 0) < 864e5) bits.push(`silent ${at12(g.a)} to ${at12(g.b)}`);
+    const app = mine ? DS.app : r && r.app;
+    let top = `<b>${esc(name)}</b>${mine || self ? ' <span class="muted">(this device)</span>' : ''}${app ? ' <span class="muted">· installed app</span>' : ''}`;
+    if (mine && DS.edit == null) top += ' ' + btn('Rename', 'PG.dvRename(1)', 'small dvren', false, 'Give this device a name of your own');
+    let h = `<div class="dvrow"><span class="dvdot${fresh ? ' on' : ''}" role="img" aria-label="${fresh ? 'open now or seen in the last few minutes' : 'not seen lately'}"></span><div class="dvtx"><div class="dvn">${top}</div>`;
+    if (mine && DS.edit != null) h += `<div class="dvedit"><input id="dvName" type="text" maxlength="${NAME_MAX}" value="${esc(DS.edit)}" aria-label="This device's name" oninput="PG.dvEdit(this.value)" onkeydown="PG.dvKey(event)">${btn('Save', 'PG.dvSave()', 'small')}${btn('Cancel', 'PG.dvRename(0)', 'small')}</div>`;
+    return h + `<div class="dvd">${bits.map(esc).join(' · ')}</div>${note ? `<div class="dvd dvnote">${esc(note)}${note === SEC_NOTE ? useBtn() : ''}</div>` : ''}</div></div>`;
+  }
   // The end-of-game panel's words on this game's progress record (tile).
   function endState(gm, M0) {
     if (TARGET !== 'tile') return '';
     const M = M0 || S.match, id = recIdOf(gm, M), r = TR.docs.get(id);
     if (r && r.lvl === 'ro') return 'Added to your progress, rolled out.';
     const L = tracked(id) ? dvOther() : null;
-    if (L) return `Added to your progress at 4-ply; rolled out next on your ${L.label}.`;      // plain text (the panel escapes it)
+    if (L) return `Added to your progress at 4-ply; rolled out next on ${dvOwn(L) ? OTHER_WIN : 'your ' + L.label}.`;      // plain text (the panel escapes it)
     return tracked(id) ? 'Added to your progress at 4-ply; rolled out next.' : gm.er ? 'Adding to your progress…' : 'Added to your progress once your ER is ready.';
   }
   let cssDone = false;
@@ -987,19 +1670,37 @@
   .pgov .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--ink); align-items: center; }
   .pgov .legend .key { vertical-align: -1px; margin-right: 5px; }
   .pgov .card p { margin: 4px 0; }
-  .pgov .run { color: var(--accent); }`;
+  .pgov .run { color: var(--accent); }
+  .pgov .dvcard h2 { margin: 0 0 2px; }
+  .pgov .dvrow { display: flex; gap: 9px; align-items: flex-start; padding: 7px 0; border-top: 1px solid var(--line); }
+  .pgov .dvcard h2 + .dvrow { border-top: 0; }
+  .pgov .dvdot { flex: none; width: 10px; height: 10px; border-radius: 50%; margin-top: 5px; border: 2px solid var(--muted); box-sizing: border-box; }
+  .pgov .dvdot.on { background: var(--accent); border-color: var(--accent); }
+  .pgov .dvtx { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .pgov .dvn { font-size: 14px; line-height: 1.5; }
+  .pgov .dvd { font-size: 12.5px; color: var(--muted); line-height: 1.45; }
+  .pgov .dvnote { margin-top: 3px; color: var(--ink); }
+  .pgov .dvrow button { min-height: 28px; padding: 0 9px; font-size: 12.5px; vertical-align: 1px; }
+  .pgov .dvedit { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0; }
+  .pgov .dvedit input { flex: 1 1 140px; min-width: 0; max-width: 260px; font: inherit; font-size: 14px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); }`;
     document.head.appendChild(st);
   }
   function init() {
     load();
-    if (TARGET !== 'tile') return;
-    setTimeout(() => { if (DV.wait) dvSolo(); }, 25000);           // no word from the room: on its own
-    setInterval(() => {
-      if (!TR.busy && TR.q.length) kick(); else roKick(); if (TR.out.length) flush();
-      const P = ENG.pool; if (P) { P.pump(); if (P.extra.length && !RO.busy && Date.now() - (RO.last || 0) > EXTRA_IDLE) P.dropExtra(); }
-    }, 15000);
+    if (TARGET !== 'tile') { SOLE.st = 'yes'; return; }          // (the offline app: no lock)
+    soleAsk();                                         // (2026-12-02) before the room, the database and the engine come
+    addEventListener('pagehide', () => swWrite(true));
+    addEventListener('storage', (e) => { if (e.key === SW_KEY && sole()) { swQuery(); dsWant(); } });
+    setTimeout(() => { if (DV.wait) { DV.asked = true; dvSolo('room-silent'); } }, 25000);           // no word from the room: on its own
+    clockStart();                                      // the kick every 15 s, the beat, the watchdogs (see CLK)
+    document.addEventListener('visibilitychange', onVis);
+    const touched = () => { DV.touch = Date.now(); };
+    document.addEventListener('pointerdown', touched, true); document.addEventListener('keydown', touched, true);
     let rz = 0; window.addEventListener('resize', () => { if (!isOpen()) return; cancelAnimationFrame(rz); rz = requestAnimationFrame(hookChart); });   // turning the phone: the chart takes the new width
   }
   window.PG = { init, setDb, kick, gameOver, keepMatch, enqueueFile, scan, open, close, setView, metric, vals: (o) => { TR.view.vals = !!o; }, review, endState, isTracked: tracked, posType, TYPES, KINDS, COL, METRICS,
-    recOf, costsFor, erOf, adopt, setRoom, _dv: DV, _dvLeader: dvLeader, _dvMine: dvMine, _dvOther: dvOther, _state: TR, _ro: RO, _roWants: roWants, _roKick: roKick, _agg: agg, _series: seriesOf, _metricOf: metricOf, _record: record, _fileGames: fileGames };
+    recOf, costsFor, erOf, adopt, setRoom, note, setApp: (a) => { DS.app = a ? 1 : 0; dsWant(); swWrite(); }, dvRename, dvSave, dvKey, dvEdit: (v) => { DS.edit = v; },
+    dev: () => ({ id: DS.id, name: DV.name, sc: DV.per ? Math.round(dvScore() * 10) / 10 : 0, mob: DV.mob, second: second() }),
+    sole, second, soleState: () => SOLE.st, soleTake: (why) => soleTake(why === 'quiet' ? 'quiet' : 'user'), soleWhy: () => SOLE.why, _sole: SOLE, devs: dvDevs, need: dvNeed, setX: dsSetX, setBusy: (on) => { DS.busy = !!on; }, poll: dvPoll,   // (2026-12-01, evening: for the Blunder Quiz)
+    _ds: DS, _clk: CLK, _dvPeers: dvPeers, _dvBench: dvBench, _dsRec: dsRec, _dvRestart: dvRestart, _tick: tick, _dv: DV, _dvLeader: dvLeader, _dvMine: dvMine, _dvOther: dvOther, _state: TR, _ro: RO, _roJob: roJob, _roWants: roWants, _roKick: roKick, _agg: agg, _series: seriesOf, _metricOf: metricOf, _record: record, _fileGames: fileGames };
 })();

@@ -16,7 +16,7 @@
     ['backgame', 'Back games'], ['bearin', 'Bear-in, bear-off and races'], ['closing', 'Closing out'], ['gammon', 'Saving the gammon'], ['cube', 'Cube'], ['other', 'Other']];
   const DEF = { errors: false, kind: [], types: [], kinds: [], themes: [], wrong: false, od: false, odq: null, odh: [] };
   const Q = { db: null, docs: new Map(), static: [], loaded: false, err: '', open: false, stash: null, cur: null, F: null, sess: {}, th: {}, stc: {}, qcache: null, od: null,
-    xd: new Map(), xl: {}, xq: {}, xnodb: new Set() };   // explanations: qexp/<id> as read (null: none; undefined: loading; xnodb: read before the
+    xd: new Map(), xl: {}, xq: {}, xnodb: new Set(), xAll: false, xErr: false, xfresh: new Set(), can: undefined };   // explanations: qexp/<id> as read (null: none; undefined: loading; xnodb: read before the
                                                  // database came), and a copy kept in the browser (xl, without the copy text)
   const r3 = (x) => Math.round(x * 1000) / 1000;
   const band = (c) => { const v = r3(Math.max(0, c)); return v >= BLUN ? 'blunder' : v >= OK ? 'error' : v > 0 ? 'close' : 'best'; };
@@ -513,10 +513,14 @@
     const sec = D.secs[pick.s];
     return { h: sec.h, md: sec.md, n: sec.n || 1, rev: rv(pick), other };
   }
-  // qexp/<id>, read once a question is shown (null when there's none, or no database).
+  // qexp/<id>, read once a question is shown (null when there's none, or no database). Since 2026-11-30 the whole
+  // collection is read once a visit (setDb: the focus panel counts the positions without a High, so it needs every one);
+  // what it holds is used at once and read again in the background (xRefresh); a position it didn't cover, or one dropped
+  // from Q.xd to be read again, is read here as before.
   function xGetP(q) {
+    if (Q.xAll && Q.xd.has(q.id) && Q.xd.get(q.id) !== undefined) xRefresh(q);
     if (Q.xd.has(q.id)) return Q.xd.get(q.id) === undefined ? Q.xd.get('~' + q.id) : Promise.resolve();
-    Q.xd.set(q.id, undefined);
+    Q.xd.set(q.id, undefined); if (Q.db) Q.xfresh.add(q.id);
     if (Q.db) Q.xnodb.delete(q.id); else Q.xnodb.add(q.id);
     const p = (Q.db ? Promise.resolve().then(() => Q.db.doc('qexp/' + q.id).get()) : Promise.resolve(null)).then((s) => {
       const d = s && (typeof s.data === 'function' ? (s.exists === false ? null : s.data()) : s);
@@ -524,6 +528,17 @@
     }).catch(() => { Q.xd.set(q.id, Q.xl[q.id] || null); }).then(() => { Q.xd.delete('~' + q.id); if (Q.cur && Q.cur.q === q) paint(); });
     Q.xd.set('~' + q.id, p);
     return p;
+  }
+  // Once the collection is read, a question shown is read again once in the background, as before (a document written
+  // by another device or a cloud task since then is seen even if the collection's update is late); what's shown meanwhile
+  // is the collection's.
+  function xRefresh(q) {
+    if (!Q.db || Q.xfresh.has(q.id)) return; Q.xfresh.add(q.id);
+    Promise.resolve().then(() => Q.db.doc('qexp/' + q.id).get()).then((s) => {
+      const d = s && (typeof s.data === 'function' ? (s.exists === false ? null : s.data()) : s), v = d && d.v === 1 ? d : Q.xl[q.id] || null, cur = Q.xd.get(q.id);
+      if (cur === undefined || canon(v) === canon(cur)) return;
+      Q.xd.set(q.id, v); paint();
+    }).catch(() => { /* the collection's copy stays */ });
   }
   const xReady = (q) => XR.done && Q.xd.has(q.id) && Q.xd.get(q.id) !== undefined;
   // The user's rule (2026-11-28): only an explanation made by the project's current method (claude/position-analysis.md:
@@ -684,52 +699,79 @@
   function xSecs() { try { return JSON.parse(localStorage.getItem('bgp-level-secs') || '{}') || {}; } catch (e) { return {}; } }
   const xDur = (t) => (t < 90 ? `${Math.max(5, Math.round(t / 5) * 5)} s` : `${Math.round(t / 60)} min`);
   const xTime = (l) => { const t = xSecs()[l]; return t ? `${xDur(t)} last time` : 'not timed here yet'; };
+  // One run of the review page, hidden, for a position: the question on screen (xRun) or one that is not (a Proactive
+  // Analysis, 2026-11-30: "make this an option I can call from the Blunder Quiz module"). Resolves to {ok, r} (what the
+  // page handed over), {ok: false, msg, copy}, or {stopped} after cancel(). on: step(m) and text(t) as the page reports
+  // them; stay: BG Play's engine is left stopped when the page goes (the run restarts it once at its end); timeout (ms).
+  // (2026-12-01, evening) a run's steps and its timeout on timers that keep time in a hidden window (app.js BGP_later): a
+  // Proactive Analysis handed to a minimized PC must not wait a minute on each slowed page timer
+  const later = (fn, ms) => (window.BGP_later ? BGP_later(fn, ms) : setTimeout(fn, ms)), unlater = (id) => (window.BGP_later ? BGP_later.clear(id) : clearTimeout(id));
+  function xExec(q, mode, level, on = {}) {
+    const P = setup(q), X = xOf(q), job = { done: false, qx: null };
+    // a kept analysis with no copy text (a Proactive Analysis keeps none, review 2026-11-30): Copy data for Max effort makes
+    // the text now and carries the analysis, as the copy kept with a High by hand does
+    const prior = X.kind === 'review' ? `From the full game review ${revName(X.rev)} (model ${X.rev.model || 'unknown'}, effort ${X.rev.effort || 'unknown'}):\n${X.h}\n\n${X.md}`
+      : X.kind === 'deeper' && mode === 'copy' ? `Deeper analysis:\n${X.md}` : '';
+    // the frame goes once its call back here has returned (onDone and onError run inside its script); only this run's frame
+    const close = () => { if ($('rvFrame') && window.BGP_RV && BGP_RV.qx === job.qx) closeReview(!!on.stay); };
+    job.p = new Promise((resolve) => {
+      const fin = (v) => { if (job.done) return; job.done = true; unlater(job.timer); later(() => { close(); resolve(v); }, 0); };     // the next run's page never meets this one
+      job.cancel = () => {
+        if (job.done) return; job.done = true; unlater(job.timer);
+        try { if (job.qx.abort) job.qx.abort(); } catch (e) { /* the page is going anyway */ }
+        close(); resolve({ stopped: true });
+      };
+      job.qx = { mode, level, quick: (Q.xq[q.id] || {}).md || '', q: xQuestion(q), prior, rollout: !!(q.ro && q.k !== 'M'), note: 'It is one of the user\'s errors in their Blunder Quiz.',
+        onStep: (m) => { if (!job.done && on.step) on.step(String(m || '')); },
+        onText: (t) => { if (!job.done && on.text) on.text(String(t || '')); },
+        onDone: (r0) => fin({ ok: true, r: JSON.parse(JSON.stringify(r0 || {})) }),
+        onError: (m, copy) => fin({ ok: false, msg: String(m || 'It stopped'), copy: String(copy || '') }) };
+      if (on.timeout) job.timer = later(() => { try { if (job.qx.abort) job.qx.abort(); } catch (e) { /* gone */ } fin({ ok: false, msg: 'It took too long', copy: '' }); }, on.timeout);
+      Promise.resolve().then(() => showReview([xItem(q, P)], 'Blunder Quiz: explanation', null, xOpp(q), job.qx)).then(() => { if (job.done) close(); })   // cancelled while it loaded
+        .catch((e) => fin({ ok: false, msg: 'The review page didn\'t load: ' + ((e && e.message) || e), copy: '' }));
+    });
+    return job;
+  }
+  // A Medium or High from the review page, kept: the same document whoever asked for it (the High button, or a Proactive
+  // Analysis, which adds only `batch`), and the level's time on this device for the buttons' notes.
+  function xKeepDeeper(q, r, level, secs, extra) {
+    xSave(q, { kind: 'deeper', at: new Date().toISOString(), md: String(r.md || ''), by: r.by || '', model: r.model || null, tier: r.tier || null,
+      effort: r.level || level, level: r.level || level, secs, timing: Array.isArray(r.timing) ? r.timing.map((t) => ({ n: String(t[0]), s: +t[1] || 0 })) : null, toolSecs: r.toolSecs || null, method: r.method || null, check: r.check || null, tools: r.tools || 0, title: r.title || '', copy: r.copy || '', dec: xDec(q, r.dec), ...(extra || {}) });
+    try { const o = xSecs(); o[r.level || level] = secs; localStorage.setItem('bgp-level-secs', JSON.stringify(o)); } catch (e) { /* storage off */ }
+  }
   async function xRun(mode, level) {
     const C = Q.cur; if (!C || !C.q || C.xrun) return;
+    if (PA.run) return toast('One moment: the Proactive Analysis is running');
     if ($('rvFrame')) return toast('One moment: a review is open');
     if (!ENG.weights || typeof showReview !== 'function') return toast('The engine is still loading');
-    const q = C.q, P = C.P, X = xOf(q);
+    const q = C.q;
     const run = { mode, level: mode === 'deeper' ? (XLV[level] ? level : 'high') : null, step: 'Starting the engine…', text: '', t0: Date.now() };
     C.xrun = run; C.xerr = null;
-    // the frame goes once its call back here has returned (onDone and onError run inside its script)
-    const end = () => { clearInterval(run.tick); if (C.xrun === run) C.xrun = null; setTimeout(() => { if ($('rvFrame') && !(Q.cur && Q.cur.xrun)) closeReview(); }, 0); };
-    const prior = X.kind === 'review' ? `From the full game review ${revName(X.rev)} (model ${X.rev.model || 'unknown'}, effort ${X.rev.effort || 'unknown'}):\n${X.h}\n\n${X.md}` : '';
-    const qx = { mode, level: run.level, quick: (Q.xq[q.id] || {}).md || '', q: xQuestion(q), prior, rollout: !!(q.ro && q.k !== 'M'), note: 'It is one of the user\'s errors in their Blunder Quiz.',
-      onStep: (m) => { if (C.xrun === run) { run.step = String(m || ''); xPaint(); } },
-      onText: (t) => { if (C.xrun === run) { run.text = String(t || ''); xPaint(); } },
-      onDone: (r0) => {
-        if (C.xrun !== run) return;
-        const r = JSON.parse(JSON.stringify(r0 || {})); end();
-        if (mode === 'quick') {
-          Q.xq[q.id] = { md: String(r.md || ''), by: r.by || '' };
-          if (Q.cur === C) { paint(); xScroll(); }
-        } else if (mode === 'deeper') {
-          const secs = Math.round((Date.now() - run.t0) / 1000);
-          xSave(q, { kind: 'deeper', at: new Date().toISOString(), md: String(r.md || ''), by: r.by || '', model: r.model || null, tier: r.tier || null,
-            effort: r.level || run.level, level: r.level || run.level, secs, timing: Array.isArray(r.timing) ? r.timing.map((t) => ({ n: String(t[0]), s: +t[1] || 0 })) : null, toolSecs: r.toolSecs || null, method: r.method || null, check: r.check || null, tools: r.tools || 0, title: r.title || '', copy: r.copy || '', dec: xDec(q, r.dec) });
-          try { const o = xSecs(); o[r.level || run.level] = secs; localStorage.setItem('bgp-level-secs', JSON.stringify(o)); } catch (e) { /* storage off */ }
-          if (Q.cur === C) { C.xv = true; paint(); xScroll(); }
-        } else {
-          const cur = Q.xd.get(q.id) || Q.xl[q.id] || {};
-          if (r.copy) xSave(q, { copy: r.copy, cat: new Date().toISOString(), kind: cur.kind || 'copy', at: cur.at || new Date().toISOString() });
-          if (Q.cur === C) paint();
-          if (r.copy) xCopyText(r.copy); else toast('The data could not be gathered');
-        }
-      },
-      onError: (m, copy) => {
-        if (C.xrun !== run) return;
-        end(); C.xerr = { mode, level: run.level, msg: String(m || 'It stopped'), copy: String(copy || '') };
-        if (Q.cur === C) paint();
-      } };
-    run.qx = qx; run.tick = setInterval(xPaint, 1000);
+    const job = run.job = xExec(q, mode, run.level, { step: (m) => { if (C.xrun === run) { run.step = m; xPaint(); } }, text: (t) => { if (C.xrun === run) { run.text = t; xPaint(); } } });
+    run.qx = job.qx; run.tick = setInterval(xPaint, 1000);
     paint(); xScroll();
-    try { await showReview([xItem(q, P)], 'Blunder Quiz: explanation', null, xOpp(q), qx); }
-    catch (e) { if (C.xrun === run) { end(); C.xerr = { mode, level: run.level, msg: 'The review page didn\'t load: ' + ((e && e.message) || e), copy: '' }; paint(); } }
+    const v = await job.p;
+    if (C.xrun !== run) return;          // cancelled, or the quiz left
+    clearInterval(run.tick); C.xrun = null;
+    if (!v.ok) { C.xerr = { mode, level: run.level, msg: v.msg, copy: v.copy }; if (Q.cur === C) paint(); return; }
+    const r = v.r;
+    if (mode === 'quick') {
+      Q.xq[q.id] = { md: String(r.md || ''), by: r.by || '' };
+      if (Q.cur === C) { paint(); xScroll(); }
+    } else if (mode === 'deeper') {
+      xKeepDeeper(q, r, run.level, Math.round((Date.now() - run.t0) / 1000));
+      if (Q.cur === C) { C.xv = true; paint(); xScroll(); }
+    } else {
+      const cur = Q.xd.get(q.id) || Q.xl[q.id] || {};
+      if (r.copy) xSave(q, { copy: r.copy, cat: new Date().toISOString(), kind: cur.kind || 'copy', at: cur.at || new Date().toISOString() });
+      if (Q.cur === C) paint();
+      if (r.copy) xCopyText(r.copy); else toast('The data could not be gathered');
+    }
   }
   function xCancel() {
     const C = Q.cur, run = C && C.xrun; if (!run) return;
-    try { if (run.qx && run.qx.abort) run.qx.abort(); } catch (e) { /* the page is going anyway */ }
-    clearInterval(run.tick); C.xrun = null; if ($('rvFrame')) closeReview();
+    clearInterval(run.tick); C.xrun = null; if (run.job) run.job.cancel();
+    if ($('rvFrame') && !PA.run) closeReview();
     if (run.mode !== 'copy') C.xerr = { mode: run.mode, level: run.level, msg: 'Stopped.', copy: '' };
     paint();
   }
@@ -892,7 +934,7 @@
   }
 
   // ------------------------------------------------------------- the focus panel
-  function focus() { css(); let ov = $('bqOv'); if (!ov) { ov = document.createElement('div'); ov.id = 'bqOv'; ov.className = 'bqov'; ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-label', 'Blunder Quiz focus'); document.body.appendChild(ov); } ov.innerHTML = focusHtml(); ov.classList.add('open'); }
+  function focus() { css(); xLoadFile(); let ov = $('bqOv'); if (!ov) { ov = document.createElement('div'); ov.id = 'bqOv'; ov.className = 'bqov'; ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-label', 'Blunder Quiz focus'); document.body.appendChild(ov); } ov.innerHTML = focusHtml(); ov.classList.add('open'); }
   function focusClose() { const ov = $('bqOv'); if (ov) ov.classList.remove('open'); if (Q.open) { const C = Q.cur, all = pool(); if (!C || C.empty || C.done || (C.q && C.state === 'ask' && !all.some((q) => q.id === C.q.id))) next(true); else paint(); } }
   function chips(key, list, counts) {
     const F = Q.F; let h = '<div class="bqchips">';
@@ -907,7 +949,8 @@
     const F = Q.F, all = pool(), s = sess();
     const qs = questions(), mastered = qs.filter((q) => retired(q.id)).length;
     let h = `<div class="bqhead"><div class="title">Blunder Quiz: focus</div>${btn('Done', 'BQ.focusClose()', 'primary')}</div><div class="bqbody">`;
-    h += `<p class="small"><b>${plural(all.length, 'position')}</b> in this focus${mastered ? ` · ${mastered} mastered (right first time on 3 days)` : ''}. This round: ${s.shown.filter((id) => all.some((q) => q.id === id)).length} of ${all.length} shown, ${s.right} right, ${s.wrong} wrong. ${btn('Start over', 'BQ.newRound()', 'small')}</p>`;
+    const pa = paHead(all);     // the positions without a High, and Proactive Analysis (2026-11-30)
+    h += `<p class="small" id="bqFocusHead"><b>${plural(all.length, 'position')}</b> in this focus${pa.line}${mastered ? ` · ${mastered} mastered (right first time on 3 days)` : ''}. This round: ${s.shown.filter((id) => all.some((q) => q.id === id)).length} of ${all.length} shown, ${s.right} right, ${s.wrong} wrong. ${btn('Start over', 'BQ.newRound()', 'small')}${pa.btn}</p>${pa.note}`;
     h += `<h4>Mistakes</h4><div class="seg">${[[false, 'Blunders (0.080+)'], [true, 'Errors too (0.020+)']].map(([v, l]) => `<button class="${F.errors === v ? 'on' : ''}" onclick="BQ.set('errors', ${v})">${l}</button>`).join('')}</div>`;
     h += `<h4>Decisions</h4>${chips('kind', [['checker', 'Checker plays'], ['cube', 'Cube decisions']], countBy(pool(F, 'kind'), (q) => (q.k === 'M' ? 'checker' : 'cube')))}`;
     h += `<h4>Position type</h4>${chips('types', (window.PG && PG.TYPES) || [], countBy(pool(F, 'types'), (q) => q.pt))}`;
@@ -1060,6 +1103,525 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   function odOff() { Q.F.od = false; saveF(); Q.odTry = null; Q.odMsg = ''; odClose(); if (Q.open && !$('bqOv')?.classList.contains('open')) next(true); }
   function odRecent(i) { const r = (Q.F.odh || [])[i]; if (!r) return; Q.odTry = { ...r }; Q.odMsg = ''; const t = $('bqOdText'); if (t) t.value = r.text; odPaint(); }
 
+  // ------------------------------------------------------------- Proactive Analysis (the user's request, 2026-11-30)
+  // "All of them need to make it into this process. Rather than only relying on the nightly agent, make this an option I
+  // can call from the Blunder Quiz module. Put it in the 'focus' section." The focus panel counts the positions without a
+  // High; Proactive Analysis asks for the weekly usage gone and the share to allow, suggests a number from past runs, then
+  // runs the High button's own analysis (xExec) for one position after another, here in the tile (measured by the user
+  // the same day: 10 Highs in the tile moved the weekly bar less than 1 point; a cloud agent cost 3.3 times as much). At
+  // the end it asks for the weekly reading again: "I'll only enter something here if I can do it with no other usage
+  // occurring except the proactive analysis." The state is qexp/_proactive (the collection is owner-only already), with a
+  // copy in this browser for when the database can't be reached.
+  const KP = 'bq-pa', PA_SEED = { n: 10, d: 0 }, PA_FIVE = 0.5, PA_SECS = 60, PA_MAX = 40, PA_TIMEOUT = 15 * 60000;
+  const PA = { st: null, checked: false, run: null, end: null, chain: Promise.resolve(), inflight: 0, wl: null, req: null, rq: null, seen: new Map(), px: undefined, hi: undefined, no: null };
+  const canon = (x) => (Array.isArray(x) ? `[${x.map(canon).join(',')}]` : x && typeof x === 'object' ? `{${Object.keys(x).sort().map((k) => JSON.stringify(k) + ':' + canon(x[k])).join(',')}}` : JSON.stringify(x === undefined ? null : x));
+  const xHigh = (q) => { const X = xOf(q); return X.kind === 'review' || (X.kind === 'deeper' && (XRANK[X.level] || 2) >= 2); };
+  // the count and the button: the tile only, with the database and Claude, once every qexp document has been read
+  // (Claude is asked for when the dialog opens, as On Demand does: review 2026-11-30, no call to sample at start-up)
+  const paCan = () => TARGET === 'tile' && !!Q.db && !Q.xErr;
+  const paLoaded = () => Q.xAll && XR.done;
+  const paFresh = () => ({ v: 1, kind: 'proactive-state', cur: '', runs: [] });
+  const paSt = () => PA.st || (PA.st = (jget(KP, {}).s) || paFresh());
+  // (2026-12-02: two pages of the tile on the user's PC both took a handed-off run) of the pages that share this browser's
+  // storage only the working copy (progress.js, its Web Lock) runs, takes, publishes and writes the state; a second window
+  // shows it, and a run of this device's going on in the other window is shown as another's
+  const paSecond = () => !!(window.PG && PG.second && PG.second()), paSole = () => !window.PG || !PG.sole || PG.sole();
+  const PA_OTHERWIN = 'this device\'s other window';
+  function paSave() {
+    const st = paSt(); st.runs = st.runs.slice(-PA_MAX);
+    if (PA.run) PA.run.rec.upd = new Date().toISOString();       // a run's last sign of life, for another device (paOther)
+    const copy = JSON.parse(JSON.stringify(st)); jset(KP, { s: copy, unsaved: true });
+    // one write after another, so an earlier state never lands after a later one
+    if (!Q.db) return;
+    PA.inflight++;
+    PA.chain = PA.chain.then(() => Q.db.doc('qexp/_proactive').set(copy)).then(() => { const l = jget(KP, {}); if (l.s && canon(l.s) === canon(copy)) jset(KP, { s: copy, unsaved: false }); })
+      .catch((e) => { Q.err = 'Saving the Proactive Analysis: ' + (e.code || e.message || e); }).then(() => { PA.inflight--; });
+  }
+  // qexp/_proactive as the database has it; a copy this browser could not write yet goes in now (the runs by id, this
+  // browser's own version first)
+  function paFromDb(d) {
+    if (PA.run) return;           // this page's own run is the newest state
+    const db = d && d.kind === 'proactive-state' && Array.isArray(d.runs) ? d : null, loc = jget(KP, {});
+    // a second window: the database's word as it is (no merge, no save, no check: the working copy's to do)
+    if (!paSole()) { PA.st = db ? JSON.parse(JSON.stringify(db)) : loc.s || paFresh(); return; }
+    if (loc.s && loc.unsaved) {
+      const m = new Map(); for (const r of (db ? db.runs : []).concat(loc.s.runs || [])) if (r && r.id) m.set(r.id, r);
+      PA.st = { ...paFresh(), cur: loc.s.cur || '', runs: [...m.values()].sort((a, b) => String(a.at).localeCompare(String(b.at))).slice(-PA_MAX) };
+      if (db && canon({ cur: db.cur, runs: db.runs }) === canon({ cur: PA.st.cur, runs: PA.st.runs })) jset(KP, { s: PA.st, unsaved: false });
+      else if (!PA.inflight) paSave();          // (writes on their way carry it already)
+    } else PA.st = db ? JSON.parse(JSON.stringify(db)) : loc.s || paFresh();
+    paCheck1();
+  }
+  // once a visit (in the working copy: at its first state, or when it becomes the working copy): a run still marked in
+  // progress was cut short by closing the tile
+  function paCheck1() {
+    if (PA.checked || PA.run || !paSole()) return;
+    PA.checked = true;
+    const st = paSt(), r = st.cur && st.runs.find((x) => x.id === st.cur), me = paDev(); let ch = false;
+    // (SPEC C2) taken from the other window by the user: that page is alive and finishes its run (one that said something
+    // in the last 3 minutes is left alone); after a quiet taking, or the lock passed on a close, it is not running
+    const user = !!(window.PG && PG.soleWhy && PG.soleWhy() === 'user'), live = (x) => user && Date.now() - (Date.parse(x.upd || x.at) || 0) < 180000;
+    // only this device's own run, or one that has said nothing for 20 minutes: another device's may be going on
+    if (st.cur && !r) { st.cur = ''; ch = true; } else if (r && !r.stopped && ((r.dev === me && !live(r)) || paStale(r))) { r.stopped = 'closed'; ch = true; }
+    // (2026-12-02) and every other run of this device's left open (a second page's, from before only one could run)
+    for (const x of st.runs) if (x && x.dev === me && !x.end && !x.stopped && !live(x)) { x.stopped = 'closed'; ch = true; }
+    if (ch) paSave();
+  }
+  // weekly points per position: the measured runs (a reading at the end, at least one position written) and the user's own
+  // test as a seed (10 positions, 67% to 67%); one point more than shown, as the bars show whole points
+  function paCal() {
+    const m = paSt().runs.filter((r) => typeof r.w1 === 'number' && typeof r.w0 === 'number' && r.done >= 1);
+    const D = PA_SEED.d + m.reduce((a, r) => a + (r.w1 - r.w0), 0), P = PA_SEED.n + m.reduce((a, r) => a + r.done, 0);
+    return { D, P, R: 1 + m.length, per: (D + 1) / P };
+  }
+  // the positions of the focus without a High: largest cost first (blunders before errors), newest first among equals
+  const paTodo = () => pool().filter((q) => !xHigh(q)).sort((a, b) => r3(b.c) - r3(a.c) || (a.at < b.at ? 1 : a.at > b.at ? -1 : b.t - a.t));
+  const PA_STALE = 20 * 60000, paStale = (r) => !(Date.now() - Date.parse(r.upd || r.at || 0) <= PA_STALE);
+  // a run going on on another device (review 2026-11-30): its notice instead of the button, and no run started here
+  const paOther = () => { const st = paSt(), r = st.cur && st.runs.find((x) => x.id === st.cur); return r && !r.stopped && !PA.run && (r.dev !== paDev() || paSecond()) && !paStale(r) ? r : null; };
+  const paClosed = () => { const st = paSt(), r = st.cur && st.runs.find((x) => x.id === st.cur); return r && r.stopped === 'closed' && !PA.run ? r : null; };
+  // the focus panel's first line, and the notice of a run cut short
+  function paHead(all) {
+    if (!paCan()) return { line: '', btn: '', note: '' };
+    if (!paLoaded()) return { line: `, counting those without 'high' explanation…`, btn: '', note: '' };
+    const m = all.filter((q) => !xHigh(q)).length, c = paClosed(), o = paOther(), s = paRqState(), L = paLate();
+    // (2026-12-01, evening) a run asked for from here: where it stands, with Show (its overlay); another's run: its device's name
+    const show = ' ' + btn('Show', 'BQ.paRqShow()', 'small').replace('<button', '<button id="bqPaShow"');
+    if (s && s.ph !== 'ended') {
+      const nm = esc(s.rq.toName || 'the other device'), r = s.run;
+      return { line: `, ${m} without 'high' explanation`, btn: ` <span class="muted" id="bqPaOther">${r ? `Proactive Analysis is running on ${nm}: ${(r.done || 0) + (r.failed || 0) + (r.skip || 0)} of ${r.asked} done.` : `Proactive Analysis sent to ${nm}: not started yet.`}</span>${show}`, note: '' };
+    }
+    if (o) return { line: `, ${m} without 'high' explanation`, btn: ` <span class="muted" id="bqPaOther">Proactive Analysis is running on ${o.dev === paDev() && paSecond() ? esc(PA_OTHERWIN) : o.devName ? esc(o.devName) : 'another device'}: ${o.done + o.failed + (o.skip || 0)} of ${o.asked} done.</span>`, note: '' };
+    const sec = paSecond() ? ' <span class="muted" id="bqPaSecond">Proactive Analysis runs in the other BG Play window open on this device.</span> ' + btn('Use this window', "PG.soleTake('user')", 'small').replace('<button', '<button id="bqPaUse"') : '';     // (2026-12-02: no Proactive Analysis button; SPEC C2: Use this window)
+    return { line: `, ${m} without 'high' explanation`, btn: m && !PA.run ? sec || ' ' + btn('Proactive Analysis', 'BQ.paOpen()', 'small').replace('<button', '<button id="bqPaBtn"') : '',
+      note: c ? `<p class="small" id="bqPaClosed">The last Proactive Analysis stopped after ${c.done + c.failed} of ${c.asked} (the tile was closed). ${btn('Add the reading', 'BQ.paEndOpen()', 'small')}</p>`
+        : L ? `<p class="small" id="bqPaLateNote">The last Proactive Analysis (on ${esc(L.devName || 'another device')}) finished: ${L.done} written, ${L.failed} failed. ${btn('Add the reading', 'BQ.paEndOpen()', 'small')}</p>` : '' };
+  }
+  const paNum = (id) => { const el = $(id), t = el ? String(el.value).trim() : ''; return t === '' ? null : Number(t); };
+  const paDlg = () => { css(); let el = $('bqPa'); if (!el) { el = document.createElement('div'); el.id = 'bqPa'; el.className = 'bqod'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', 'Proactive Analysis'); document.body.appendChild(el); } return el; };
+  const paFmt = (x) => (Math.round(x * 10) / 10).toString();
+  // (2026-12-01, evening: "proactive analysis in the blunder quiz could be offloaded to whatever platform is fastest") the
+  // copies that publish px (paPx) and are fresh can be chosen to run it; the default is the fastest: another device when
+  // both times of a High are known and its is shorter, or when a time is unknown and its speed is over 1.25 times this one's
+  function paOns() {
+    const me = paMe(); if (!me || !window.PG || !PG.devs) return [];
+    let L = []; try { L = PG.devs().filter((d) => d.id !== me && d.fresh && d.x && d.x.px === 1); } catch (e) { L = []; }
+    return L.map((d) => ({ id: d.id, name: String(d.name || 'another device'), hi: +d.x.hi > 0 ? Math.round(+d.x.hi) : 0, sc: +d.sc || 0, vis: d.vis }));
+  }
+  function paBest(L) {
+    const mine = +xSecs().high || 0, sc = window.PG && PG.dev ? +PG.dev().sc || 0 : 0;
+    const ok = L.filter((o) => (o.hi && mine ? o.hi < mine : o.sc > 1.25 * sc));
+    ok.sort((a, b) => (a.hi && b.hi ? a.hi - b.hi : b.sc - a.sc));
+    return ok.length ? ok[0].id : '';
+  }
+  function paOpen() {
+    if (paRqState()) return paRqShow();          // a request of this device's is going on: its overlay
+    if (!paCan() || !paLoaded() || PA.run || paOther() || paSecond()) return;
+    const todo = paTodo(), M = todo.length, N = pool().length; if (!M) return;
+    const c = paCal(), el = paDlg(), ons = paOns();
+    const D = PA.dlg = { M, N, S: null, can: undefined, ons, on: paBest(ons) };
+    const mine = +xSecs().high || 0, ago = (o) => [o.hi ? `about ${o.hi} s a position` : '', o.vis === 'off' ? 'in the background' : o.vis === 'on' ? 'on screen' : ''].filter(Boolean).join(', ');
+    const radio = (v, label, note) => `<label class="bqpaon1"><input type="radio" name="bqPaOn" value="${esc(v)}"${D.on === v ? ' checked' : ''} onchange="BQ.paInput('bqPaOn')"><span><b>${esc(label)}</b>${note ? ` <span class="small muted">${esc(note)}</span>` : ''}</span></label>`;
+    const choice = ons.length ? `<fieldset class="bqpaon" id="bqPaOn"><legend class="small">Run it on:</legend>${ons.map((o) => radio(o.id, o.name, ago(o))).join('')}${radio('', 'This device', `about ${mine || PA_SECS} s a position`)}</fieldset>` : '';
+    Promise.resolve().then(() => window.claude && window.claude.use && window.claude.use('sample')).then((x) => !!x, () => false)
+      .then((ok) => { if (PA.dlg !== D) return; D.can = ok; if ($('bqPaW0')) paInput(''); });
+    el.innerHTML = `<div class="bqodbox bqpa"><h3>Proactive Analysis</h3>
+      <p class="small" id="bqPaIntro">${paIntro(D)}</p>
+      <label class="bqpaf"><span>Weekly usage used so far (%)</span><input id="bqPaW0" type="number" inputmode="decimal" min="0" max="100" step="1" oninput="BQ.paInput(this.id)"><span class="small muted">Claude's Settings › Usage, the weekly bar</span></label>
+      <label class="bqpaf"><span>Weekly usage to allow for this run (%)</span><input id="bqPaAl" type="number" inputmode="decimal" min="0" max="100" step="1" oninput="BQ.paInput(this.id)"></label>
+      ${choice}
+      <div class="bqpaf" id="bqPaSug" hidden><span>Suggested: <b id="bqPaS"></b> positions</span><span class="bqpan"><input id="bqPaN" type="number" inputmode="numeric" min="1" max="${M}" step="1" oninput="BQ.paInput(this.id)" aria-label="Positions to analyse"> of ${M}</span></div>
+      <p class="small muted" id="bqPaBasis">From ${c.P} positions in ${plural(c.R, 'measured run')}: about ${c.per.toFixed(2)} of a weekly point each, counted carefully while runs are few.</p>
+      <p class="small" id="bqPaTime" hidden></p>
+      <p class="small" id="bqPaKeep">${paKeep(D)}</p>
+      <p class="small bad" id="bqPaMsg"></p>
+      <div class="row">${btn('Start', 'BQ.paStart()', 'primary', true).replace('<button', '<button id="bqPaGo"')}${btn('Cancel', 'BQ.paClose()')}</div></div>`;
+    el.classList.add('open'); setTimeout(() => { const t = $('bqPaW0'); if (t && !el.contains(document.activeElement)) t.focus(); }, 50);
+  }
+  const paOnOf = (D) => (D && D.on ? D.ons.find((o) => o.id === D.on) || null : null);
+  const paIntro = (D) => { const o = paOnOf(D); return `${D.M} of the ${D.N} positions in this focus have no High explanation. Claude writes them one after another, ${o ? `on ${esc(o.name)}` : 'here in the tile'}, as the High button does, and keeps each for the quiz.`; };
+  const paKeep = (D) => { const o = paOnOf(D); return o ? `${esc(o.name)} does the work: this device can be closed. ${esc(o.name)}'s tile must stay open.` : 'Keep this window open and on screen until it finishes.'; };
+  // the fields as typed: the suggestion follows the two percentages; the number stays as the user changed it until they change
+  function paInput(id) {
+    const D = PA.dlg; if (!D) return;
+    if (id === 'bqPaOn') { const r = document.querySelector('input[name="bqPaOn"]:checked'); D.on = r ? r.value : ''; $('bqPaIntro').innerHTML = paIntro(D); $('bqPaKeep').innerHTML = paKeep(D); }
+    const on = paOnOf(D);
+    const w0 = paNum('bqPaW0'), al = paNum('bqPaAl'), c = paCal();
+    let msg = '';
+    const pct = (v) => v !== null && Number.isFinite(v) && v >= 0 && v <= 100;
+    if ((w0 !== null && !pct(w0)) || (al !== null && !pct(al))) msg = 'Enter percentages from 0 to 100.';
+    else if (al !== null && !(al > 0)) msg = 'The usage to allow must be more than 0.';
+    else if (w0 !== null && al !== null && w0 + al > 100) msg = 'That would pass 100% of the weekly limit.';
+    const both = !msg && w0 !== null && al !== null;
+    const sug = $('bqPaSug'), nEl = $('bqPaN');
+    if (both) {
+      const S = Math.max(1, Math.min(D.M, Math.floor(al / c.per + 1e-9)));
+      if (S !== D.S && id !== 'bqPaN') { nEl.value = S; }
+      D.S = S; $('bqPaS').textContent = S; sug.hidden = false;
+    } else { sug.hidden = true; D.S = null; }
+    const n = both ? paNum('bqPaN') : null, nOk = n !== null && Number.isInteger(n) && n >= 1 && n <= D.M;
+    if (both && !nOk) msg = `The number of positions must be a whole number from 1 to ${D.M}.`;
+    const tl = $('bqPaTime');
+    if (both && nOk) {
+      const per = on ? on.hi || PA_SECS : +xSecs().high || PA_SECS;
+      const T = Math.max(1, Math.round((n * per) / 60));
+      tl.textContent = `About ${T} minute${T === 1 ? '' : 's'} ${on ? `on ${on.name}` : 'on this device'}. About ${paFmt(PA_FIVE * n)} points of the 5-hour limit (0.5 a position, measured 2026-11-30): if that limit is reached the run stops, and what is finished is kept.`;
+      tl.hidden = false;
+    } else tl.hidden = true;
+    if (D.can === false && !on) msg = 'Claude can\'t be reached from here.';       // (only this device's run needs Claude here)
+    const go = both && nOk && (on ? true : D.can === true);
+    $('bqPaMsg').textContent = msg; $('bqPaGo').disabled = !go;
+    D.v = go ? { w0, al, n, per: c.per, on: on ? { id: on.id, name: on.name } : null } : null;
+  }
+  function paClose() { const el = $('bqPa'); if (el) el.classList.remove('open'); PA.dlg = null; PA.endFor = null; paint(); }
+  // a screen wake lock for the run (released by the browser when the tile is hidden: asked again when it's back)
+  async function paLock() { try { if (PA.run && navigator.wakeLock && !PA.wl) { PA.wl = await navigator.wakeLock.request('screen'); PA.wl.addEventListener('release', () => { PA.wl = null; }); } } catch (e) { PA.wl = null; } }
+  const paUnlock = () => { try { if (PA.wl) PA.wl.release(); } catch (e) { /* gone */ } PA.wl = null; };
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && PA.run) paLock(); });
+  async function paStart() {
+    const D = PA.dlg; if (!D || !D.v || PA.run || paOther() || paRqState()) return;
+    const { w0, al, n, per, on } = D.v, list = paTodo().slice(0, n);
+    if (on) { paClose(); return paSend(list, { w0, al, per }, on); }      // (2026-12-01, evening) another device does the work
+    if (Q.cur && Q.cur.xrun) return toast('One moment: an explanation is being written');
+    if ($('rvFrame')) return toast('One moment: a review is open');
+    if (!ENG.weights || typeof showReview !== 'function') return toast('The engine is still loading');
+    paClose();
+    return paRun(list, { w0, al, per });
+  }
+  // One run, one position after another (the dialog's, Run it here's, or a request taken from another device: o.rq).
+  // (2026-12-01, evening) a request's run reads the request and the state before each position (a hidden copy's listeners
+  // are late) and the position's kept document (a High made elsewhere is skipped); it stops at the requester's Stop,
+  // and stops quietly, writing nothing more, when the requester has closed it (3.5: it went silent).
+  async function paRun(list, o) {
+    if (!paSole()) return toast('Proactive Analysis runs in the other BG Play window open on this device.', 4000);     // (2026-12-02: defence)
+    const st = paSt(), id = 'pa-' + Date.now().toString(36), rq = o.rq || null;
+    const rec = { id, at: new Date().toISOString(), end: '', dev: paDev(), asked: list.length, done: 0, failed: 0, stopped: '', secs: 0, w0: o.w0, allow: o.al, w1: null, per: Math.round(o.per * 1e4) / 1e4 };
+    if (rq) { const me = PG.dev(); Object.assign(rec, { req: rq.id, for: rq.from, forName: rq.fromName || '', devId: me.id, devName: me.name || '', skip: 0 }); }
+    rec.upd = rec.at; st.runs.push(rec); st.cur = id; paSave();
+    const R = PA.run = { rec, list, i: 0, skipped: 0, q: null, step: '', t0: Date.now(), job: null, stop: false, rq, chkAt: Date.now() };
+    if (rq) { PG.setBusy(true); paX(R); }
+    paPub(); paLock(); paOv(); R.tick = setInterval(paOvPaint, 1000);
+    let fails = 0;
+    try {
+      if (rq && await paCheck(R)) list = [];
+      for (const q of list) {
+        if (R.stop || R.quiet) break;
+        R.q = q; R.step = 'Starting…'; R.tq = Date.now(); paOvPaint();
+        if (rq) await xReread(q);
+        if (xHigh(q)) { R.skipped++; if (rq) rec.skip = R.skipped; R.i++; paSave(); paX(R); continue; }       // a High made meanwhile (by hand, or another device)
+        const job = R.job = xExec(q, 'deeper', 'high', { stay: true, timeout: PA_TIMEOUT, step: (m) => { R.step = m; paOvPaint(); } });
+        const v = await job.p; R.job = null;
+        if (!v.stopped && !R.stop && rq) await paCheck(R);             // the requester's word before anything is kept
+        if (v.stopped || R.stop || R.quiet) break;                       // Stop: nothing kept for the position in hand
+        const r = v.r || {}, ck = r.check;
+        if (v.ok && r.md && !(ck && (ck.failed || ck.factsFailed))) {
+          // no copy text (review 2026-11-30: ~20 KB each would make the collection read on every visit ~7 MB); Copy data
+          // for Max effort makes it on demand for such a position (xCopy -> xRun('copy'))
+          xKeepDeeper(q, r, 'high', Math.round((Date.now() - R.tq) / 1000), { batch: id, copy: '' });
+          rec.done++; fails = 0;
+        } else {                                               // no answer, no check, a timeout: counted, and the run goes on
+          rec.failed++; fails++; R.lastErr = v.ok ? (r.md ? 'the check did not return' : 'no text') : v.msg;
+          if (fails >= 2) { rec.stopped = 'failures'; break; }
+        }
+        R.i++; rec.secs = Math.round((Date.now() - R.t0) / 1000); paSave(); paX(R); paint();
+      }
+    } catch (e) { rec.stopped = rec.stopped || 'failures'; R.lastErr = String((e && e.message) || e); }
+    finally {
+      clearInterval(R.tick); paUnlock();
+      if (R.quiet) {           // closed by the requester (it went silent): its record as the database has it, nothing written
+        if (R.dbSt) { PA.st = JSON.parse(JSON.stringify(R.dbSt)); jset(KP, { s: PA.st, unsaved: false }); }
+      } else {
+        if (R.stop && !rec.stopped) rec.stopped = 'user';
+        rec.secs = Math.round((Date.now() - R.t0) / 1000); rec.end = new Date().toISOString(); st.cur = ''; paSave();
+      }
+      PA.run = null; PA.end = rq ? null : { rec };        // a request's run: no end question here (nobody may be there)
+      if (rq) { PG.setBusy(false); PG.setX('pa', null); const el = $('bqPaRun'); if (el) el.classList.remove('open'); }
+      if ($('rvFrame') && window.BGP_RV && BGP_RV.qx) closeReview(true);
+      restartPool();                                           // BG Play's engine, stopped since the first position
+      paOvPaint(); paint(); paPub();
+    }
+  }
+  function paStop() { const R = PA.run; if (!R || R.stop) return; R.stop = true; R.step = 'Stopping…'; if (R.rq) R.rec.stopBy = PG.dev().name || ''; if (R.job) R.job.cancel(); paOvPaint(); }
+  function paDev() { let d = ''; try { d = localStorage.getItem('bq-dev') || ''; if (!d) { d = Math.random().toString(36).slice(2, 10); localStorage.setItem('bq-dev', d); } } catch (e) { d = 'unknown'; } return d; }
+  // the overlay while it runs, then the end question
+  function paOv() { css(); let el = $('bqPaRun'); if (!el) { el = document.createElement('div'); el.id = 'bqPaRun'; el.className = 'bqod bqparun'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', 'Proactive Analysis running'); document.body.appendChild(el); } el.classList.add('open'); return el; }
+  const mmss = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  function paOvPaint() {
+    const el = $('bqPaRun'); if (!el || !el.classList.contains('open')) return;
+    const R = PA.run;
+    if (R) {
+      const rec = R.rec, k = R.i, q = R.q, secs = Math.round((Date.now() - R.t0) / 1000);
+      let pos = '';
+      if (q) { const P = setup(q); pos = `${P.rules.type === 'match' ? `${P.rules.length}-point match` : 'Cash game'} vs ${esc(xOpp(q))} · turn ${q.t} · played ${esc(q.p)} (${costTxt(q.c)})`; }
+      el.innerHTML = `<div class="bqodbox bqpa"><h3>Proactive Analysis: ${k} of ${rec.asked} done</h3>
+        <div class="small muted">${rec.done} written${rec.failed ? `, ${rec.failed} failed` : ''}${R.skipped ? `, ${R.skipped} had a High already` : ''}</div>
+        ${q ? `<p class="small"><b>Now:</b> ${pos}</p>` : ''}<div class="status run" id="bqPaStep">${esc(R.step || '')}</div>
+        ${R.rq ? `<p class="small" id="bqPaFor">Asked for from ${esc(R.rq.fromName || 'another device')}.</p>` : ''}<p class="small muted">${mmss(secs)} so far. Keep this window open and on screen until it finishes.</p>
+        <div class="row">${btn(R.stop ? 'Stopping…' : 'Stop', 'BQ.paStop()', '', R.stop)}</div></div>`;
+      return;
+    }
+    if (PA.end) el.innerHTML = paEndHtml(PA.end.rec, PA.end);
+    else if (PA.rq && PA.rq.show) { const s = paRqState(); if (s && s.ph !== 'ended') el.innerHTML = paRqHtml(s); else paRqHide(); }
+  }
+  function paEndHtml(rec, E) {
+    const why = rec.stopped === 'failures' ? '<p class="small bad">Stopped: Claude didn\'t answer twice in a row (a usage limit, or the connection).</p>'
+      : rec.stopped === 'user' ? `<p class="small">Stopped by you${rec.stopBy ? ` (on ${esc(rec.stopBy)})` : ''}.</p>` : rec.stopped === 'closed' ? '<p class="small">It stopped when the tile was closed.</p>'
+      : rec.stopped === 'lost' ? `<p class="small bad">Stopped from here: ${esc(rec.devName || 'the other device')} had stopped reporting.</p>` : '';
+    let h = `<div class="bqodbox bqpa"><h3>Proactive Analysis${rec.devName && rec.dev !== paDev() ? ` on ${esc(rec.devName)}` : ''}${rec.stopped === 'closed' ? ': the last run' : ': finished'}</h3>
+      <p><b>${rec.done} written, ${rec.failed} failed, ${Math.round(rec.secs / 60)} min</b></p>${why}`;
+    if (E.saved) {
+      const c = paCal();
+      h += `<p class="small good" id="bqPaCal">Calibration: about ${c.per.toFixed(2)} of a weekly point a position, from ${c.P} positions in ${plural(c.R, 'measured run')}.</p><div class="row">${btn('Close', 'BQ.paEndClose()', 'primary')}</div></div>`;
+      return h;
+    }
+    h += `<label class="bqpaf"><span>Weekly usage now (%)</span><input id="bqPaW1" type="number" inputmode="decimal" min="0" max="100" step="1" value="${esc(E.typed || '')}" oninput="BQ._paTyped(this.value)"></label>
+      <p class="small muted">Enter it only if nothing else used Claude since the run started. Otherwise leave it empty.</p>
+      <p class="small muted">At the start: ${rec.w0}%.</p><p class="small bad" id="bqPaEndMsg">${esc(E.msg || '')}</p>
+      <div class="row">${btn('Save reading', 'BQ.paEndSave()', 'primary')}${btn('Skip', 'BQ.paEndSkip()')}</div></div>`;
+    return h;
+  }
+  // the end question for a run cut short by closing the tile, from the focus panel
+  function paEndOpen() { const r = paLate() || paClosed(); if (!r) return; paRqHide(); PA.end = { rec: r }; const el = paOv(); el.innerHTML = paEndHtml(r, PA.end); }
+  function paEndSave() {
+    const E = PA.end; if (!E) return;
+    const v = paNum('bqPaW1'), rec = E.rec;
+    E.typed = $('bqPaW1') ? $('bqPaW1').value : '';
+    if (v === null) E.msg = 'Enter the reading, or Skip.';
+    else if (!Number.isFinite(v) || v < 0 || v > 100) E.msg = 'Enter a percentage from 0 to 100.';
+    else if (v < rec.w0) E.msg = 'Lower than at the start: the weekly limit must have reset. Not used.';
+    else {
+      const st = paSt(), r = st.runs.find((x) => x.id === rec.id) || rec;
+      r.w1 = v; if (st.cur === r.id) st.cur = ''; paSave(); E.saved = true; E.msg = ''; E.rec = r;
+    }
+    const el = $('bqPaRun'); if (el) el.innerHTML = paEndHtml(E.rec, E);
+  }
+  function paEndSkip() {
+    const E = PA.end;
+    if (E) { const st = paSt(), r = st.runs.find((x) => x.id === E.rec.id); let ch = false; if (st.cur === E.rec.id) { st.cur = ''; ch = true; } if (r && r.for && !r.ack) { r.ack = 1; ch = true; } if (ch) paSave(); }   // a requested run's: not offered again
+    paEndClose();
+  }
+  function paEndClose() { PA.end = null; const el = $('bqPaRun'); if (el) el.classList.remove('open'); paint(); }
+
+  // ------------------------------------------------------------- the hand-off (2026-12-01, evening)
+  // The user: "Note that proactive analysis in the blunder quiz could be offloaded to whatever platform is fastest." A High
+  // takes about 63 s on the PC against 116 to 131 s on the phone, and a run on the phone needs it on screen throughout. So
+  // a run started on one device can be done by another copy (the PC's, often minimized: its room paused, its listeners
+  // late, its page timers slowed; its explicit reads and writes and its clock worker work). The asking device writes the
+  // request qexp/_pa-req and says so in its status record (x.pa); the other copy finds it (its qexp listener, its poll's
+  // BQ.devs hook, or its clock's BQ.tick), reads both documents fresh and takes it, or says why not (x.pa.no). The run is
+  // the same loop (paRun), its record in qexp/_proactive carries req/for/devId; the asking device follows it from the two
+  // documents and its status records, can stop it, cancel it, run it itself, close it when it goes silent (PA_QUIET), and
+  // asks the weekly reading at the end. Nothing that decides waits on a page timer: the clock (BQ.tick), the poll
+  // (BQ.devs) and the listener drive it; the overlays' 1 s clocks only paint.
+  const PA_ACCEPT = +window.BGP_PA_ACCEPT || 180000, PA_QUIET = +window.BGP_PA_QUIET || 300000, PA_CHECK = +window.BGP_PA_CHECK || 60000, PA_REQ_AGE = +window.BGP_PA_REQ_AGE || 10 * 60000, PA_NO = 5 * 60000;
+  // (review, 2026-12-01 evening) a slow position is not a silent run: the runner's status record, written every 45 s while it
+  // runs (PG.setBusy), says it is alive when it is under PA_ALIVE old and names this request; the running panel says how long
+  // it has been on a position from PA_SLOW on
+  const PA_ALIVE = +window.BGP_PA_ALIVE || 180000, PA_SLOW = +window.BGP_PA_SLOW || 120000;
+  const PA_WHY = { busy: 'a game or another analysis is in progress there', claude: 'Claude can\'t be reached from there', data: 'its quiz data hasn\'t loaded' };
+  const paMe = () => { try { return window.PG && PG.dev ? String(PG.dev().id || '') : ''; } catch (e) { return ''; } };
+  const paGet = (id) => Promise.resolve().then(() => Q.db.doc('qexp/' + id).get()).then((s) => { const d = s && (typeof s.data === 'function' ? (s.exists === false ? null : s.data()) : s); return d ? JSON.parse(JSON.stringify(d)) : null; });
+  // a position's kept document read again (xRefresh reads once a visit): a High made elsewhere since is skipped
+  async function xReread(q) { try { const d = await paGet(q.id); if (d && d.v === 1) Q.xd.set(q.id, d); } catch (e) { /* the copy here stays */ } }
+  // Why this copy wouldn't take a request now ('' when it would: px). A computer, the quiz's data loaded, a High finished
+  // on this device before (Claude has been used from this tile here: no permission prompt waits on an unattended screen),
+  // the engine loaded, nothing else going on.
+  function paWhy() {
+    if (TARGET !== 'tile' || !paCan() || !paLoaded()) return 'data';
+    if (!paSole()) return 'busy';                      // (2026-12-02: not the working copy: never offered from here)
+    if (PA.run || (Q.cur && Q.cur.xrun) || $('rvFrame') || (typeof gameActive === 'function' && gameActive()) || !ENG.weights) return 'busy';
+    if (window.PG && PG.dev && PG.dev().mob) return 'busy';
+    if (!(+xSecs().high > 0)) return 'claude';
+    return '';
+  }
+  // the extras this copy publishes (its status record's x): px, hi; written only when they change
+  function paPub() {
+    if (TARGET !== 'tile' || !window.PG || !PG.setX || !paSole()) return;
+    const px = paWhy() ? null : 1, hi = +xSecs().high > 0 ? Math.round(+xSecs().high) : null;
+    if (px !== PA.px) { PA.px = px; PG.setX('px', px); }
+    if (hi !== PA.hi) { PA.hi = hi; PG.setX('hi', hi); }
+    if (PA.no && Date.now() >= PA.no.until && !PA.run) { PA.no = null; PG.setX('pa', null); }        // a refusal says so for 5 minutes
+  }
+  const paX = (R) => { if (R.rq) PG.setX('pa', { run: R.rq.id, i: R.i, n: R.list.length }); };
+  // the request as the database has it (the listener, or a read); an older copy of this device's own never replaces a newer
+  function paReqFromDb(d) {
+    const r = d && d.v === 1 && d.kind === 'proactive-request' && d.id ? JSON.parse(JSON.stringify(d)) : null;
+    if (r && PA.req && r.id === PA.req.id && String(r.upd || '') < String(PA.req.upd || '')) return;
+    PA.req = r;
+  }
+  function paReqPut(rq) {
+    rq.upd = new Date().toISOString(); PA.req = rq;
+    const copy = JSON.parse(JSON.stringify(rq));
+    PA.rqChain = (PA.rqChain || Promise.resolve()).then(() => Q.db.doc('qexp/_pa-req').set(copy)).catch((e) => { Q.err = 'Saving the request: ' + (e.code || e.message || e); });
+    return PA.rqChain;
+  }
+  // ---- the copy that takes it
+  // A request for this device that it hasn't handled: from the listener, the BQ.devs hook (x.pa.to) or the clock.
+  const paSeen = (id) => (PA.seen.get(id) || 0) > Date.now();
+  function paTake() {
+    if (PA.taking || PA.run || !Q.db || TARGET !== 'tile' || !paSole()) return PA.taking;     // (2026-12-02: the working copy's alone)
+    return (PA.taking = (async () => {
+      try {
+        const me = paMe(); if (!me) return;
+        const [rq, pd] = await Promise.all([paGet('_pa-req'), paGet('_proactive')]);
+        paFromDb(pd); paReqFromDb(rq);
+        if (!rq || rq.kind !== 'proactive-request' || rq.to !== me || PA.run) return;
+        const id = rq.id; if (paSeen(id)) return;
+        const fin = () => { PA.seen.set(id, Infinity); };
+        if (rq.state !== 'open' || !(Date.now() - (Date.parse(rq.at) || 0) < PA_REQ_AGE)) return fin();
+        if (pd && Array.isArray(pd.runs) && pd.runs.some((r) => r && r.req === id)) return fin();       // taken already
+        let why = paWhy();
+        if (!why) { const ok = await Promise.resolve().then(() => window.claude && window.claude.use && window.claude.use('sample')).then((x) => !!x, () => false); if (!ok) why = 'claude'; }
+        if (!why) why = paWhy();                                         // (anything started meanwhile)
+        if (why) { PA.no = { id, why, until: Date.now() + PA_NO }; PA.seen.set(id, PA.no.until); PG.setX('pa', { no: id, why }); return; }
+        fin();
+        // the positions in the request's order; a record this copy lacks is read by id once, an id still unknown is left out
+        const qid = () => new Map(questions().map((q) => [q.id, q])), ids = (Array.isArray(rq.ids) ? rq.ids : []).filter((x) => typeof x === 'string');
+        let m = qid(); const miss = [...new Set(ids.filter((x) => !m.has(x)).map((x) => x.replace(/^p-/, '').replace(/-\d+[MRDTPB]$/, '')))];
+        if (miss.length && PG.need) { await PG.need(miss); Q.qcache = null; m = qid(); }
+        if (PA.run || paWhy()) return;
+        const list = ids.map((x) => m.get(x)).filter(Boolean);
+        paRun(list, { w0: +rq.w0 || 0, al: +rq.allow || 0, per: +rq.per || 0, rq });
+      } catch (e) { Q.err = 'Taking the Proactive Analysis: ' + ((e && (e.code || e.message)) || e); }
+    })().finally(() => { PA.taking = null; }));
+  }
+  // The requester's word, read fresh: 'stop' (its Stop: the run stops, nothing more kept), 'quiet' (it closed the run as
+  // silent: stop writing anything), else ''. One read at a time.
+  function paCheck(R) {
+    if (R.checking) return R.checking;
+    R.chkAt = Date.now();
+    return (R.checking = Promise.all([paGet('_pa-req'), paGet('_proactive')]).then(([rq, pd]) => {
+      const run = pd && Array.isArray(pd.runs) ? pd.runs.find((x) => x && x.id === R.rec.id) : null;
+      if (run && run.end) { R.quiet = true; R.dbSt = pd; R.step = 'Closed from ' + (R.rq.fromName || 'the other device'); return 'quiet'; }
+      if (!rq || rq.id !== R.rq.id || rq.state !== 'open') { if (!R.stop) { R.stop = true; R.step = 'Stopping…'; R.rec.stopBy = R.rq.fromName || 'the other device'; } return 'stop'; }
+      return '';
+    }, () => '').then((c) => { R.checking = null; return c; }));
+  }
+  // during a position, about once a minute (the clock and the poll, never a page timer): the job in hand cancelled on a stop
+  function paRunCheck() {
+    const R = PA.run; if (!R || !R.rq || R.checking || R.stop || R.quiet || Date.now() - R.chkAt < PA_CHECK) return;
+    paCheck(R).then((c) => { if (c && R.job) R.job.cancel(); paOvPaint(); });
+  }
+  // ---- the copy that asks
+  function paSend(list, o, on) {
+    const me = PG.dev(), at = new Date().toISOString();
+    const rq = { v: 1, kind: 'proactive-request', id: 'rq-' + Date.now().toString(36), at, upd: at, from: me.id, fromName: me.name || '', to: on.id, toName: on.name || '', ids: list.map((q) => q.id),
+      w0: o.w0, allow: o.al, per: Math.round(o.per * 1e4) / 1e4, state: 'open' };
+    paReqPut(rq); PG.setX('pa', { req: rq.id, to: on.id }); PA.rqX = true;
+    PA.rq = { id: rq.id, show: true }; paRqShow();
+  }
+  // where this device's own request stands, from the two documents (a reload restores it): wait, late (not started after
+  // PA_ACCEPT), no (refused), run, quiet (not updated for PA_QUIET), ended; null when there is none going on
+  function paRqState() {
+    const rq = PA.req, me = paMe(); if (!rq || !me || rq.from !== me) return null;
+    const run = paSt().runs.filter((r) => r && r.req === rq.id).slice(-1)[0] || null;
+    if (rq.state !== 'open' && rq.state !== 'stop') return null;
+    if (run && (run.end || run.stopped)) return { ph: 'ended', rq, run };     // (stopped with no end: the runner's page reloaded, 'closed')
+    const L = PA.rq && PA.rq.id === rq.id ? PA.rq : (PA.rq = { id: rq.id, show: false });
+    let dev = null; try { dev = PG.devs().find((d) => d.id === rq.to) || null; } catch (e) { dev = null; }
+    if (run) {
+      const last = Date.parse(run.upd || run.at) || 0, now = Date.now(), alive = !!(dev && now - dev.at <= PA_ALIVE && dev.x && dev.x.pa && dev.x.pa.run === rq.id);
+      return { ph: now - Math.max(last, L.quietFrom || 0) > PA_QUIET && !alive ? 'quiet' : 'run', rq, run, last, slow: now - last >= PA_SLOW ? Math.max(1, Math.floor((now - last) / 60000)) : 0 };
+    }
+    const no = dev && dev.x && dev.x.pa && dev.x.pa.no === rq.id ? String(dev.x.pa.why || 'busy') : '';
+    if (no) L.no = no;
+    if (L.no) return { ph: 'no', rq, why: L.no };
+    if (!(Date.now() - (Date.parse(rq.at) || 0) < PA_REQ_AGE)) return { ph: 'old', rq };      // (review: it can no longer be taken)
+    return { ph: Date.now() - Math.max(Date.parse(rq.at) || 0, L.waitFrom || 0) > PA_ACCEPT ? 'late' : 'wait', rq };
+  }
+  // what follows from it (the listener, the clock, the poll): the extra x.pa while it waits (again after a reload), cleared
+  // once it's taken, cancelled or done; a run that ended: the request done, the end panel if its overlay is open
+  function paRqStep() {
+    if (!Q.db) return;
+    const s = paRqState();
+    if (!s) { if (PA.rqX && !PA.run && !PA.no) { PA.rqX = false; PG.setX('pa', null); } return; }
+    if (s.run || s.rq.state !== 'open') { if (PA.rqX) { PA.rqX = false; PG.setX('pa', null); } }
+    else if (!PA.rqX) { PA.rqX = true; PG.setX('pa', { req: s.rq.id, to: s.rq.to }); }
+    if (s.ph === 'ended') {
+      s.rq.state = 'done'; paReqPut(s.rq);
+      const el = $('bqPaRun'), open = PA.rq && PA.rq.show && el && el.classList.contains('open');
+      paRqHide();
+      if (open && !PA.run && !PA.end) { PA.end = { rec: s.run }; const e = paOv(); e.innerHTML = paEndHtml(s.run, PA.end); }
+      paint();
+    } else paOvPaint();
+  }
+  function paRqShow() {
+    const s = paRqState(); if (!s) return;
+    if (s.ph === 'ended') return paRqStep();
+    PA.rq.show = true; paOv(); paOvPaint();
+    if (!PA.rqTick) PA.rqTick = setInterval(paOvPaint, 1000);          // (it only paints)
+  }
+  function paRqHide() {
+    if (PA.rq) PA.rq.show = false;
+    if (PA.rqTick) { clearInterval(PA.rqTick); PA.rqTick = 0; }
+    const el = $('bqPaRun'); if (el && !PA.run && !PA.end) el.classList.remove('open');
+  }
+  const hhmm = (t) => { const d = new Date(t); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+  function paRqHtml(s) {
+    const rq = s.rq, nm = esc(rq.toName || 'the other device'), msg = PA.rq && PA.rq.msg ? `<p class="small bad">${esc(PA.rq.msg)}</p>` : '';
+    if (s.ph === 'run' || s.ph === 'quiet') {
+      const r = s.run, k = (r.done || 0) + (r.failed || 0) + (r.skip || 0), secs = Math.max(0, Math.round((Date.now() - (Date.parse(r.at) || Date.now())) / 1000)), stopping = rq.state === 'stop';
+      return `<div class="bqodbox bqpa"><h3>Proactive Analysis on ${nm}: ${k} of ${r.asked} done</h3>
+        <div class="small muted">${r.done || 0} written, ${r.failed || 0} failed, ${r.skip || 0} had a High already</div>
+        <p class="small muted">${mmss(secs)} so far.</p><p class="small">This device can be closed: ${nm} carries on.</p>
+        ${s.slow && s.ph === 'run' ? `<p class="small" id="bqPaSlow">On this position for ${s.slow} min.</p>` : ''}${s.ph === 'quiet' ? `<p class="small bad" id="bqPaQuiet">${nm} has not reported since ${hhmm(s.last)}.</p>` : ''}${msg}
+        <div class="row">${s.ph === 'quiet' ? btn('Stop it', 'BQ.paRqLost()', 'primary') + btn('Keep waiting', 'BQ.paRqWait()') : btn(stopping ? 'Stopping…' : 'Stop', 'BQ.paRqStop()', '', stopping) + btn('Hide', 'BQ.paRqHide()')}</div></div>`;
+    }
+    const secs = Math.max(0, Math.round((Date.now() - (Date.parse(rq.at) || Date.now())) / 1000));
+    const body = s.ph === 'no' ? `<p class="small bad" id="bqPaNo">${nm} didn't take it: ${esc(PA_WHY[s.why] || PA_WHY.busy)}.</p>`
+      : s.ph === 'old' ? `<p class="small bad" id="bqPaOld">${nm} didn't start it in ${plural(Math.round(PA_REQ_AGE / 60000), 'minute')}: it can no longer be taken.</p>`
+      : s.ph === 'late' ? `<p class="small bad" id="bqPaLate">${nm} hasn't started it.</p>` : '<p class="small">Waiting for it to start (a copy in the background checks every minute).</p>';
+    const row = s.ph === 'no' || s.ph === 'old' ? btn('Run it here', 'BQ.paRqHere()', 'primary') + btn('Cancel', 'BQ.paRqCancel()')
+      : s.ph === 'late' ? btn('Run it here', 'BQ.paRqHere()', 'primary') + btn('Keep waiting', 'BQ.paRqWait()') + btn('Cancel', 'BQ.paRqCancel()') : btn('Cancel', 'BQ.paRqCancel()');
+    return `<div class="bqodbox bqpa"><h3>Proactive Analysis: sent to ${nm}</h3>${body}<p class="small muted">${mmss(secs)} so far.</p>${msg}<div class="row">${row}</div></div>`;
+  }
+  function paRqWait() { const s = paRqState(); if (!s || !PA.rq) return; if (s.ph === 'quiet') PA.rq.quietFrom = Date.now(); else PA.rq.waitFrom = Date.now(); paOvPaint(); }
+  function paRqCancel() { const s = paRqState(); if (!s || s.run) return; s.rq.state = 'cancelled'; paReqPut(s.rq); paRqHide(); PA.rq = null; paRqStep(); paint(); }
+  function paRqStop() { const s = paRqState(); if (!s || !s.run || s.rq.state !== 'open') return; s.rq.state = 'stop'; paReqPut(s.rq); paOvPaint(); }
+  // 3.5: the run went silent (its page closed, or stuck): the request stopped, the run closed as lost; a runner that was
+  // only slow finds `end` at its next position and stops without writing
+  function paRqLost() {
+    const s = paRqState(); if (!s || !s.run || s.ph !== 'quiet') return;
+    s.rq.state = 'stop'; paReqPut(s.rq);
+    const st = paSt(), r = st.runs.find((x) => x.id === s.run.id); if (!r) return;
+    r.stopped = 'lost'; r.end = new Date().toISOString(); if (st.cur === r.id) st.cur = ''; paSave(); paRqStep();
+  }
+  // Run it here: the request cancelled, then the same list with the same percentages, on this device (it needs Claude here)
+  async function paRqHere() {
+    const s = paRqState(); if (!s || s.run) return;
+    const rq = s.rq; rq.state = 'cancelled'; paReqPut(rq); paRqHide(); PA.rq = null; paRqStep(); paint();
+    const ok = await Promise.resolve().then(() => window.claude && window.claude.use && window.claude.use('sample')).then((x) => !!x, () => false);
+    if (!ok) return toast('Claude can\'t be reached from here: the request is cancelled', 4000);
+    if (PA.run) return;
+    if (Q.cur && Q.cur.xrun) return toast('One moment: an explanation is being written');
+    if ($('rvFrame')) return toast('One moment: a review is open');
+    if (!ENG.weights || typeof showReview !== 'function') return toast('The engine is still loading');
+    const m = new Map(questions().map((q) => [q.id, q])), list = (rq.ids || []).map((x) => m.get(x)).filter(Boolean);
+    return paRun(list, { w0: +rq.w0 || 0, al: +rq.allow || 0, per: +rq.per || 0 });
+  }
+  // a run asked for from here that ended while this tile was closed, with no reading and not dismissed (the focus panel)
+  const paLate = () => { const me = paMe(); if (!me || PA.run || PA.end) return null; const r = paSt().runs.filter((x) => x && x.for === me).slice(-1)[0]; return r && r.end && r.w1 == null && !r.ack ? r : null; };     // (a run closed by its own reload: paClosed's notice)
+  // the clock (every 15 s, from the clock worker: it works in a hidden window)
+  function tick() {
+    if (TARGET !== 'tile' || !Q.db) return;
+    if (Q.xAll) paCheck1();                            // (2026-12-02: a second window that has just become the working copy)
+    paPub(); paRunCheck();
+    const me = paMe(), rq = PA.req;
+    if (rq && me && rq.to === me && rq.state === 'open' && !paSeen(rq.id) && !PA.run) paTake();
+    // a request of this device's: the two documents read again every PA_CHECK (this window's listener may be late)
+    if (rq && me && rq.from === me && (rq.state === 'open' || rq.state === 'stop') && document.hidden && Date.now() - (PA.rqRead || 0) >= PA_CHECK) {     // (on screen the listener delivers them)
+      PA.rqRead = Date.now();
+      Promise.all([paGet('_pa-req'), paGet('_proactive')]).then(([a, b]) => { paFromDb(b); paReqFromDb(a); paRqStep(); paint(); }, () => {});
+    } else paRqStep();
+  }
+  // the poll and the status records (progress.js, after each): a fresh device that asks this one (x.pa.to), a stop, a refusal
+  function devs() {
+    if (TARGET !== 'tile' || !Q.db) return;
+    const me = paMe(); paRunCheck();
+    if (me && !PA.run) { let L = []; try { L = PG.devs(); } catch (e) { L = []; } if (L.some((d) => d.fresh && d.x && d.x.pa && d.x.pa.to === me && d.x.pa.req && !paSeen(d.x.pa.req))) paTake(); }
+    if (PA.req && PA.req.from === me) paRqStep();
+  }
+
   // ------------------------------------------------------------- the database
   function setDb(db) {
     if (!db || Q.db) return; Q.db = db;
@@ -1078,6 +1640,24 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
         if (Q.open && Q.cur && Q.cur.empty) next(true); else paint();
       }, (err) => { Q.err = String((err && (err.code || err.message)) || err); paint(); });
     } catch (e) { Q.err = String(e.message || e); }
+    // Every qexp document once a visit, as the quiz collection is read (Proactive Analysis, 2026-11-30: the focus panel
+    // counts the positions without a High). Ids that start with "_" are not positions: _nightly (a cloud task's leftover
+    // list), _proactive (the runs, above).
+    try {
+      db.collection('qexp').onSnapshot((snap) => {
+        const seen = new Set(); let pa = null, rq = null;
+        for (const d of snap.docs) {
+          if (String(d.id).startsWith('_')) { if (d.id === '_proactive') pa = d.data(); else if (d.id === '_pa-req') rq = d.data(); continue; }      // (_pa-req: 2026-12-01, evening)
+          const x = d.data(); seen.add(d.id); Q.xd.set(d.id, x && x.v === 1 ? x : Q.xl[d.id] || null); Q.xnodb.delete(d.id); Q.xd.delete('~' + d.id);
+        }
+        for (const q of questions()) if (!seen.has(q.id) && !(Q.xd.has(q.id) && Q.xd.get(q.id) === undefined)) { Q.xd.set(q.id, Q.xl[q.id] || null); Q.xnodb.delete(q.id); }
+        Q.xAll = true; Q.xErr = false; paFromDb(pa); paReqFromDb(rq); xLoadFile(); paint();
+        // a request: this device's own (where it stands), or one for this device (taken, or refused)
+        const me = paMe(); if (PA.req && me && PA.req.from === me) paRqStep();
+        if (PA.req && me && PA.req.to === me && PA.req.state === 'open' && !paSeen(PA.req.id) && !PA.run) paTake();
+        paPub();
+      }, () => { Q.xErr = true; paint(); });
+    } catch (e) { Q.xErr = true; }
   }
   // Called by Progress when its records change, so a newly tracked game's blunders join.
   function refresh() { Q.qcache = null; if (Q.open && Q.cur && Q.cur.empty) next(true); }
@@ -1085,6 +1665,8 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   function key(ev) {
     const C = Q.cur, k = ev.key.toLowerCase();
     if ($('bqOd') && $('bqOd').classList.contains('open')) return;
+    if (PA.run || ($('bqPaRun') && $('bqPaRun').classList.contains('open'))) return;
+    if ($('bqPa') && $('bqPa').classList.contains('open')) { if (k === 'escape') paClose(); return; }
     if ($('bqXs') && $('bqXs').classList.contains('open')) { if (k === 'escape') xSheetClose(); return; }
     if (!C || !C.q) { if (k === 'escape') exit(); return; }
     if (k === 'escape') { ev.preventDefault(); return exit(); }
@@ -1134,6 +1716,12 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   .bqx .nw { white-space: nowrap; } .bqx details ul { margin: 4px 0; padding-left: 18px; } .bqx a { color: var(--accent); }
   .bqx .status.run { margin: 6px 0; } .bqx .row { margin-top: 8px; flex-wrap: wrap; } .bqx .row > * { flex: 1 1 auto; }
   .bqodbox textarea#bqXsText { font: 12px/1.35 ui-monospace, monospace; height: 40vh; }
+  .bqpa p { margin: 6px 0; } .bqpa .bqpaf { display: flex; flex-direction: column; gap: 3px; margin: 10px 0; font-size: 14px; }
+  .bqpa input { font: inherit; font-size: 16px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); width: 7em; box-sizing: border-box; }
+  .bqpa .bqpan { display: flex; align-items: center; gap: 6px; } .bqpa .row { margin-top: 10px; } .bqpa .status.run { margin: 8px 0; min-height: 1.3em; }
+  .bqparun { z-index: 29; background: rgba(0,0,0,.55); }
+  .bqpa fieldset.bqpaon { border: 0; padding: 0; margin: 10px 0; min-width: 0; } .bqpa fieldset.bqpaon legend { padding: 0; margin-bottom: 3px; }
+  .bqpa label.bqpaon1 { display: flex; align-items: flex-start; gap: 8px; margin: 2px 0; min-height: 32px; font-size: 14px; cursor: pointer; } .bqpa label.bqpaon1 input { width: auto; margin: 3px 0 0; padding: 0; flex: 0 0 auto; }
 `;
     document.head.appendChild(st);
   }
@@ -1145,6 +1733,9 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   }
   window.BQ = { init, setDb, refresh, restarted, open, exit, next, newRound, moveDone, check, cube, retry, reveal, skip, pick, focus, focusClose, toggle, set, side, key,
     xFlaw, xFlawCopy, _flawNote: (v) => { if (Q.cur) Q.cur.flawNote = v; },
+    // (SPEC C2) the working copy changed: a page that stepped down runs its once-a-visit check again if it comes back
+    sole: () => { if (window.PG && PG.second && PG.second()) PA.checked = false; paint(); }, runElsewhere: () => { const o = paSecond() ? paOther() : null; return !!(o && o.dev === paDev()); },
+    paOpen, paInput, paClose, paStart, paStop, paEndOpen, paEndSave, paEndSkip, paEndClose, tick, devs, paRqShow, paRqHide, paRqWait, paRqCancel, paRqStop, paRqLost, paRqHere, _paRqState: () => paRqState(), _paWhy: () => paWhy(), _paTyped: (v) => { if (PA.end) PA.end.typed = v; }, _PA: PA, _paCal: paCal, _paTodo: paTodo, _xHigh: xHigh,
     realGame, reviewGame, odOpen, odClose, odFind, odUse, odOff, odRecent, explain, xCancel, xRetry, xLevel, xCopy, xSheetCopy, xSheetSelect, xSheetClose, keepFromReview, keptForReview,
     get on() { return Q.open; }, _Q: Q, _show: (id) => { const q = questions().find((x) => x.id === id); if (q) show(q); }, _questions: questions, _pool: pool, _themeOf: themeOf, _parseX: parseX, _setup: setup, _odCheck: odCheck, _odCompute: odCompute, _shots: shots, _xOf: xOf, _revOf: revOf, _xkey: xkey, _gkey: gkey, _XR: XR };
 })();

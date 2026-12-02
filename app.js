@@ -42,19 +42,39 @@ function load() {
 
 // ------------------------------------------------------------- engine: a pool of workers with two priorities
 class Pool {
-  constructor(n) { this.n = n; this.workers = []; this.idle = []; this.hi = []; this.lo = []; this.bg = []; this.ro = []; this.roRun = 0; this.roIds = new Set(); this.cbs = {}; this.seq = 0; this.extra = []; this.adding = null; this.dead = false; }
+  constructor(n) { this.n = n; this.workers = []; this.idle = []; this.hi = []; this.lo = []; this.bg = []; this.ro = []; this.roRun = 0; this.roIds = new Set(); this.roStat = { jobs: 0, ms: 0 }; this.cbs = {}; this.seq = 0; this.extra = []; this.adding = null; this.dead = false; this.deaths = []; this._hold = false; this.held = []; }
   make() {
     const w = new Worker('worker.js');
+    w.job = 0;                                         // the job it holds (its id), so a worker that dies can end it
     w.onmessage = (ev) => {
-      const m = ev.data, cb = this.cbs[m.id]; delete this.cbs[m.id];
+      const m = ev.data;
+      if (this._hold && (this.roIds.has(m.id) || (w.roOnly && m.id !== w.bootId))) { this.held.push([w, ev]); return; }   // (tests: rollouts that never return)
+      const cb = this.cbs[m.id]; delete this.cbs[m.id]; if (w.job === m.id) w.job = 0;
       if (this.roIds.delete(m.id)) this.roRun--;
       if (w.gone) this.retire(w); else if (!this.idle.includes(w)) this.idle.push(w);
       this.pump(); if (cb) cb(m);
     };
-    w.onerror = (e) => { console.error('worker error', e.message); };
+    w.onerror = (e) => { console.error('worker error', e.message); if (TARGET === 'tile') this.died(w); };
+    w.onmessageerror = () => { if (TARGET === 'tile') this.died(w); };
     this.workers.push(w); return w;
   }
-  boot(w) { return new Promise((res) => { const id = ++this.seq; this.cbs[id] = res; w.postMessage({ id, cmd: 'init', weights: this.weights.slice(0), manifest: this.manifest }); }); }
+  // A worker that died (the tile; 2026-12-01): its job ends as failed (callers treat that as any failed job), and a
+  // new worker of the same kind takes its place. More than 5 deaths in 10 minutes: no more replacements here, and
+  // Progress restarts the whole engine (at most once in 10 minutes).
+  died(w) {
+    if (this.dead || w.died || !this.workers.includes(w)) return;
+    w.died = true; const id = w.job, cb = id ? this.cbs[id] : null; w.job = 0; if (id) delete this.cbs[id];
+    if (id && this.roIds.delete(id)) this.roRun--;
+    const roOnly = !!w.roOnly, gone = !!w.gone, now = Date.now();
+    this.retire(w); this.deaths = this.deaths.filter((t) => now - t < 600000); this.deaths.push(now);
+    const storm = this.deaths.length > 5;
+    if (!gone && !storm) { const nw = this.make(); if (roOnly) { nw.roOnly = true; this.extra.push(nw); } this.boot(nw).then((r) => { if (!r.ok) this.retire(nw); }); }
+    if (cb) cb({ ok: false, error: 'the engine stopped (worker)' });
+    if (window.PG && PG.note) PG.note(storm ? 'worker-storm' : 'worker-died');
+    this.pump();
+  }
+  release() { this._hold = false; const h = this.held; this.held = []; h.forEach(([w, ev]) => w.onmessage(ev)); }   // (tests)
+  boot(w) { return new Promise((res) => { const id = ++this.seq; this.cbs[id] = res; w.job = id; w.bootId = id; w.postMessage({ id, cmd: 'init', weights: this.weights.slice(0), manifest: this.manifest }); }); }
   async init(weights, manifest) {
     this.weights = weights; this.manifest = manifest;
     const rs = await Promise.all(Array.from({ length: this.n }, () => this.boot(this.make())));
@@ -72,40 +92,43 @@ class Pool {
     })().finally(() => { this.adding = null; }));
   }
   dropExtra() { for (const w of this.extra.slice()) { if (this.idle.includes(w)) this.retire(w); else w.gone = true; } }
-  retire(w) { w.terminate(); this.idle = this.idle.filter((x) => x !== w); this.workers = this.workers.filter((x) => x !== w); this.extra = this.extra.filter((x) => x !== w); }
+  retire(w) { try { w.terminate(); } catch (e) { /* gone already */ } this.idle = this.idle.filter((x) => x !== w); this.workers = this.workers.filter((x) => x !== w); this.extra = this.extra.filter((x) => x !== w); }
   // Rollouts waiting for a worker end as 'cancelled' (another copy of the tile has taken them over).
   cancelRo() { const q = this.ro; this.ro = []; q.forEach(([, res]) => res({ ok: false, error: 'cancelled' })); }
   // Four queues: hi (Open Sage's moves, what you wait for), lo (your decisions' analysis while you think), bg (progress
   // tracking, only when nothing else waits), ro (Progress's rollouts: long jobs, so they never take every worker; see roCap).
   run(msg, prio) { return new Promise((res) => { (prio === 'lo' ? this.lo : prio === 'bg' ? this.bg : prio === 'ro' ? this.ro : this.hi).push([msg, res]); this.pump(); }); }
-  all(msg) { return Promise.all(this.workers.map((w) => new Promise((res) => { this.idle = this.idle.filter((x) => x !== w); const id = ++this.seq; this.cbs[id] = res; w.postMessage({ ...msg, id }); }))); }
-  send(w, [msg, res], ro) { const id = ++this.seq; if (ro) { this.roRun++; this.roIds.add(id); } this.cbs[id] = res; w.postMessage({ ...msg, id }); }
+  all(msg) { return Promise.all(this.workers.map((w) => new Promise((res) => { this.idle = this.idle.filter((x) => x !== w); const id = ++this.seq; this.cbs[id] = res; w.job = id; w.postMessage({ ...msg, id }); }))); }
+  send(w, [msg, res], ro) { const id = ++this.seq; if (ro) { this.roRun++; this.roIds.add(id); } this.cbs[id] = res; w.job = id; w.postMessage({ ...msg, id }); }
+  // A rollout job taken from the ro queue, counted (2026-12-01, evening: what a real pass does, for Progress's status
+  // record): jobs taken, and the workers' own ms of those that came back ok (a hidden window's pass seemed 5 times slower).
+  roTake() { const [msg, res] = this.ro.shift(), st = this.roStat; st.jobs++; return [msg, (m) => { if (m && m.ok && m.ms > 0) st.ms += m.ms; res(m); }]; }
   pump() {
     for (let i = 0; i < this.idle.length && this.ro.length;) {          // the extra workers: rollouts only, first
       const w = this.idle[i]; if (!w.roOnly) { i++; continue; }
-      this.idle.splice(i, 1); this.send(w, this.ro.shift(), false);
+      this.idle.splice(i, 1); this.send(w, this.roTake(), false);
     }
     for (let i = 0; i < this.idle.length;) {
       const w = this.idle[i]; if (w.roOnly) { i++; continue; }
       let q = this.hi.length ? this.hi : this.lo.length ? this.lo : this.bg.length ? this.bg : null, ro = false;
       if (!q && this.ro.length && this.roRun < roCap(this.n)) { q = this.ro; ro = true; }
       if (!q) break;
-      this.idle.splice(i, 1); this.send(w, q.shift(), ro);
+      this.idle.splice(i, 1); this.send(w, ro ? this.roTake() : q.shift(), ro);
     }
   }
   // Stops the workers; every job queued or running ends as 'cancelled' (callers redo it after a restart).
   terminate() {
     this.dead = true;
-    this.workers.forEach((w) => w.terminate()); [...this.hi, ...this.lo, ...this.bg, ...this.ro].forEach(([, res]) => res({ ok: false, error: 'cancelled' })); this.hi = []; this.lo = []; this.bg = []; this.ro = []; this.roRun = 0; this.roIds.clear(); this.extra = [];
+    this.workers.forEach((w) => w.terminate()); [...this.hi, ...this.lo, ...this.bg, ...this.ro].forEach(([, res]) => res({ ok: false, error: 'cancelled' })); this.hi = []; this.lo = []; this.bg = []; this.ro = []; this.roRun = 0; this.roIds.clear(); this.extra = []; this.held = [];
     const cbs = this.cbs; this.cbs = {}; Object.values(cbs).forEach((cb) => cb({ ok: false, error: 'cancelled' }));
   }
 }
 // Workers Progress's rollouts may hold (a rollout runs 1-15 s and can't be cut short): during a game or the Blunder Quiz
 // half of them, so Open Sage's moves and your analysis keep theirs; otherwise all but one.
-function roCap(n) {
-  const gm = S.game, active = !!(gm && (gm.quiz || (gm.phase !== 'over' && !atHome())));
-  return active ? Math.floor(n / 2) : Math.max(1, n - 1);
-}
+function roCap(n) { return gameActive() ? Math.floor(n / 2) : Math.max(1, n - 1); }
+// A game being played (not over, not at home) or the Blunder Quiz's board: Progress's rollouts give way, and the tile
+// is never reloaded to recover (PG) while one is.
+function gameActive() { const gm = S.game; return !!(gm && (gm.quiz || (gm.phase !== 'over' && !atHome()))); }
 const ENG = { pool: null, state: 'loading', msg: 'Loading the engine…', weights: null, manifest: null };
 async function loadEngine() {
   try {
@@ -809,7 +832,7 @@ function drawBoard() {
   else s += `<text class="gtag" x="${S.set.mirror ? G.xR - 3 : G.xL + 3}" y="${G.trayY.bot + G.th / 2 + 4}" font-size="10.5" font-weight="700" text-anchor="${S.set.mirror ? 'end' : 'start'}" fill="#efe6d2" opacity=".92">${tag.join(' ')}</text>`;
   // arrows: Open Sage's last move (or a reviewed decision's plays)
   const v = S.ui.view;
-  if (v && v.arrows) for (const a of v.arrows) s += arrowsSvg(a.steps, a.mine, a.colour, a.before);
+  if (v && v.arrows) { const offs = sharedArrowOffsets(v.arrows); v.arrows.forEach((a, i) => { s += arrowsSvg(a.steps, a.mine, a.colour, a.before, offs[i]); }); }
   // Open Sage's last move: its arrows show until you roll or double (the user's rule, 2026-11-25), and when the game ends
   else if (gm && gm.last && gm.last.who === 'bot' && ((gm.phase === 'preroll' && gm.onRoll === 'me') || gm.phase === 'over')) s += arrowsSvg(gm.last.steps, false, 'var(--arrow)', gm.last.before);
   // dice and the cube being offered
@@ -845,28 +868,51 @@ function drawBoard() {
   svg.innerHTML = s;
 }
 const doubles = (o) => o && o[0] === o[1];
-// Arrows for steps [[from, to, hit], ...] in the mover's numbering; mine = you moved.
-function arrowsSvg(steps, mine, colour, before) {
-  if (!steps || !steps.length) return '';
-  const G = GEO, conv = (p, isFrom) => (mine ? (p === 25 ? 'mybar' : p === 0 ? 'mytray' : p) : (p === 25 ? 'botbar' : p === 0 ? 'bottray' : 25 - p));
-  const mk = 'ah' + colour.replace(/[^a-z0-9]/gi, '');     // a marker per colour (the quiz shows the best and your play together)
-  let t = `<defs><marker id="${mk}" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${colour}" stroke="#3a2a10" stroke-width="1"/></marker></defs>`;
-  // stack heights as the steps are played, so each arrow starts and ends on a checker
-  const bd = (mine ? before : before) ? before.slice() : null;
-  for (const [f, to] of steps) {
-    const F = conv(f, true), T = conv(to, false);
+// A step two plays share at the same spots (e.g. 5/2 from the same checker in both the best play and yours) would draw
+// one arrow over the other: each set's copy is moved sideways, in opposite directions, so both colours show (the user's
+// report, 2026-12-01). Steps that only share points but start or end on different checkers are already apart and stay.
+// Returns, per arrow set, the sideways offset of each step in checker radii (0 = not shared).
+function sharedArrowOffsets(sets) {
+  const ends = sets.map((a) => arrowEnds(a.steps, a.mine, a.before)), near = GEO.r * 0.5;
+  const same = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < near && Math.hypot(p[2] - q[2], p[3] - q[3]) < near;
+  return ends.map((E, i) => E.map((e) => {
+    const who = [];
+    ends.forEach((F, j) => { if (j === i || F.some((f) => same(e, f))) who.push(j); });
+    return who.length < 2 ? 0 : (who.indexOf(i) - (who.length - 1) / 2) * 0.62;
+  }));
+}
+// Where each arrow of a play starts and ends: [x1, y1, x2, y2] per step, the stacks' heights followed as the steps are
+// played, so each arrow starts and ends on a checker.
+function arrowEnds(steps, mine, before) {
+  if (!steps || !steps.length) return [];
+  const conv = (p) => (mine ? (p === 25 ? 'mybar' : p === 0 ? 'mytray' : p) : (p === 25 ? 'botbar' : p === 0 ? 'bottray' : 25 - p));
+  const bd = before ? before.slice() : null;
+  return steps.map(([f, to]) => {
+    const F = conv(f), T = conv(to);
     const hF = bd ? (f === 25 ? bd[25] : f === 0 ? 0 : Math.max(0, bd[f])) : 1;
     let hT = bd ? (to === 0 ? 0 : Math.max(0, bd[to])) : 0;
     if (bd) { bd[f]--; if (to) { if (bd[to] === -1) { bd[to] = 0; hT = 0; } bd[to]++; } }
     const [x1, y1] = typeof F === 'number' ? spot(F, Math.max(0, hF - 1)) : spot(F, 0);
     const [x2, y2] = typeof T === 'number' ? spot(T, hT) : spot(T, 0);
+    return [x1, y1, x2, y2];
+  });
+}
+// Arrows for steps [[from, to, hit], ...] in the mover's numbering; mine = you moved. offs: per step, a sideways shift in
+// checker radii (sharedArrowOffsets).
+function arrowsSvg(steps, mine, colour, before, offs) {
+  if (!steps || !steps.length) return '';
+  const G = GEO;
+  const mk = 'ah' + colour.replace(/[^a-z0-9]/gi, '');     // a marker per colour (the quiz shows the best and your play together)
+  let t = `<defs><marker id="${mk}" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${colour}" stroke="#3a2a10" stroke-width="1"/></marker></defs>`;
+  arrowEnds(steps, mine, before).forEach(([x1, y1, x2, y2], si) => {
     const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1;
-    const sx = x1 + (dx / len) * G.r * 0.6, sy = y1 + (dy / len) * G.r * 0.6, ex = x2 - (dx / len) * G.r * 0.95, ey = y2 - (dy / len) * G.r * 0.95;
+    const o = (offs && offs[si]) ? offs[si] * G.r : 0, px = (-dy / len) * o, py = (dx / len) * o;   // sideways, for a shared step
+    const sx = x1 + (dx / len) * G.r * 0.6 + px, sy = y1 + (dy / len) * G.r * 0.6 + py, ex = x2 - (dx / len) * G.r * 0.95 + px, ey = y2 - (dy / len) * G.r * 0.95 + py;
     const bend = Math.min(40, len * 0.18), mx = (sx + ex) / 2 - (dy / len) * bend, my = (sy + ey) / 2 + (dx / len) * bend;
     const d = `M${sx},${sy} Q${mx},${my} ${ex},${ey}`;
     t += `<path d="${d}" fill="none" stroke="#3a2a10" stroke-width="5" stroke-linecap="round" opacity=".5"/>`;
     t += `<path d="${d}" fill="none" stroke="${colour}" stroke-width="3" stroke-linecap="round" marker-end="url(#${mk})"/>`;
-  }
+  });
   return t;
 }
 // ---------------- animation
@@ -1406,6 +1452,48 @@ function rvClaude() {
 // Copy data for Max effort text, reported through qx's callbacks (review.js rvQx). The game's engine stops meanwhile, as
 // for a review, and comes back with closeReview().
 const rvTimingChain = {};        // the timing records' writes in order, one chain a run (BGP_RV.timing)
+const rvTimingHid = new Set();   // the runs (timing ids) with a write while this window was hidden (2026-12-01, evening: `hid`)
+// Timers that keep time in a hidden window (2026-12-01, evening). The review page waits with page timers (its until()'s
+// 150 ms loop, a 300 ms poll, ...); in a window hidden for more than 5 minutes each such wait can take a minute, so a High
+// run while the PC's copy is minimized (a Proactive Analysis handed to it) would crawl. review.js is shared with two other
+// tiles and stays as it is: instead the frame's window gets timers from a worker (clock.js, whose timers aren't slowed)
+// while this window is hidden, and its own timers on screen (nothing changes there). Worker ids are negative.
+const HT = { w: null, off: false, n: 0, cb: new Map(), nw: 0, nn: 0 };   // cb: id -> {fn, every, win}; nw/nn: timers set on the worker / natively
+function htWorker() {
+  if (HT.w || HT.off || TARGET !== 'tile') return HT.w;
+  try {
+    const w = new Worker('clock.js');
+    w.onmessage = (ev) => {
+      const id = ev.data && ev.data.t, e = HT.cb.get(id); if (!e) return;       // cleared, or its frame gone
+      if (!e.every) HT.cb.delete(id);
+      try { e.fn(); } catch (err) { try { (e.win.reportError || reportError)(err); } catch (x) { console.error(err); } }
+    };
+    w.onerror = (e) => { if (e && e.preventDefault) e.preventDefault(); HT.off = true; HT.w = null; try { w.terminate(); } catch (x) { /* gone */ } };
+    HT.w = w;
+  } catch (e) { HT.off = true; }
+  return HT.w;
+}
+function htSet(fn, ms, every, win) { const w = htWorker(); if (!w) return 0; const id = -(++HT.n); HT.cb.set(id, { fn, every: !!every, win }); w.postMessage({ t: id, ms: Math.max(0, +ms || 0), every: !!every }); HT.nw++; return id; }
+function htClear(id) { if (HT.cb.delete(id) && HT.w) HT.w.postMessage({ c: id }); }
+function htDrop(win) { for (const [id, e] of HT.cb) if (e.win === win) htClear(id); }      // a closed frame's pending timers
+function hiddenTimers(win) {
+  if (!win || TARGET !== 'tile') return false;
+  if (win.__bgpHT && win.setTimeout === win.__bgpHT.st) return true;
+  // the window's own timers, kept here and called through at each use (a test can hold them back: tests/proactive_handoff.py)
+  const N = win.__bgpNat || (win.__bgpNat = { setTimeout: win.setTimeout, setInterval: win.setInterval, clearTimeout: win.clearTimeout, clearInterval: win.clearInterval });
+  const mk = (every) => function (fn, ms, ...a) {
+    if (typeof fn === 'function' && document.hidden && htWorker()) { const id = htSet(a.length ? () => fn(...a) : fn, ms, every, win); if (id) return id; }
+    HT.nn++; return N[every ? 'setInterval' : 'setTimeout'].call(win, fn, ms, ...a);
+  };
+  const cl = (every) => function (id) { if (typeof id === 'number' && id < 0) htClear(id); else N[every ? 'clearInterval' : 'clearTimeout'].call(win, id); };
+  const st = mk(false);
+  try { win.setTimeout = st; win.setInterval = mk(true); win.clearTimeout = cl(false); win.clearInterval = cl(true); win.__bgpHT = { st }; } catch (e) { return false; }
+  return true;
+}
+// The same choice for this page's own code that must not wait on a slowed timer (quiz.js xExec): a worker timer while
+// hidden, else the page's. BGP_later.clear(id) clears either.
+window.BGP_later = (fn, ms) => { const id = document.hidden ? htSet(fn, ms, false, window) : 0; return id || setTimeout(fn, ms); };
+window.BGP_later.clear = (id) => { if (typeof id === 'number' && id < 0) htClear(id); else clearTimeout(id); };
 async function showReview(items, title, at, opp, qx, recs) {
   if (!qx && $('rvFrame') && $('rvFrame').classList.contains('qx') && window.BQ) BQ.xCancel();     // a review stops the quiz's explanation
   // The review's script goes into the frame inline, and its engine workers are made by this page (BGP_RV.worker): a frame
@@ -1448,21 +1536,28 @@ async function showReview(items, title, at, opp, qx, recs) {
       try {
         if (!CAP.db) return;
         const key = id || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`, copy = JSON.parse(JSON.stringify(doc));
+        // (2026-12-01, evening) the window's state at this write, and whether it was hidden at any write of the run: a High
+        // made in a hidden window can be told from one made on screen
+        copy.vis = document.hidden ? 'off' : 'on'; if (document.hidden) rvTimingHid.add(key); if (rvTimingHid.has(key)) copy.hid = 1;
         rvTimingChain[key] = (rvTimingChain[key] || Promise.resolve()).then(() => CAP.db.doc(`timing/${key}`).set(copy)).catch(() => {});
       } catch (e) { /* no database here */ }
     } };
   const f = document.createElement('iframe'); f.id = 'rvFrame'; f.title = title; f.setAttribute('allow', 'clipboard-write');
   if (qx) { f.className = 'qx'; f.setAttribute('aria-hidden', 'true'); f.tabIndex = -1; }     // hidden: the quiz shows the result
   document.body.appendChild(f);
+  hiddenTimers(f.contentWindow);          // before its document is written (its first timers run as it loads), and checked after
   const d = f.contentDocument; d.open(); d.write(html); d.close();
+  hiddenTimers(f.contentWindow);
   const th = document.documentElement.getAttribute('data-theme'); if (th) d.documentElement.setAttribute('data-theme', th);
 }
-function closeReview() {
-  const f = $('rvFrame'); if (f) f.remove();
+// stay: BG Play's engine stays stopped (a Proactive Analysis in the Blunder Quiz runs one hidden review page after another
+// and restarts it once at its end, 2026-11-30)
+function closeReview(stay) {
+  const f = $('rvFrame'); if (f) { if (f.contentWindow) htDrop(f.contentWindow); f.remove(); }     // no worker timer runs into a dead frame
   for (const w of RVW) { try { w.terminate(); } catch (e) {} }
   RVW = [];
   window.BGP_RV = null;
-  restartPool();
+  if (stay !== true) restartPool();
 }
 function restartPool() { if (ENG.weights) startPool().catch((err) => { ENG.state = 'error'; ENG.msg = 'The engine failed to restart: ' + (err.message || err); renderSide(); }); }
 
@@ -1880,7 +1975,9 @@ function boot() {
     window.claude.use('mcp').then((x) => { CAP.mcp = x; }).catch(() => {});
     window.claude.use('downloads').then((x) => { CAP.dl = x; }).catch(() => {});
     // the room: who has the tile open right now, so the rollouts go to the fastest copy (PG)
-    window.claude.use('room').then((x) => { if (window.PG) PG.setRoom(x); }).catch(() => { if (window.PG) PG.setRoom(null); });
+    window.claude.use('room').then((x) => { if (window.PG) PG.setRoom(x); }).catch(() => { if (window.PG) PG.setRoom(null, true); });
+    // the installed desktop app (its own window) or not, for the device's status record: only looked at, never called
+    try { Promise.resolve(window.claude.use('desktop')).then((x) => { if (window.PG) PG.setApp(!!(x && typeof x === 'object' && 'window' in x)); }).catch(() => {}); } catch (e) { /* not offered */ }
   } else if (TARGET === 'tile' && window.PG) PG.setRoom(null);
 }
 boot();

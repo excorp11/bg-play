@@ -534,38 +534,57 @@ function toast(t, ms = 1800) { const el = $('toast'); el.textContent = t; el.cla
 
 // ------------------------------------------------------------- engine: worker pool
 class Pool {
-  constructor(n) { this.n = n; this.workers = []; this.idle = []; this.queue = []; this.cbs = {}; this.seq = 0; }
+  constructor(n) { this.n = n; this.workers = []; this.idle = []; this.queue = []; this.cbs = {}; this.seq = 0; this.deaths = 0; this.ready = false; this.dead = false; }
+  // One worker, wired up. A worker that dies (fixed 2026-12-01: its job used to wait for ever, and the analysis hung)
+  // ends its job as failed, so the analysis says so, and a new worker takes its place (up to 5 in the life of a pool).
+  make() {
+    const w = RVX && RVX.worker ? RVX.worker() : new Worker('pa-worker.js');
+    w.job = 0;                                           // the job it holds (its id)
+    w.onmessage = (ev) => {
+      const m = ev.data, cb = this.cbs[m.id];
+      if (m.progress) { if (cb && cb.onProgress) cb.onProgress(m.progress); return; }
+      delete this.cbs[m.id]; if (w.job === m.id) w.job = 0;
+      if (!this.idle.includes(w)) this.idle.push(w);
+      this.pump(); if (cb) cb.res(m);
+    };
+    w.onerror = w.onmessageerror = (e) => { if (e && e.preventDefault) e.preventDefault(); this.died(w); };
+    this.workers.push(w);
+    return w;
+  }
   async init(weights, manifest) {
+    this.weights = weights; this.manifest = manifest;
     const inits = [];
-    for (let i = 0; i < this.n; i++) {
-      const w = RVX && RVX.worker ? RVX.worker() : new Worker('pa-worker.js');
-      w.onmessage = (ev) => {
-        const m = ev.data, cb = this.cbs[m.id];
-        if (m.progress) { if (cb && cb.onProgress) cb.onProgress(m.progress); return; }
-        delete this.cbs[m.id];
-        if (!this.idle.includes(w)) this.idle.push(w);
-        this.pump(); if (cb) cb.res(m);
-      };
-      this.workers.push(w);
-      inits.push(this.direct(w, { cmd: 'init', weights: weights.slice(0), manifest }));
-    }
+    for (let i = 0; i < this.n; i++) inits.push(this.direct(this.make(), { cmd: 'init', weights: weights.slice(0), manifest }));
     const rs = await Promise.all(inits);
     for (const r of rs) if (!r.ok) throw new Error(r.error);
+    this.ready = true;
+  }
+  died(w) {
+    if (this.dead || !this.workers.includes(w)) return;
+    const id = w.job, cb = id ? this.cbs[id] : null; w.job = 0; if (id) delete this.cbs[id];
+    const drop = (x) => { try { x.terminate(); } catch (e) { /* gone already */ } this.workers = this.workers.filter((y) => y !== x); this.idle = this.idle.filter((y) => y !== x); };
+    drop(w);
+    if (this.ready && ++this.deaths <= 5) {
+      const nw = this.make();
+      this.direct(nw, { cmd: 'init', weights: this.weights.slice(0), manifest: this.manifest }).then((r) => { if (!r.ok) drop(nw); });
+    }
+    if (cb) cb.res({ ok: false, error: 'the engine stopped (one of its workers failed): try again' });
+    this.pump();
   }
   direct(w, msg) {
     this.idle = this.idle.filter((x) => x !== w);
-    return new Promise((res) => { msg.id = ++this.seq; this.cbs[msg.id] = { res }; w.postMessage(msg, msg.weights ? [msg.weights] : []); });
+    return new Promise((res) => { msg.id = ++this.seq; this.cbs[msg.id] = { res }; w.job = msg.id; w.postMessage(msg, msg.weights ? [msg.weights] : []); });
   }
   run(msg, onProgress) { return new Promise((res) => { this.queue.push([msg, res, onProgress]); this.pump(); }); }
   all(msg) { return Promise.all(this.workers.map((w) => this.direct(w, Object.assign({}, msg)))); }
   pump() {
     while (this.idle.length && this.queue.length) {
       const w = this.idle.shift(), [msg, res, onProgress] = this.queue.shift();
-      msg.id = ++this.seq; this.cbs[msg.id] = { res, onProgress }; w.postMessage(msg);
+      msg.id = ++this.seq; this.cbs[msg.id] = { res, onProgress }; w.job = msg.id; w.postMessage(msg);
     }
   }
   busy() { return this.queue.length > 0 || this.idle.length < this.workers.length; }
-  terminate() { this.workers.forEach((w) => w.terminate()); this.queue.forEach(([m, res]) => res({ ok: false, error: 'cancelled' })); this.queue = []; }
+  terminate() { this.dead = true; this.workers.forEach((w) => w.terminate()); this.queue.forEach(([m, res]) => res({ ok: false, error: 'cancelled' })); this.queue = []; }
 }
 let pool = null, weightsBuf = null, manifest = null, engineState = 'loading', engineErr = '';
 async function loadEngine() {
