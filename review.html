@@ -44,6 +44,11 @@
   .xbody ul { margin: 4px 0; padding-left: 18px; } .xbody li { margin: 3px 0; } .xbody p { margin: 4px 0; }
   .xfoot { font-size: 11.5px; color: var(--muted); }
   .xfoot.close { color: var(--warn); }
+  .xstamp a { color: inherit; } .xbody .xstamp + .xstamp { margin-top: 1px; }
+  .xfold { display: flex; flex-direction: column; gap: 5px; }
+  .xfoldbar { min-height: 30px; width: 100%; padding: 0 8px; font-size: 12.5px; color: var(--muted); }
+  .xfold.shut .xfoldin { display: none; }
+  .xfoldin { display: flex; flex-direction: column; gap: 5px; }
   .xfoot.ok { color: var(--good, #2e7d4f); } .xfoot ul { margin: 4px 0; padding-left: 16px; color: var(--ink, #222); } .xfoot summary { cursor: pointer; }
   .xbody.checking { opacity: .55; }
   .nw { white-space: nowrap; }
@@ -222,6 +227,10 @@
   .mdl.played { color: #fff; background: var(--bad); border-color: var(--bad); }
   .rvtabs { display: inline-flex; max-width: 100%; vertical-align: middle; margin-bottom: 2px; } .rvtabs button { min-height: 26px !important; font-size: 12.5px; padding: 0 9px; white-space: nowrap; }
   .verdict2.rvplayed { margin-top: 5px; font-weight: 600; white-space: normal; overflow: visible; }
+  /* (S4 build 2, B2) the rollout a decision's error was counted from, above the page's own 4-ply list */
+  .rvro { flex: none; max-height: 42%; overflow-y: auto; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); padding: 4px 8px; margin-bottom: 5px; font-size: 12px; line-height: 1.35; }
+  .rvro .rvroh { font-weight: 650; } .rvro table { border-collapse: collapse; width: 100%; } .rvro td { padding: 1px 0; } .rvro td.r { text-align: right; font-variant-numeric: tabular-nums; }
+  .rvro .muted { color: var(--muted); } .list td.err.rvmine { color: var(--ink); font-style: italic; }
 </style>
 </head>
 <body>

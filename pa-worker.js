@@ -371,6 +371,156 @@ function notation(before, after, d1, d2) {
   return parts.map(({ s, n }) => `${s[0] === 25 ? 'bar' : s[0]}/${s[1] === 0 ? 'off' : s[1]}${s[2] ? '*' : ''}${n > 1 ? `(${n})` : ''}`).join(' ') || 'no move';
 }
 
+// ------------------------------------------------------------- pay now or pay later, the next-turn table (S5, P2 and N2)
+// Ported from the BG Timing Test page's timing-worker.js (reference/timing-test/; run on the user's three devices on
+// 3 December 2026), so the page's figures are the toolkit's (bgx.py later and bgx.py nextturn). Points in Blue's
+// numbering unless said. The commands: laterWait (part 2 of bgx.py later), nextTurnLater (part 3, one White roll a job),
+// playout (part 4, one game a job), nextTurnTable (bgx.py nextturn, one play and one Blue roll a job).
+// The best play at 3-ply through the reply screen (bestAt); a roll with no play leaves the board as it is.
+function best3(board, d1, d2, g) {
+  const ms = E.moves(board, d1, d2, g);
+  const b = bestAt(board, ms, 3, g);
+  return { b: b ? b.b : board.slice(), ms };
+}
+const madeCount = (b, lo, hi, sign) => { let n = 0; for (let q = lo; q <= hi; q++) if (sign * b[q] >= 2) n++; return n; };
+const sameBoard = (x, y) => x.every((v, i) => v === y[i]);
+// Part 2 (bgx.py later): Blue's next roll after the wait play `aw` with White standing still: the rolls that can be
+// played keeping every point Blue holds, keeping the points the pay play gives up (`held`), and taking every checker
+// off them with no shot left.
+function laterWait(aw, held) {
+  const mine = []; for (let q = 1; q <= 24; q++) if (aw[q] >= 2) mine.push(q);
+  let keepAll = 0, keepHeld = 0; const free = [];
+  for (const r of ROLLS) {
+    const res = E.legal(aw, r[0], r[1]);
+    if (res.some((x) => mine.every((q) => x[q] >= 2))) keepAll += W(r);
+    if (res.some((x) => held.every((q) => x[q] >= 2))) keepHeld += W(r);
+    if (held.length && res.some((x) => held.every((q) => x[q] === 0) && shots(x).n === 0)) free.push(r);
+  }
+  return { mine, keep_all: keepAll, keep_held: keepHeld, free };
+}
+// Part 3 (bgx.py _later_next_turn), for one White roll a: White's best reply at 3-ply (the reply screen), then Blue's
+// best play to each of its 21 rolls at 3-ply. 21 jobs make the 1,296 sequences. `after` is Blue's board after the wait
+// play. Moves: White's in White's own numbering, Blue's in Blue's, as the toolkit prints them.
+function nextTurnLater(after, g, a, held, anchors) {
+  const wopp = flip(after), go = swapG(g);
+  const wb = best3(wopp, a[0], a[1], go).b;
+  const bv = flip(wb);
+  const white = {
+    roll: a, n: W(a), move: sameBoard(wb, wopp) ? '(no move)' : notation(wopp, wb, a[0], a[1]),
+    off_anchor: anchors.some((q) => -bv[q] < -after[q]),
+    anchor_gone: anchors.length > 0 && !anchors.some((q) => bv[q] <= -2),
+    blots: (() => { const o = []; for (let q = 1; q <= 24; q++) if (bv[q] === -1) o.push(q); return o; })(),
+    outside_given_up: (() => { const o = []; for (let q = 8; q <= 18; q++) if (after[q] <= -2 && bv[q] > -2) o.push(q); return o; })(),
+    hits: bv[25] > after[25],
+  };
+  const rows = [];
+  for (const c of ROLLS) {
+    const nb = best3(bv, c[0], c[1], g).b;
+    rows.push({ w: a, b: c, n: W(a) * W(c), move: sameBoard(nb, bv) ? '(no move)' : notation(bv, nb, c[0], c[1]), held: held.map((q) => nb[q]),
+      held_before: held.every((q) => bv[q] >= 2), shots: shots(nb).n, hit: nb[0] > bv[0], bh: madeCount(nb, 1, 6, 1), wh: madeCount(nb, 19, 24, -1) });
+  }
+  return { white, rows };
+}
+// Part 4 (bgx.py _later_playout), one game. Python's random.Random(seed): MT19937 seeded by init_by_array([seed]), so a
+// game here is the toolkit's game with the same seed.
+function pyRandom(seed) {
+  const mt = new Uint32Array(624); let mti = 625;
+  const initGenrand = (s) => { mt[0] = s >>> 0; for (mti = 1; mti < 624; mti++) { const p = mt[mti - 1] ^ (mt[mti - 1] >>> 30); mt[mti] = (Math.imul(1812433253, p) + mti) >>> 0; } };
+  const key = [seed >>> 0];     // seeds 0 .. 2^32-1: one 32-bit word (CPython uses one word for 0 as well)
+  initGenrand(19650218);
+  let i = 1, j = 0;
+  for (let k = Math.max(624, key.length); k; k--) {
+    const p = mt[i - 1] ^ (mt[i - 1] >>> 30);
+    mt[i] = ((mt[i] ^ Math.imul(p, 1664525)) + key[j] + j) >>> 0; i++; j++;
+    if (i >= 624) { mt[0] = mt[623]; i = 1; } if (j >= key.length) j = 0;
+  }
+  for (let k = 623; k; k--) {
+    const p = mt[i - 1] ^ (mt[i - 1] >>> 30);
+    mt[i] = ((mt[i] ^ Math.imul(p, 1566083941)) - i) >>> 0; i++;
+    if (i >= 624) { mt[0] = mt[623]; i = 1; }
+  }
+  mt[0] = 0x80000000;
+  const next = () => {
+    if (mti >= 624) {
+      for (let kk = 0; kk < 624; kk++) {
+        const y = (mt[kk] & 0x80000000) | (mt[(kk + 1) % 624] & 0x7fffffff);
+        mt[kk] = mt[(kk + 397) % 624] ^ (y >>> 1) ^ (y & 1 ? 0x9908b0df : 0);
+      }
+      mti = 0;
+    }
+    let y = mt[mti++];
+    y ^= y >>> 11; y ^= (y << 7) & 0x9d2c5680; y ^= (y << 15) & 0xefc60000; y ^= y >>> 18;
+    return y >>> 0;
+  };
+  // randint(1, 6) = 1 + _randbelow(6): getrandbits(3) until it is below 6.
+  return { die: () => { let r; do r = next() >>> 29; while (r >= 6); return 1 + r; } };
+}
+const boardLess = (a, b) => { for (let i = 0; i < 26; i++) if (a[i] !== b[i]) return a[i] < b[i]; return false; };
+// The best play at 2-ply among every legal play (bgsage checker_play at 2-ply: no filter at that level), in bgsage's
+// order: cubeful equity, then cubeless equity, then the board.
+function best2all(b, d1, d2, g) {
+  const ms = E.moves(b, d1, d2, g);
+  if (noPlay(ms, b)) return b.slice();
+  let best = null;
+  for (const m of ms) {
+    const v = E.evalN(b, m.b, 2, g), c = cubeless(v.p);
+    if (!best || v.e > best.e || (v.e === best.e && (c > best.c || (c === best.c && boardLess(m.b, best.b))))) best = { b: m.b, e: v.e, c };
+  }
+  return best.b.slice();
+}
+function contact(bv) {
+  let hi = bv[25] ? 25 : 0, lo = bv[0] ? 0 : 25;
+  for (let q = 1; q <= 24; q++) { if (bv[q] > 0) hi = Math.max(hi, q); if (bv[q] < 0) lo = Math.min(lo, q); }
+  return hi > lo;
+}
+function playout(after, g, seed, held, anchors) {
+  const rng = pyRandom(seed), go = swapG(g);
+  let bv = after.slice(), turn = 0, plies = 0;
+  const rec = { hit: null, blue_hits: null, gave: null, wgave: null };
+  for (let ply = 0; ply < 120; ply++) {
+    if (!contact(bv)) break;
+    const d1 = rng.die(), d2 = rng.die(); plies++;
+    if (ply % 2 === 0) {                                          // White's roll
+      const nbv = flip(best2all(flip(bv), d1, d2, go));
+      if (nbv[25] > bv[25] && rec.hit === null) {
+        const pts = []; for (let q = 1; q <= 24; q++) if (bv[q] === 1 && nbv[q] <= 0) pts.push(q);
+        rec.hit = { turn, bh: madeCount(bv, 1, 6, 1), wh: madeCount(nbv, 19, 24, -1), bar: nbv[25], pointed: pts.some((q) => nbv[q] <= -2), first: rec.blue_hits === null };
+      }
+      if (anchors.length && rec.wgave === null && !anchors.some((q) => nbv[q] <= -2)) rec.wgave = turn;
+      bv = nbv;
+    } else {                                                      // Blue's roll
+      turn++;
+      const nb = best2all(bv, d1, d2, g);
+      if (nb[0] > bv[0] && rec.blue_hits === null) rec.blue_hits = turn;
+      if (held.length && rec.gave === null && held.every((q) => bv[q] >= 2) && !held.every((q) => nb[q] >= 2)) {
+        rec.gave = { turn, left: held.reduce((a, q) => a + nb[q], 0), shots: shots(nb).n, bh: madeCount(nb, 1, 6, 1), wh: madeCount(nb, 19, 24, -1),
+          white_anchor: anchors.some((q) => nb[q] <= -2) };
+      }
+      bv = nb;
+    }
+  }
+  return { rec, plies };
+}
+// bgx.py nextturn with the reply screen (N2; not used by the page yet): one play, one Blue roll, White's checkers where
+// they are. The best play is chosen at 3-ply through the reply screen (the tile's plan, the user's choice D9); the
+// toolkit values every legal play at 3-ply, so its best play, and the counts that follow from it, can differ a little.
+function nextTurnTable(after, g, c) {
+  const own = []; for (let q = 1; q <= 24; q++) if (after[q] >= 2) own.push(q);
+  const ptsOf = (b) => { const s = new Set(); for (let q = 1; q <= 24; q++) if (b[q] >= 2) s.add(q); return s; };
+  const { b: bestB, ms } = best3(after, c[0], c[1], g);
+  const plays = noPlay(ms, after) ? [] : ms;
+  let safe = 0, safeKeep = false, newAny = false, newKeep = false; const madeAny = new Set(), madeKeep = new Set(), safeNames = [];
+  for (const m of plays) {
+    const pts = ptsOf(m.b), gone = own.filter((q) => !pts.has(q)), made = [...pts].filter((q) => !own.includes(q));
+    if (shots(m.b).n === 0) { safe++; safeKeep = safeKeep || !gone.length; if (safeNames.length < 4) safeNames.push(notation(after, m.b, c[0], c[1])); }
+    if (made.length) { newAny = true; made.forEach((q) => madeAny.add(q)); if (!gone.length) { newKeep = true; made.forEach((q) => madeKeep.add(q)); } }
+  }
+  const bpts = ptsOf(bestB), bgone = own.filter((q) => !bpts.has(q));
+  return { roll: rollStr(c), n: W(c), best: plays.length ? notation(after, bestB, c[0], c[1]) : '(no move)', best_shots: shots(bestB).n, best_gives_up: bgone,
+    safe_plays: safe, safe_examples: safeNames, safe_keep: safeKeep, new_point: newAny, new_keep: newKeep, made_any: [...madeAny], made_keep: [...madeKeep],
+    legal_plays: plays.length };
+}
+
 // ------------------------------------------------------------- init and dispatch
 async function init(weights, manifest) {
   const t0 = performance.now();
@@ -421,6 +571,11 @@ self.onmessage = async (ev) => {
       case 'replyRows': result = replyRows(m.after, m.g, m.ply, m.rolls, m.pick); break;
       case 'whyGroup': result = whyGroup(m.A, m.B, m.ply); break;
       case 'cubeRows': result = cubeRows(m.board, m.rolls, m.g); break;
+      // S5 (P2, N2): pay now or pay later (bgx.py later, parts 2-4) and the next-turn table (bgx.py nextturn)
+      case 'laterWait': result = laterWait(m.after, m.held); break;
+      case 'nextTurnLater': result = nextTurnLater(m.after, m.g, m.roll, m.held, m.anchors); break;
+      case 'playout': result = playout(m.after, m.g, m.seed, m.held, m.anchors); break;
+      case 'nextTurnTable': result = nextTurnTable(m.after, m.g, m.roll); break;
       default: throw new Error('unknown command ' + m.cmd);
     }
     self.postMessage({ id: m.id, ok: true, result, ms: performance.now() - t0 });

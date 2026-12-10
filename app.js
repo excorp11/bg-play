@@ -18,25 +18,34 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 function rollDie() { const a = new Uint8Array(1); for (;;) { crypto.getRandomValues(a); if (a[0] < 252) return 1 + (a[0] % 6); } }
 // A roll, shown higher die first (the user's rule, 2026-11-25).
 function rollPair() { const a = rollDie(), b = rollDie(); return [Math.max(a, b), Math.min(a, b)]; }
+const r3 = (x) => Math.round(x * 1000) / 1000, r4 = (x) => Math.round(x * 10000) / 10000;   // as Progress rounds (S4: item 4, K10)
 const uid = () => { const a = new Uint8Array(6); crypto.getRandomValues(a); return Date.now().toString(36) + Array.from(a, (x) => x.toString(36).padStart(2, '0')).join('').slice(0, 8); };
 
 // ------------------------------------------------------------- settings and saved state
 const DEF = { type: 'cash', jacoby: true, beavers: true, length: 7, ply: 3, showBot: true, autoBear: true, autoRoll: true,
   autoForced: true, autoDone: false, pips: true, swapColour: false, mirror: false, speed: 'normal', workers: 4 };
-const S = { set: { ...DEF }, sess: null, match: null, game: null, saved: [], ui: { view: null, anim: null, menu: null, botOpen: false, toastT: 0 } };
+const S = { set: { ...DEF }, sess: null, match: null, game: null, saved: [], removed: [], ui: { view: null, anim: null, menu: null, botOpen: false, toastT: 0 } };
 const KEY = 'bgplay-v1';
+const REMOVED_DAYS = 30;     // (S4, item 2) games removed from Full reviews: kept by id this long, so the database's copy can't bring one back
 function save() {
   try {
     const G0 = window.BQ && BQ.on ? BQ.realGame() : S.game;     // the Blunder Quiz borrows the board: its game isn't kept
     const g = G0 ? { ...G0, decisions: G0.decisions.map(stripDec), takeDec: G0.takeDec && stripDec(G0.takeDec) } : null;
-    localStorage.setItem(KEY, JSON.stringify({ set: S.set, sess: S.sess, match: S.match, game: g, saved: S.saved }));
-  } catch (e) { /* storage full or blocked: the game still runs */ }
+    localStorage.setItem(KEY, JSON.stringify({ set: S.set, sess: S.sess, match: S.match, game: g, saved: S.saved, removed: S.removed }));
+  } catch (e) { saveFailed(e); }      // storage full or blocked: the game still runs, and the user is told once
+  try { holdTick(); } catch (e) { /* (G1) checked again within half a second */ }
+}
+// (S4, item 3) A save that fails (storage full or blocked, here or in Progress) was silent: one warning a visit.
+let SAVE_WARNED = false;
+function saveFailed() {
+  if (SAVE_WARNED) return;
+  try { toast('BG Play couldn\'t save on this device: the browser\'s storage is full or blocked, so what you do now may be lost when BG Play closes. Free some space in the browser (or allow storage for it), then reload.', 9000); SAVE_WARNED = true; } catch (e) { /* the page isn't ready: told at the next failure */ }
 }
 const stripDec = (d) => { const { _p, ...rest } = d; return rest; };
 function load() {
   try {
     const x = JSON.parse(localStorage.getItem(KEY) || 'null'); if (!x) return;
-    S.set = { ...DEF, ...(x.set || {}) }; S.sess = x.sess || null; S.match = x.match || null; S.game = x.game || null; S.saved = x.saved || [];
+    S.set = { ...DEF, ...(x.set || {}) }; S.sess = x.sess || null; S.match = x.match || null; S.game = x.game || null; S.saved = x.saved || []; S.removed = (x.removed || []).filter((r) => r && r.id && Date.now() - (r.at || 0) < REMOVED_DAYS * 864e5);
   } catch (e) { /* unreadable: start fresh */ }
 }
 
@@ -51,14 +60,20 @@ class Pool {
       if (this._hold && (this.roIds.has(m.id) || (w.roOnly && m.id !== w.bootId))) { this.held.push([w, ev]); return; }   // (tests: rollouts that never return)
       const cb = this.cbs[m.id]; delete this.cbs[m.id]; if (w.job === m.id) w.job = 0;
       if (this.roIds.delete(m.id)) this.roRun--;
-      if (w.gone) this.retire(w); else if (!this.idle.includes(w)) this.idle.push(w);
+      // (S4, item 8b) a worker whose start failed is never idle: its boot's caller retires it, so it must hold no job
+      const bootFailed = m.id === w.bootId && !m.ok; if (m.id === w.bootId) w.bootId = 0;
+      if (w.gone) this.retire(w);
+      else if (bootFailed) { /* its boot's caller retires it (retire ends a reset waiting for it) */ }
+      else if (w.after && w.after.length) this.send(w, w.after.shift(), false);     // (item 8a) a reset that waited for this job
+      else if (!this.idle.includes(w)) this.idle.push(w);
       this.pump(); if (cb) cb(m);
     };
-    w.onerror = (e) => { console.error('worker error', e.message); if (TARGET === 'tile') this.died(w); };
-    w.onmessageerror = () => { if (TARGET === 'tile') this.died(w); };
+    // (S4, item 8c) the offline app too: a worker that dies ends its job as failed and is replaced (its job used to hang)
+    w.onerror = (e) => { console.error('worker error', e.message); this.died(w); };
+    w.onmessageerror = () => { this.died(w); };
     this.workers.push(w); return w;
   }
-  // A worker that died (the tile; 2026-12-01): its job ends as failed (callers treat that as any failed job), and a
+  // A worker that died (2026-12-01; the offline app too since S4): its job ends as failed (callers treat that as any failed job), and a
   // new worker of the same kind takes its place. More than 5 deaths in 10 minutes: no more replacements here, and
   // Progress restarts the whole engine (at most once in 10 minutes).
   died(w) {
@@ -92,25 +107,43 @@ class Pool {
     })().finally(() => { this.adding = null; }));
   }
   dropExtra() { for (const w of this.extra.slice()) { if (this.idle.includes(w)) this.retire(w); else w.gone = true; } }
-  retire(w) { try { w.terminate(); } catch (e) { /* gone already */ } this.idle = this.idle.filter((x) => x !== w); this.workers = this.workers.filter((x) => x !== w); this.extra = this.extra.filter((x) => x !== w); }
+  // (S4, item 8b) a worker retired while it holds a job (or resets waiting for it) ends them as failed: nothing waits for ever
+  retire(w) {
+    try { w.terminate(); } catch (e) { /* gone already */ }
+    this.idle = this.idle.filter((x) => x !== w); this.workers = this.workers.filter((x) => x !== w); this.extra = this.extra.filter((x) => x !== w);
+    const id = w.job, cb = id ? this.cbs[id] : null; w.job = 0; if (id) delete this.cbs[id];
+    if (id && this.roIds.delete(id)) this.roRun--;
+    const after = w.after || []; w.after = [];
+    if (cb) cb({ ok: false, error: 'the engine stopped (worker)' });
+    after.forEach(([, res]) => res({ ok: false, error: 'the engine stopped (worker)' }));
+  }
   // Rollouts waiting for a worker end as 'cancelled' (another copy of the tile has taken them over).
   cancelRo() { const q = this.ro; this.ro = []; q.forEach(([, res]) => res({ ok: false, error: 'cancelled' })); }
   // Four queues: hi (Open Sage's moves, what you wait for), lo (your decisions' analysis while you think), bg (progress
   // tracking, only when nothing else waits), ro (Progress's rollouts: long jobs, so they never take every worker; see roCap).
   run(msg, prio) { return new Promise((res) => { (prio === 'lo' ? this.lo : prio === 'bg' ? this.bg : prio === 'ro' ? this.ro : this.hi).push([msg, res]); this.pump(); }); }
-  all(msg) { return Promise.all(this.workers.map((w) => new Promise((res) => { this.idle = this.idle.filter((x) => x !== w); const id = ++this.seq; this.cbs[id] = res; w.job = id; w.postMessage({ ...msg, id }); }))); }
+  // A message for every worker (the reset of the caches at a new game). (S4, item 8a) An idle worker gets it now; a busy one
+  // when its job comes back (it used to be sent at once and to overwrite the job's id, so the worker was put back as idle
+  // twice and took a second job behind its first: Open Sage's first move could wait behind a Progress rollout).
+  all(msg) {
+    return Promise.all(this.workers.map((w) => new Promise((res) => {
+      if (this.idle.includes(w)) { this.idle = this.idle.filter((x) => x !== w); this.send(w, [msg, res], false); }
+      else (w.after || (w.after = [])).push([msg, res]);
+    })));
+  }
   send(w, [msg, res], ro) { const id = ++this.seq; if (ro) { this.roRun++; this.roIds.add(id); } this.cbs[id] = res; w.job = id; w.postMessage({ ...msg, id }); }
   // A rollout job taken from the ro queue, counted (2026-12-01, evening: what a real pass does, for Progress's status
   // record): jobs taken, and the workers' own ms of those that came back ok (a hidden window's pass seemed 5 times slower).
   roTake() { const [msg, res] = this.ro.shift(), st = this.roStat; st.jobs++; return [msg, (m) => { if (m && m.ok && m.ms > 0) st.ms += m.ms; res(m); }]; }
   pump() {
-    for (let i = 0; i < this.idle.length && this.ro.length;) {          // the extra workers: rollouts only, first
+    const held = holdWork();                                            // (S4, G1) this device holds Progress's work during a game
+    for (let i = 0; !held && i < this.idle.length && this.ro.length;) {  // the extra workers: rollouts only, first
       const w = this.idle[i]; if (!w.roOnly) { i++; continue; }
       this.idle.splice(i, 1); this.send(w, this.roTake(), false);
     }
     for (let i = 0; i < this.idle.length;) {
       const w = this.idle[i]; if (w.roOnly) { i++; continue; }
-      let q = this.hi.length ? this.hi : this.lo.length ? this.lo : this.bg.length ? this.bg : null, ro = false;
+      let q = this.hi.length ? this.hi : this.lo.length ? this.lo : this.bg.length && !held ? this.bg : null, ro = false;
       if (!q && this.ro.length && this.roRun < roCap(this.n)) { q = this.ro; ro = true; }
       if (!q) break;
       this.idle.splice(i, 1); this.send(w, ro ? this.roTake() : q.shift(), ro);
@@ -120,12 +153,37 @@ class Pool {
   terminate() {
     this.dead = true;
     this.workers.forEach((w) => w.terminate()); [...this.hi, ...this.lo, ...this.bg, ...this.ro].forEach(([, res]) => res({ ok: false, error: 'cancelled' })); this.hi = []; this.lo = []; this.bg = []; this.ro = []; this.roRun = 0; this.roIds.clear(); this.extra = []; this.held = [];
+    this.workers.forEach((w) => { const a = w.after || []; w.after = []; a.forEach(([, res]) => res({ ok: false, error: 'cancelled' })); });
     const cbs = this.cbs; this.cbs = {}; Object.values(cbs).forEach((cb) => cb({ ok: false, error: 'cancelled' }));
   }
 }
 // Workers Progress's rollouts may hold (a rollout runs 1-15 s and can't be cut short): during a game or the Blunder Quiz
-// half of them, so Open Sage's moves and your analysis keep theirs; otherwise all but one.
-function roCap(n) { return gameActive() ? Math.floor(n / 2) : Math.max(1, n - 1); }
+// half of them, so Open Sage's moves and your analysis keep theirs; otherwise all but one. None on a device that holds
+// them during a game (G1, below).
+function roCap(n) { return holdWork() ? 0 : gameActive() ? Math.floor(n / 2) : Math.max(1, n - 1); }
+// (S4, G1, the user's rule of 9 December 2026) A device that can't play and roll out at once holds Progress's catch-up
+// work during a game or the Blunder Quiz's board, at every level: the scoring of finished games ('bg' jobs) and the
+// rollouts ('ro') wait in their queues (nothing is lost or started again), Progress starts no new pass, and the device's
+// presence and status record say it isn't ready (ok 0), so a computer that is open takes the rollouts at once. When the
+// game ends the work goes on. Measured on the owner's phone: engine speed 26.4 and 20.8 with that work
+// running, 45.7 without. The rule: a phone or tablet (Progress's DV.mob: iPhone, iPad, Android), or a device with fewer
+// than 8 logical cores (navigator.hardwareConcurrency); the owner's computers (22 threads, and a faster desktop) don't
+// hold. window.BGP_HOLD (tests): 1 holds, 0 never holds, whatever the device.
+let HOLD_DEV = null;
+function holdDev() {
+  if (window.BGP_HOLD != null) return !!+window.BGP_HOLD;
+  if (HOLD_DEV === null) HOLD_DEV = !!((window.PG && PG.dev && PG.dev().mob) || (navigator.hardwareConcurrency || 0) < 8);
+  return HOLD_DEV;
+}
+const holdWork = () => holdDev() && gameActive();
+// Checked twice a second and at each save: when the hold starts Progress tells the other copies; when it ends the
+// waiting jobs go to the workers and Progress carries on.
+let HOLD_ON = false;
+function holdTick() {
+  const h = holdWork(); if (h === HOLD_ON) return; HOLD_ON = h;
+  if (!h && ENG.pool) ENG.pool.pump();
+  if (window.PG && PG.held) PG.held(h);
+}
 // A game being played (not over, not at home) or the Blunder Quiz's board: Progress's rollouts give way, and the tile
 // is never reloaded to recover (PG) while one is.
 function gameActive() { const gm = S.game; return !!(gm && (gm.quiz || (gm.phase !== 'over' && !atHome()))); }
@@ -151,14 +209,23 @@ async function startPool() {
   const my = ++poolGen;
   if (ENG.pool) { ENG.pool.terminate(); ENG.pool = null; }    // jobs sent meanwhile fail as 'engine not ready' and are redone
   ENG.state = 'loading'; ENG.msg = 'Starting the engine…'; renderSide();
-  const p = new Pool(S.set.workers); await p.init(ENG.weights, ENG.manifest);
-  if (my !== poolGen) { p.terminate(); return; }              // a later start, or a review that opened meanwhile, wins
+  // (S4, item 8d) a start that fails ends its workers and says so, with Retry (it used to say "Starting the engine…" for
+  // ever and leave its workers running). Returns false then.
+  const p = new Pool(S.set.workers);
+  try { await p.init(ENG.weights, ENG.manifest); }
+  catch (e) {
+    p.terminate();
+    if (my === poolGen) { ENG.state = 'error'; ENG.msg = 'The engine failed to start: ' + ((e && e.message) || e); renderSide(); }
+    return false;
+  }
+  if (my !== poolGen) { p.terminate(); return false; }        // a later start, or a review that opened meanwhile, wins
   ENG.pool = p; ENG.state = 'ready'; ENG.msg = '';
   const gm = window.BQ && BQ.on ? BQ.realGame() : S.game;
   if (gm) { hidden(gm, '_curDec', null); hidden(gm, '_cubePre', null); if (gm.phase !== 'over') for (const d of gm.decisions) if (!d.res) analyzeDecision(d, 'lo'); }
   if (window.BQ && BQ.on) BQ.restarted();
   renderSide(); drive();
   if (window.PG) PG.kick();                          // progress tracking carries on in the background
+  return true;
 }
 const stopped = (e) => /^(cancelled|engine not ready)$/.test(String((e && e.message) || e));
 async function job(msg, prio = 'hi') {
@@ -324,7 +391,8 @@ function cubeRes(d, c, ply) {
 }
 function computeER(decs) {
   const rows = decs.filter((d) => d.res && d.res.counted);
-  const n = rows.length, total = rows.reduce((a, d) => a + d.res.cost, 0), cube = rows.filter((d) => d.k !== 'M').reduce((a, d) => a + d.res.cost, 0);
+  // (S4, K10) the total rounded to 4 places, as Progress keeps it (you.lost), so the end panel and the lists show one ER
+  const n = rows.length, total = r4(rows.reduce((a, d) => a + d.res.cost, 0)), cube = rows.filter((d) => d.k !== 'M').reduce((a, d) => a + d.res.cost, 0);
   const er = n ? (total * 500) / n : 0;
   const skipped = {}; decs.filter((d) => d.res && !d.res.counted).forEach((d) => { const w = d.k === 'M' ? (d.res.n > 1 ? 'all plays within 0.001' : 'forced') : d.res.why || 'other'; skipped[w] = (skipped[w] || 0) + 1; });
   return { er, n, total, cube, checker: total - cube, nMoves: rows.filter((d) => d.k === 'M').length, nCube: rows.filter((d) => d.k !== 'M').length, skipped,
@@ -1113,7 +1181,7 @@ function renderSide() {
   let h = `<div class="bar-top"><div class="title">BG Play <span class="muted">vs Open Sage ${gm ? gm.ply : S.set.ply}-ply</span></div>${gm && gm.phase !== 'over' && !S.ui.view ? autoRollSwitch(gm) : ''}${btn('⋯', 'openMenu()', 'icon', false, 'Menu')}</div>`;
   h += `<div class="score">${esc(scoreLine())}</div>`;
   if (ENG.state !== 'ready') {
-    h += `<div class="card"><div class="${ENG.state === 'error' ? 'bad' : 'muted'}">${esc(ENG.msg || 'Loading…')}</div>${ENG.state === 'error' ? btn('Retry', 'location.reload()') : ''}</div>`;
+    h += `<div class="card"><div class="${ENG.state === 'error' ? 'bad' : 'muted'}">${esc(ENG.msg || 'Loading…')}</div>${ENG.state === 'error' ? btn('Retry', ENG.weights ? 'restartPool()' : 'location.reload()') : ''}</div>`;
   }
   if (v && v.panel) { el.innerHTML = h + v.panel; return; }
   if (!gm) h += startScreen();
@@ -1215,7 +1283,7 @@ function overPanel(gm) {
     h += `<div class="card er"><div class="erbig">ER ${E.er.toFixed(2)}</div><div class="small">${E.total.toFixed(3)} equity lost × 500 / ${plural(E.n, 'decision')} (${E.nMoves} checker plays, ${E.nCube} cube). Checker ${E.n ? (E.checker * 500 / E.n).toFixed(2) : '0.00'}, cube ${E.n ? (E.cube * 500 / E.n).toFixed(2) : '0.00'}.</div>`;
     const sk = Object.entries(E.skipped).map(([k, n]) => `${n} ${k}`).join(', ');
     if (sk) h += `<div class="muted small">Not counted: ${esc(sk)}.</div>`;
-    const errs = E.errors.filter((d) => d.res.cost >= ERR_MIN), nb = errs.filter((d) => d.res.cost >= BLUNDER_MIN).length;
+    const errs = E.errors.filter((d) => r3(d.res.cost) >= ERR_MIN), nb = errs.filter((d) => r3(d.res.cost) >= BLUNDER_MIN).length;
     h += `<div class="row" style="margin:8px 0 4px">${btn(errs.length ? `Review: your ${plural(errs.length, 'error')}${nb ? ` (${plural(nb, 'blunder')})` : ''} or every move` : 'Review every move', "openReview('current')", 'primary')}</div>`;
     if (errs.length) {
       h += `<table class="mini errs"><tr><th>Turn</th><th>You</th><th>Best</th><th>Cost</th></tr>`;
@@ -1255,14 +1323,14 @@ const decPlayed = (d) => (d.k === 'M' ? `${d.dice[0]}-${d.dice[1]} ${d.played}` 
 // The end panel's ER card from the game's progress record once its close decisions are rolled out (Progress at rollout
 // level, the user's request 2026-11-28: the rollout replaces the 4-ply figures, which aren't shown beside it).
 function erCardRec(rec) {
-  const ds = rec.decs || [], cnt = ds.filter((d) => d.n), n = cnt.length, total = cnt.reduce((a, d) => a + d.c, 0);
+  const ds = rec.decs || [], cnt = ds.filter((d) => d.n), n = cnt.length, total = r4(cnt.reduce((a, d) => a + Math.max(0, d.c), 0));   // as Progress's you.lost (K10)
   const cube = cnt.filter((d) => d.k !== 'M').reduce((a, d) => a + d.c, 0), nM = cnt.filter((d) => d.k === 'M').length, per = (x) => (n ? ((x * 500) / n).toFixed(2) : '0.00');
   let h = `<div class="card er"><div class="erbig">ER ${per(total)}</div><div class="small">${total.toFixed(3)} equity lost × 500 / ${plural(n, 'decision')} (${nM} checker plays, ${n - nM} cube). Checker ${per(total - cube)}, cube ${per(cube)}.</div>`;
   const W = { forced: 'forced', flat: 'all plays within 0.001', nd: 'obvious no double', tg: 'obvious too good', low: 'very negative', opt: 'optional double' }, sk = {};
   for (const d of ds) if (!d.n) { const w = W[d.w] || 'other'; sk[w] = (sk[w] || 0) + 1; }
   const skt = Object.entries(sk).map(([k, v]) => `${v} ${k}`).join(', ');
   if (skt) h += `<div class="muted small">Not counted: ${esc(skt)}.</div>`;
-  const errs = cnt.filter((d) => d.c >= ERR_MIN).sort((a, b) => b.c - a.c), nb = errs.filter((d) => d.c >= BLUNDER_MIN).length;
+  const errs = cnt.filter((d) => r3(d.c) >= ERR_MIN).sort((a, b) => b.c - a.c), nb = errs.filter((d) => r3(d.c) >= BLUNDER_MIN).length;
   h += `<div class="row" style="margin:8px 0 4px">${btn(errs.length ? `Review: your ${plural(errs.length, 'error')}${nb ? ` (${plural(nb, 'blunder')})` : ''} or every move` : 'Review every move', "openReview('current')", 'primary')}</div>`;
   if (errs.length) {
     const dice = (x) => { const f = String(x || '').split(':')[4] || ''; return /^[1-6]{2}$/.test(f) ? `${f[0]}-${f[1]} ` : ''; };
@@ -1310,8 +1378,9 @@ async function copyText(t) { try { await navigator.clipboard.writeText(t); toast
 // window.BGP_RV. The game's own workers stop while it is open; the review runs its own.
 const ERR_MIN = 0.020, BLUNDER_MIN = 0.080;
 // How big a decision's error was (the user's colours, 2026-11-26): red a blunder (0.080 or more), yellow an error (0.020 to
-// 0.080), grey anything smaller, the same bands as the review's arrows. Only counted decisions are errors.
-const tierOf = (c, counted) => (!counted || c == null ? 'small' : c >= BLUNDER_MIN ? 'blunder' : c >= ERR_MIN ? 'error' : 'small');
+// 0.080), grey anything smaller, the same bands as the review's arrows. Only counted decisions are errors. (S4, item 4) A
+// cost is rounded to 3 places before it is compared, as Progress, the quiz and the review's arrows do: 0.0796 is a blunder.
+const tierOf = (c, counted) => (!counted || c == null ? 'small' : r3(c) >= BLUNDER_MIN ? 'blunder' : r3(c) >= ERR_MIN ? 'error' : 'small');
 const tierCls = (t) => ({ blunder: 'bad', error: 'yel', small: 'muted', best: 'good' }[t]);
 // Your decisions' results in a small form kept with a game: {g: game, t: turn, k, c: cost, n: counted 1/0, b: best}.
 const compactDecs = (decs, g) => decs.filter((d) => d.res && !d.res.err).map((d) => ({ g, t: d.turn, k: d.k, c: +(+d.res.cost).toFixed(4), n: d.res.counted ? 1 : 0, b: String(d.res.best || '') }));
@@ -1336,27 +1405,31 @@ function decisionsOf(G) {
   return out;
 }
 // The review's positions: every roll that had a move (both sides), every double with its answer, and your no-doubles
-// that were errors. costs: decKey -> {c, n, b} (your decisions).
+// that were errors. costs: decKey -> {c, n, b, ro?} (your decisions; ro: what Progress's record keeps of the decision's
+// rollout, PG.costsFor). (S4 build 2, B2) A rolled-out decision's item carries it as ro (a roll's no-double before it, as
+// cubeRo): the review shows that rollout above its own 4-ply list, and every mark of your decision (the label, its
+// colour, the arrows, the cube line) takes the stored cost.
 const decKey = (g, t, k) => `${g}:${t}:${k}`;
 function reviewItems(games, costs, opp = 'Open Sage') {
   const items = [], multi = games.length > 1, txt = (c) => (c.c < 0.0005 ? 'best' : `−${c.c.toFixed(3)}`);
   // base: the label without the cost; costTxt and tier: the cost and its band (blunder / error / small), coloured by the review
   const mark = (it, c, forced) => {
-    it.err = !!(c && c.n && c.c >= ERR_MIN); it.blunder = !!(c && c.n && c.c >= BLUNDER_MIN);
+    it.err = !!(c && c.n && r3(c.c) >= ERR_MIN); it.blunder = !!(c && c.n && r3(c.c) >= BLUNDER_MIN);
     it.costTxt = forced ? '(forced)' : c ? txt(c) : null; it.tier = c && !forced ? (c.c < 0.0005 ? 'best' : tierOf(c.c, !!c.n)) : null;   // the best move green (the user's rule, 2026-11-27)
     it.label = it.base + (forced ? ' (forced)' : c ? ` · ${txt(c)}` : '');
+    if (c && c.ro && !forced) it.ro = c.ro;
     return it;
   };
   for (const G of games) for (const P of G.pos) {
     const pre = multi ? `Game ${G.n}, turn ${P.turn}` : `Turn ${P.turn}`;
     if (P.type === 'roll') {
       if (!P.n || !P.steps.length) continue;                  // no checker could move
-      const mine = P.side === 'me', c = mine ? costs[decKey(G.n, P.turn, 'M')] : null;
+      const mine = P.side === 'me', c = mine ? costs[decKey(G.n, P.turn, 'M')] : null, cr = mine ? costs[decKey(G.n, P.turn, 'R')] : null;
       items.push(mark({ id: decKey(G.n, P.turn, 'M'), who: P.side, board: P.before, dice: P.dice, cube: relCube(P.cube, P.side), game: ctxOf(G, P.side),
         played: { after: P.after, name: P.name, by: P.side }, cost: c ? c.c : null,
-        base: `${pre} · ${mine ? 'You' : opp} rolled ${P.dice[0]}-${P.dice[1]}: ${P.name}` }, c, P.n === 1));
+        base: `${pre} · ${mine ? 'You' : opp} rolled ${P.dice[0]}-${P.dice[1]}: ${P.name}`, ...(cr && cr.ro ? { cubeRo: cr.ro } : {}) }, c, P.n === 1));
     } else if (P.type === 'nodouble' && P.side === 'me') {
-      const c = costs[decKey(G.n, P.turn, 'R')]; if (!c || !c.n || c.c < ERR_MIN) continue;
+      const c = costs[decKey(G.n, P.turn, 'R')]; if (!c || !c.n || r3(c.c) < ERR_MIN) continue;
       items.push(mark({ id: decKey(G.n, P.turn, 'R'), who: 'me', board: P.board, dice: null, cube: relCube(P.cube, 'me'), game: ctxOf(G, 'me'),
         played: { action: 'No double', by: 'me' }, cost: c.c, base: `${pre} · You didn't ${P.cube.owner ? 'redouble' : 'double'}` }, c, false));
     } else if (P.type === 'double') {
@@ -1387,9 +1460,12 @@ async function openReview(src, at) {
     } else {
       const e = S.saved.find((x) => x.id === src); if (!e) return;
       const chk = R.checkBgPlayMat(e.mat); games = chk.games; title = `Review: ${e.title}`;
-      const rolled = window.PG && PG.costsFor ? PG.costsFor(chk.kind === 'match' ? games.map((G) => [G.n, `${e.id}-g${G.n}`]) : [[1, e.id]]) : null;
-      if (!rolled && !(e.decs && e.decsPly === ER_PLY)) { const decs = await scoreSaved(e, games); if (!decs) return; e.decs = decs; e.decsPly = ER_PLY; save(); }
-      costs = costMap(rolled || e.decs);
+      // (S4 build 2, K12) each game rolled out takes its record's costs, also in a match rolled out in part (a match whose
+      // later games were not rolled out yet showed every game's 4-ply costs)
+      const rolled = window.PG && PG.costsFor ? PG.costsFor(chk.kind === 'match' ? games.map((G) => [G.n, `${e.id}-g${G.n}`]) : [[1, e.id]], true) : [];
+      const done = new Set(rolled.map((x) => x.g)), all = games.every((G) => done.has(chk.kind === 'match' ? G.n : 1));
+      if (!all && !(e.decs && e.decsPly === ER_PLY)) { const decs = await scoreSaved(e, games); if (!decs) return; e.decs = decs; e.decsPly = ER_PLY; save(); }
+      costs = costMap(all ? rolled : e.decs.filter((x) => !done.has(x.g)).concat(rolled));
       recs = chk.kind === 'match' ? Object.fromEntries(games.map((G) => [G.n, `${e.id}-g${G.n}`])) : { 1: e.id };
     }
   } catch (err) { RVJOB = null; renderMenu(); toast(`This game can't be reviewed: ${err.message || err}`, 4000); return; }
@@ -1562,7 +1638,7 @@ function closeReview(stay) {
 function restartPool() { if (ENG.weights) startPool().catch((err) => { ENG.state = 'error'; ENG.msg = 'The engine failed to restart: ' + (err.message || err); renderSide(); }); }
 
 // ------------------------------------------------------------- the menu
-function openMenu(sec) { S.ui.menu = sec || 'main'; renderMenu(); $('ovMenu').classList.add('open'); }
+function openMenu(sec) { S.ui.menu = sec || 'main'; S.ui.rmAsk = null; renderMenu(); $('ovMenu').classList.add('open'); }
 function closeMenu() {
   if (S.ui.menu === 'scoring' && RVJOB && !RVJOB.cancel) { RVJOB.cancel = true; driveToken++; restartPool(); }   // closing stops the scoring
   S.ui.menu = null; $('ovMenu').classList.remove('open'); clearHash();
@@ -1615,7 +1691,7 @@ function renderMenu() {
   h += '</section></div>';
   $('menu').innerHTML = h;
 }
-async function setWorkers(n) { if (n === S.set.workers) return; S.set.workers = n; save(); renderMenu(); if (ENG.weights) { driveToken++; await startPool(); toast(`Engine restarted with ${plural(n, 'worker')}`); } }
+async function setWorkers(n) { if (n === S.set.workers) return; S.set.workers = n; save(); renderMenu(); if (ENG.weights) { driveToken++; if (await startPool()) toast(`Engine restarted with ${plural(n, 'worker')}`); } }
 
 // ------------------------------------------------------------- saving games for the project's full analysis
 function gameTitle(kind, rec, when) {
@@ -1714,12 +1790,19 @@ function watchReviews() {
     CAP.db.collection('games').onSnapshot((snap) => {
       let changed = false;
       for (const d of snap.docs) {
+        if (S.removed.some((r) => r.id === d.id)) continue;                 // removed here (S4, item 2): not brought back
         const x = d.data() || {}, e = S.saved.find((s) => s.id === d.id);
         if (!e) { S.saved.push({ id: d.id, kind: x.kind, title: x.title, mat: x.mat, ply: x.ply, result: x.result, er: x.er, created: Date.parse(x.created) || Date.now(), status: 'sent' }); changed = true; continue; }
         const st = x.status === 'done' ? 'done' : x.status === 'running' ? 'reviewing' : x.status === 'error' ? 'error' : e.status === 'sending' ? 'sent' : e.status;
         if (st !== e.status || x.review !== e.review) { e.status = st; e.review = typeof x.review === 'string' && x.review.startsWith('https://') ? x.review : e.review; e.reviewEr = x.review_er; e.err = x.error; changed = true; }
         // a finished review brings its rolled-out costs: Progress takes them, so both show one error rate
         if (st === 'done' && x.review_costs && window.PG && PG.adopt) PG.adopt({ id: d.id, kind: x.kind || e.kind }, x.review_costs);
+      }
+      // (S4, item 2) removed on another device: a game whose review is done (so it surely came from the database) and that a
+      // snapshot the store confirmed (not from the cache) no longer holds goes from this list too. Nothing else is dropped.
+      if (snap.metadata && snap.metadata.fromCache === false) {
+        const ids = new Set(snap.docs.map((d) => d.id)), gone = S.saved.filter((e) => e.status === 'done' && !ids.has(e.id));
+        if (gone.length) { S.saved = S.saved.filter((e) => !gone.includes(e)); S.removed = S.removed.filter((r) => !gone.some((e) => e.id === r.id)).concat(gone.map((e) => ({ id: e.id, at: Date.now() }))); changed = true; }
       }
       if (changed) { S.saved.sort((a, b) => b.created - a.created); save(); renderAll(); if (S.ui.menu) renderMenu(); if (window.PG) PG.scan(); }
     }, () => { watchReviews.on = false; });
@@ -1747,7 +1830,8 @@ function savedList(list, opts = {}) {
     if (TARGET === 'tile' && e.status === 'sent' && e.fireErr) row += btn('Start the review', `retryFire(${id})`);
     if (row) h += `<div class="row">${row}</div>`;
     if (opts.wantReview) h += `<div class="row">${btn('Ask for a full review', `wantReview(${id})`)}</div>`;
-    if (!opts.short) h += `<div class="row">${btn('Review', `openReview(${id})`)}${btn('Download .mat', `downloadMat(${id})`)}${btn('Remove', `removeSaved(${id})`)}</div>`;
+    if (!opts.short && TARGET === 'tile' && S.ui.rmAsk === e.id) h += `<div class="small">Remove this game everywhere? It is deleted from the tile's database and from this list; its figures stay in Progress.</div><div class="row">${btn('Cancel', 'removeAsk(null)')}${btn('Remove', `removeSaved(${id}, true)`, 'primary')}</div>`;
+    else if (!opts.short) h += `<div class="row">${btn('Review', `openReview(${id})`)}${btn('Download .mat', `downloadMat(${id})`)}${btn('Remove', `removeSaved(${id})`)}</div>`;
     h += '</div>';
   }
   return h + '</div>';
@@ -1786,7 +1870,31 @@ function importedSection() {
   return h;
 }
 async function retryFire(id) { const e = S.saved.find((x) => x.id === id); if (e) { e.fireErr = null; await fireTask(e); renderMenu(); } }
-function removeSaved(id) { S.saved = S.saved.filter((x) => x.id !== id); save(); renderMenu(); renderAll(); }
+// Remove (S4, item 2). The offline app: off this device's list, as before. The tile: after "are you sure?", the game is
+// deleted from the tile's database (games/<id>) and from this list, and kept by id for REMOVED_DAYS so that the
+// database's copy never brings it back; its Progress record (progress/<id>, or <id>-g<n> for a match) is left alone, so
+// its figures stay. Refused while the review task is writing it ('running' in its record: "Claude is reviewing it").
+function removeAsk(id) { S.ui.rmAsk = id; renderMenu(); }
+const REVIEWING_MSG = 'Claude is reviewing this game now: it can be removed once its review is ready.';
+async function removeSaved(id, sure) {
+  const e = S.saved.find((x) => x.id === id);
+  if (TARGET !== 'tile') { S.saved = S.saved.filter((x) => x.id !== id); save(); renderMenu(); renderAll(); return; }
+  if (!e) { removeAsk(null); return; }
+  if (e.status === 'reviewing') { removeAsk(null); toast(REVIEWING_MSG, 4000); return; }
+  if (!sure) { removeAsk(id); return; }
+  const inDb = !['local', 'queued', 'error'].includes(e.status);       // these never reached the database
+  if (inDb && (!CAP.db || !navigator.onLine)) { toast('The game can\'t be removed now: the tile can\'t reach its database. Try again when you\'re online.', 4000); return; }
+  if (CAP.db) {
+    try {
+      const ref = CAP.db.doc('games/' + id), d = await ref.get(), x = d && d.exists !== false && typeof d.data === 'function' ? d.data() : null;
+      if (x && x.status === 'running') { e.status = 'reviewing'; removeAsk(null); renderAll(); toast(REVIEWING_MSG, 4000); return; }
+      if (x || inDb) await ref.delete();
+    } catch (err) { if (inDb) { toast('The game wasn\'t removed: ' + (err.code || err.message || err), 4000); return; } }
+  }
+  S.removed = S.removed.filter((r) => r.id !== id).concat({ id, at: Date.now() });
+  S.saved = S.saved.filter((x) => x.id !== id); S.ui.rmAsk = null; save(); renderMenu(); renderAll();
+  toast('Removed. Its figures stay in Progress.');
+}
 async function downloadMat(id) {
   let e = id ? S.saved.find((x) => x.id === id) : null;
   if (!e) { const gm = S.game; if (!gm || gm.phase !== 'over') return; e = buildMat(gm.rules.type === 'match' ? 'match' : 'cash'); }
@@ -1903,6 +2011,7 @@ async function importText(raw) {
         forProgress.push({ id: x.id, title: gameTitle(chk.kind, { length: chk.rules.length }, created), at: created, result: matResult(chk), ids: chk.kind === 'match' ? chk.games.map((G) => `${x.id}-g${G.n}`) : [x.id] });
         continue;
       }
+      if (S.removed.some((r) => r.id === x.id)) continue;      // removed in Full reviews (S4, item 2): a paste sent again doesn't bring it back
       review.push(x.id);
       if (S.saved.find((e) => e.id === x.id)) continue;      // sent before: shown with its review's state
       const er = x.er && [x.er.er, x.er.n, x.er.total].every((v) => Number.isFinite(+v)) ? { er: +x.er.er, n: +x.er.n, total: +x.er.total } : null;
@@ -1960,6 +2069,7 @@ function boot() {
   window.addEventListener('offline', () => renderAll());
   renderAll();
   loadBook(); loadEngine(); setupPwa();
+  setInterval(holdTick, 500);                       // (S4, G1) the hold of Progress's work during a game
   document.addEventListener('paste', (ev) => {      // a paste anywhere (Ctrl+V on a computer, or into a box)
     const t = ev.clipboardData && ev.clipboardData.getData('text');
     const box = ev.target && (ev.target.id === 'pasteZone' || ev.target.id === 'pasteBox');

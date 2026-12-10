@@ -10,9 +10,9 @@
 // is the analyzer's own text for a new chat in the project. Exposes window.BQ.
 (function () {
   'use strict';
-  const V = 1, OK = 0.020, BLUN = 0.080, DAYS = 3, KF = 'bq-focus', KS = 'bq-sess', KT = 'bq-th', KC = 'bq-st', KX = 'bq-x';
+  const V = 1, OK = 0.020, BLUN = 0.080, DAYS = 3, KF = 'bq-focus', KS = 'bq-sess', KT = 'bq-th2', KC = 'bq-st', KX = 'bq-x';
   const THEMES = [['hitting', 'Hitting'], ['attack', 'Attacking without a board'], ['blocking', 'Blocking and priming'], ['anchoring', 'Anchoring'],
-    ['entering', 'Entering from the bar'], ['safety', 'Safety'], ['unhittable', 'Blots nothing can hit'], ['holding', 'Holding game'],
+    ['entering', 'Entering from the bar'], ['safety', 'Safety'], ['unhittable', 'Blots nothing can hit'], ['holding', 'Holding game'], ['paynow', 'Pay now or pay later'],
     ['backgame', 'Back games'], ['bearin', 'Bear-in, bear-off and races'], ['closing', 'Closing out'], ['gammon', 'Saving the gammon'], ['cube', 'Cube'], ['other', 'Other']];
   const DEF = { errors: false, kind: [], types: [], kinds: [], themes: [], wrong: false, od: false, odq: null, odh: [] };
   const Q = { db: null, docs: new Map(), static: [], loaded: false, err: '', open: false, stash: null, cur: null, F: null, sess: {}, th: {}, stc: {}, qcache: null, od: null,
@@ -92,7 +92,8 @@
 
   // ------------------------------------------------------------- themes
   // The earlier reviews' errors carry Claude's theme; for the rest, a rough one from what the best play does that
-  // yours didn't (a hit, a home or prime point, an anchor, fewer shots), else from the position's type.
+  // yours didn't (a hit, a home or prime point, an anchor, fewer shots; or one of the two pays now where the other waits,
+  // by the analyzer's pay now or pay later test), else from the position's type. Guesses are kept under KT ('bq-th2' since S5).
   function shots(a) {        // the opponent's rolls (of 36) that hit one of your blots, counting by distance only
     const blots = [], from = [];
     for (let p = 1; p <= 24; p++) { if (a[p] === 1) blots.push(p); if (a[p] < 0) from.push(p); }
@@ -112,6 +113,31 @@
   const anchors = (a) => { let n = 0; for (let p = 18; p <= 24; p++) if (a[p] >= 2) n++; return n; };
   // blocking: the longest run of points from your 2 to 11 point, plus half the points made from 3 to 8
   const block = (a) => { let run = 0, best = 0, n = 0; for (let p = 2; p <= 11; p++) { run = a[p] >= 2 ? run + 1 : 0; best = Math.max(best, run); if (p >= 3 && p <= 8 && a[p] >= 2) n++; } return best + n / 2; };
+  // (S5, P3) pay now or pay later: a copy of the analyzer's payNowFits (artifacts/analyzer/index.html), the code test of
+  // claude/pay-now-or-later-2026-12-01.md with contact remaining. Keep the two the same: tests/bg-play/quiz_theme.py
+  // runs both on the same positions. Boards are yours ([0] the opponent's bar, [25] yours; + yours, - theirs); before
+  // is the board before the roll, a and b after the two plays, shotsA and shotsB the opponent's rolls that hit after each.
+  // Returns null, or { wait, pay }: 0 for a, 1 for b.
+  function payNowFits(before, a, b, shotsA, shotsB) {
+    const pipsOf = (x) => { let me = 25 * x[25], op = 25 * x[0]; for (let p = 1; p <= 24; p++) { if (x[p] > 0) me += p * x[p]; else if (x[p] < 0) op += (25 - p) * -x[p]; } return [me, op]; };
+    const contact = (x) => { let hi = x[25] ? 25 : 0, lo = x[0] ? 0 : 25; for (let q = 1; q <= 24; q++) { if (x[q] > 0) hi = Math.max(hi, q); if (x[q] < 0) lo = Math.min(lo, q); } return hi > lo; };
+    const pays = (x, s) => {
+      if (!(s > 0)) return false;
+      for (let q = 7; q <= 24; q++) if (before[q] >= 2 && x[q] < 2) return true;
+      for (let q = 13; q <= 24; q++) if (before[q] === 1 && x[q] === 0) return true;
+      return false;
+    };
+    if (![a, b].every((x) => contact(x) && pipsOf(x)[0] < pipsOf(x)[1])) return null;
+    if (shotsA === 0 && pays(b, shotsB)) return { wait: 0, pay: 1 };
+    if (shotsB === 0 && pays(a, shotsA)) return { wait: 1, pay: 0 };
+    return null;
+  }
+  // the analyzer's isOpening: you still on the starting position, the opponent at most one roll in (turn 1 or 2)
+  function isOpening(b) {
+    const mine = (x) => x.map((v, i) => (i && i < 25 && v > 0 ? v : 0)).join();
+    let op = 25 * b[0]; for (let p = 1; p <= 24; p++) if (b[p] < 0) op += (25 - p) * -b[p];
+    return !b[0] && !b[25] && mine(b) === mine(R.START) && op >= 167 - 24;
+  }
   const far = (a) => { const s = []; for (let p = 19; p <= 24; p++) if (a[p] > 0) s.push(p + ':' + a[p]); return s.join(','); };   // your checkers in their home board
   const BYTYPE = { holding: 'holding', 'vs-holding': 'holding', backgame: 'backgame', 'vs-backgame': 'backgame', bearin: 'bearin', 'vs-bearin': 'bearin', bearoff: 'bearin',
     race: 'bearin', priming: 'blocking', 'vs-priming': 'blocking', primevprime: 'blocking', blitz: 'hitting', 'vs-blitz': 'entering' };
@@ -133,6 +159,7 @@
             const theirBack = (() => { let n = 0; for (let p = 1; p <= 6; p++) if (b[p] <= -2) n++; return n; })();
             const sb = shots(best), sm = shots(mine);
             if (b[0] > 0 && made(b, best, 1, 6) > made(b, mine, 1, 6)) th = 'closing';
+            else if (!isOpening(b) && payNowFits(b, best, mine, sb, sm)) th = 'paynow';      // (S5, P3) after the race branch, before the rest
             else if (hb > hm) th = 'hitting';
             else if (hm > hb) th = theirBack >= 2 ? 'backgame' : homePts(b) <= 2 ? 'attack' : 'hitting';
             else if (b[25] > 0 && far(best) !== far(mine)) th = 'entering';
@@ -159,7 +186,8 @@
     const m = new Map(Q.docs); m.set(q.id, doc); Q.docs = m;
     if (Q.db) Promise.resolve().then(() => Q.db.doc('quiz/' + q.id).set(JSON.parse(JSON.stringify(doc)))).catch((e) => { Q.err = 'Saving your answers: ' + (e.code || e.message || e); });
   }
-  function loadLocal() { Q.F = { ...DEF, ...jget(KF, {}) }; Q.sess = jget(KS, {}); Q.th = jget(KT, {}); Q.stc = jget(KC, {}); Q.xl = jget(KX, {}); }
+  function loadLocal() { Q.F = { ...DEF, ...jget(KF, {}) }; Q.sess = jget(KS, {}); Q.th = jget(KT, {}); try { localStorage.removeItem('bq-th'); } catch (e) { /* none */ }   // (S5) the guesses made before the theme Pay now or pay later: dropped once
+    Q.stc = jget(KC, {}); Q.xl = jget(KX, {}); }
   const saveF = () => jset(KF, Q.F);
   function focusKey(F = Q.F) {
     const s = (a) => (a || []).slice().sort().join(',');
@@ -546,20 +574,138 @@
   // first Explain. A review's section carries its review's method (rev.method), Claude's own analysis its own (method).
   const METHOD_MIN = '2026-11-28.1';
   const xFresh = (m) => typeof m === 'string' && m >= METHOD_MIN;
+  // ---- The stamp under an explanation (2026-12-02; the user's request: "ensure consistency on what's displayed about an
+  // explanation. The method used, the date written, and other relevant info should all be noted regardless of how the
+  // explanation was called or where its displayed"). The same lines for the same data in the BG Position Analyzer (and so
+  // in BG Play's review page), in BG Play's Blunder Quiz (quiz.js) and in the opening tiles (xexplain.js): one copy of
+  // this code in each; the regen tests compare their text. TILE_RULES names the rules the tiles carry beyond method
+  // 2026-11-29.3 (the variants tool, the gap test, back games); every Medium, High and quick explanation made from now on
+  // records it, and a kept one made before TILE_RULES_AT without it says so.
+  // s: { kind: 'high' | 'medium' | 'quick' | 'review' | 'engine' | 'study', at (an ISO time, or a day "2026-12-02" with
+  // `time` "21:09"), where, link (a review's), secs, by (the writer as recorded: "Opus 5.5, effort high"), effort (a
+  // review's), check (the verifier's record), checks / tier / old (an engine explanation's), method, rules, engine (what
+  // the analysis was built on), replaced ({ kind, at, method, rules }) }. Returns the lines: [{ k, t }], k names the line.
+  const TILE_RULES = '2026-12-10.1', TILE_RULES_LABEL = 'pay now or pay later, the next-turn table, sets before rolls', TILE_RULES_AT = '2026-12-10T04:52:01Z';
+  const STAMP_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const STAMP_KIND = { high: 'High', medium: 'Medium', quick: 'Quick explanation', review: 'Full game review', engine: 'Engine explanation', study: 'Reply study' };
+  const STAMP_WAS = { high: 'the High', medium: 'the Medium', review: 'the full game review\'s section', engine: 'the engine explanation' };
+  function stampWhen(at, time) {         // "2 Dec 2026, 21:14" in local time; a day alone ("2026-12-02") gives the day only
+    const s = String(at || ''), m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+    if (m) return `${+m[3]} ${STAMP_MON[+m[2] - 1]} ${m[1]}${/^\d{1,2}:\d{2}$/.test(String(time || '')) ? `, ${time}` : ''}`;
+    const t = Date.parse(s); if (!s || isNaN(t)) return '';
+    const d = new Date(t), p = (n) => String(n).padStart(2, '0');
+    return `${d.getDate()} ${STAMP_MON[d.getMonth()]} ${d.getFullYear()}, ${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+  const stampDay = (at) => stampWhen(at).replace(/, \d{1,2}:\d\d$/, '');
+  const stampSecs = (t) => (t < 90 ? `${Math.max(5, Math.round(t / 5) * 5)} s` : `${Math.round(t / 60)} min`);
+  const stampWho = (by) => { const b = String(by || '').trim(), m = /^(.+?), effort (\w+)$/.exec(b); return m ? `${m[1]} at ${m[2]} effort` : b; };
+  // What an analysis was built on, read from the deep pass's timing steps when it wasn't recorded ('' when they don't say)
+  function stampEngine(steps) {
+    let n = 0, seen = false;
+    for (const x of Array.isArray(steps) ? steps : []) {
+      const s = String(Array.isArray(x) ? x[0] : (x && x.n) || '');
+      let m = /^engine: rollout of (\d+) plays? \((\d+) more already rolled out\)/.exec(s); if (m) { n += +m[1] + +m[2]; seen = true; continue; }
+      m = /^engine: rollout, second round, (\d+) plays?/.exec(s); if (m) { n += +m[1]; seen = true; continue; }
+      m = /^engine: no rollout needed \((\d+) plays? already rolled out\)/.exec(s); if (m) return `Open Sage, no rollout needed (${m[1]} play${m[1] === '1' ? '' : 's'} already rolled out)`;
+    }
+    return seen ? `Open Sage, rollout of ${n} play${n === 1 ? '' : 's'}` : '';
+  }
+  function stampChecked(c) {             // the verifier's result, in the words of the verified footer (2026-11-29)
+    if (c.v === 2) {
+      const part = [c.factsFailed ? 'the fact verifier gave no result' : `${+c.n || 0} statement${+c.n === 1 ? '' : 's'} checked, ${+c.wrong || 0} wrong or unsupported`];
+      if (!c.noLogic) part.push(c.logicFailed ? 'the logic verifier gave no result' : `${+c.logic || 0} reasoning finding${+c.logic === 1 ? '' : 's'}`);
+      return `${c.noLogic ? 'facts verified' : 'facts and reasoning verified'}${c.by ? ` by ${stampWho(c.by)}` : ''}: ${part.join('; ')}${c.revised ? '; the writer revised once' : ''}${c.lintLeft ? `; ${c.lintLeft} code-check note${c.lintLeft === 1 ? '' : 's'} left` : ''}${c.reasons && c.reasons.case ? (c.reasons.declared && c.reasons.accepted ? '; reasons declared and tested' : '; the reasons were not all tested before writing (see the corrections)') : ''}`;
+    }
+    const n = Array.isArray(c.errors) ? c.errors.length : 0;
+    return `fact-checked${c.by ? ` by ${stampWho(c.by)}` : ''}: ${n ? `${n} correction${n > 1 ? 's' : ''} made` : 'no errors found'}`;
+  }
+  function stampLines(s) {
+    const L = [], c = s.check && typeof s.check === 'object' ? s.check : null, at = Date.parse(s.at || '');
+    // "Written before the tile's current rules": a Medium or High that records older rules than TILE_RULES (S5, F1: a
+    // rules date is "YYYY-MM-DD.N"), or one that records none and was made before TILE_RULES_AT
+    const older = (r) => { const x = String(r).split('.'), y = TILE_RULES.split('.'); return x[0] < y[0] || (x[0] === y[0] && +x[1] < +y[1]); };
+    const before = (s.kind === 'high' || s.kind === 'medium') && (s.rules ? older(s.rules) : !isNaN(at) && at < Date.parse(TILE_RULES_AT));
+    L.push({ k: 'head', t: [STAMP_KIND[s.kind] || 'Analysis', stampWhen(s.at, s.time), s.where || '', +s.secs > 0 ? `took ${stampSecs(+s.secs)}` : ''].filter(Boolean).join(' · ') });
+    let who = '';
+    if (s.kind === 'quick') who = `Written by ${stampWho(s.by) || 'a model not recorded'}; not checked.`;
+    else if (s.kind === 'review') who = s.by ? `Written by ${s.by}${s.effort ? ` at ${s.effort} effort` : ''}.` : s.effort ? `Written at ${s.effort} effort.` : 'Model and effort not recorded.';
+    else if (s.kind === 'engine') {
+      const k = s.checks || {};
+      who = s.old ? 'Written before the standard method (no verifiers).' : `Written by ${stampWho(s.by) || 'Claude Opus 5.5'}${k.n ? `; ${k.n} statements checked against the engine, ${k.wrong ? `${k.wrong} corrected` : 'none wrong'}` : ''}${s.tier === 'mid' ? '; checked, not the full method: the reasoning was not separately verified' : k.logic ? `; ${k.logic} reasoning point${k.logic === 1 ? '' : 's'} revised` : ''}${k.note ? `; ${k.note}` : ''}.`;
+    } else if (s.kind === 'study') who = s.by ? `Written by ${stampWho(s.by)}.` : '';
+    else who = `Written by ${stampWho(s.by) || 'a model not recorded'}${c && !c.failed ? `; ${stampChecked(c)}.` : c ? '. Not fact-checked: the check didn\'t return a result.' : '.'}`;
+    if (who) L.push({ k: 'who', t: who });
+    const meth = s.method ? `Method ${s.method}${s.rules ? `, tile rules ${s.rules}` : before ? ` (tile rules before ${TILE_RULES})` : ''}.` : s.rules ? `Tile rules ${s.rules}.` : '';
+    if (meth || s.engine) L.push({ k: 'method', t: [meth, s.engine ? `Engine: ${s.engine}.` : ''].filter(Boolean).join(' ') });
+    const r = s.replaced && typeof s.replaced === 'object' ? s.replaced : null;
+    if (r) L.push({ k: 'replaced', t: `Replaces ${STAMP_WAS[r.kind] || 'the earlier analysis'}${stampDay(r.at) ? ` of ${stampDay(r.at)}` : ''}${r.method ? ` (method ${r.method}${r.rules ? `, tile rules ${r.rules}` : ''})` : ''}.` });
+    if (before) L.push({ k: 'before', t: `Written before the tile's current rules (${TILE_RULES}: ${TILE_RULES_LABEL}); New High would use them.` });
+    return L;
+  }
+  const stampText = (s) => stampLines(s).map((l) => l.t).join('\n');
+  // What a New Medium or High replaces, in the words of the notes over and under the buttons: "the kept High of 30 Nov 2026"
+  const STAMP_KEPT = { high: 'High', medium: 'Medium', review: 'full game review section', engine: 'engine explanation' };
+  const stampOver = (w) => `the kept ${STAMP_KEPT[w && w.kind] || 'analysis'}${w && stampDay(w.at) ? ` of ${stampDay(w.at)}` : ''}`;
+  const stampNewNote = (w, stop) => `New Medium or New High writes this analysis again with the current method and tile rules; it replaces ${stampOver(w)} when it finishes (${stop}).`;
+  // What a New Medium or High would replace, as its document records it (no text): { kind, at, method, rules }
+  function stampWas(k) {
+    if (!k || typeof k !== 'object') return null;
+    const o = { kind: k.kind === 'review' || k.kind === 'engine' ? k.kind : k.level === 'medium' ? 'medium' : 'high' };
+    for (const f of ['at', 'method', 'rules']) if (k[f]) o[f] = String(k[f]);
+    return o;
+  }
+  // The stamp as the quiz card draws it: muted lines under the text; the corrections open from the second line.
+  function stampHtml(s) {
+    const c = s.check && typeof s.check === 'object' ? s.check : null, fixes = c && !c.failed && Array.isArray(c.errors) ? c.errors : [];
+    return stampLines(s).map((l) => {
+      let h = esc(l.t);
+      if (l.k === 'head' && s.link && s.where && /^https:\/\//.test(s.link)) h = h.replace(esc(s.where), `<a href="${esc(s.link)}" target="_blank" rel="noopener">${esc(s.where)}</a>`);
+      if (l.k === 'who' && fixes.length) return `<details class="small muted bqst"><summary>${h} (tap to see)</summary><ul>${fixes.map((e) => `<li>${esc(e.claim)} <span class="muted">(${esc(e.why || '')})</span>${e.fix ? ` → ${esc(e.fix)}` : ''}</li>`).join('')}</ul></details>`;
+      return `<div class="small muted bqst">${h}</div>`;
+    }).join('');
+  }
+  // Where a kept analysis was made (documents from before 2026-12-02 don't say: from where they came from)
+  // (S4, item 10) the old nightly task's Highs (to 30 November 2026) carry from: 'task' and no where
+  const xWhereOf = (d) => String(d.where || '') || (d.from === 'review' ? 'BG Play review page' : d.from === 'task' ? 'nightly task' : d.batch ? 'Blunder Quiz (Proactive Analysis)' : 'Blunder Quiz');
+  // The text of a kept analysis as shown: the nightly task's documents end with their own stamp paragraph ("High: written
+  // by ... Made by the nightly task on <date>."), which the tile's stamp replaces. Display only: the kept text, and what
+  // is copied or sent, stay as they are.
+  const NIGHTLY_STAMP = /(^|\n[ \t]*\n)[ \t]*High: written by (?:(?!\n[ \t]*\n)[\s\S])*?Made by the nightly task on \d{4}-\d{2}-\d{2}\.\s*$/;
+  const xShownMd = (d) => { const t = String((d && d.md) || ''); return d && d.from === 'task' ? t.replace(NIGHTLY_STAMP, '') : t; };
+  // A kept analysis (xOf) as the stamp takes it; the review page draws the same lines from keptForReview's facts
+  function xStamp(X) {
+    if (X.kind === 'review') {
+      const r = X.rev || {}, known = (v) => (v && v !== 'unknown' ? String(v) : '');
+      return { kind: 'review', at: r.date || '', time: r.time || '', where: `full game review "${String(r.title || 'the review').replace(/^Match review:\s*/, '')}"`, link: /^https:\/\//.test(r.link || '') ? r.link : '',
+        by: known(r.model), effort: known(r.effort), method: r.method || '' };
+    }
+    return { kind: X.level === 'medium' ? 'medium' : 'high', at: X.at || '', where: xWhereOf(X), secs: +X.secs || 0, by: X.by || '', check: X.check || null,
+      method: X.method || '', rules: X.rules || '', engine: X.engine || stampEngine(X.timing), replaced: X.replaced || null };
+  }
+  // What a new Medium or High replaces (no text: the kind, the day, the method and the rules): the analysis shown, else
+  // a document of an older method that is no longer shown
+  function xWas(q, X) {
+    if (X && X.kind === 'review') return stampWas({ kind: 'review', at: (X.rev || {}).date, method: (X.rev || {}).method });
+    if (X && X.kind === 'deeper') return stampWas(X);
+    const d = Q.xd.get(q.id) || Q.xl[q.id] || null;
+    return d && d.md ? (d.kind === 'review' ? stampWas({ kind: 'review', at: (d.rev || {}).date, method: (d.rev || {}).method }) : stampWas(d)) : null;
+  }
   function xOld(q) {      // an explanation from before the current method exists for this position (it is made again)
     const d = Q.xd.get(q.id) || Q.xl[q.id] || null, r = revOf(q);
     return !!((d && d.md && !xFresh(d.kind === 'review' ? d.rev && d.rev.method : d.method)) || (r && !xFresh(r.rev && r.rev.method)));
   }
   function xOf(q) {
-    const d = Q.xd.get(q.id) || Q.xl[q.id] || null;
+    const d = Q.xd.get(q.id) || Q.xl[q.id] || null, mine = d && d.kind === 'deeper' && d.md && xFresh(d.method) ? { ...d, kind: 'deeper' } : null;
+    // (2026-12-02: the newest wins) a Medium or High that replaced what was kept, a full review's section included, comes first
+    if (mine && d.replaced) return mine;
     if (d && d.kind === 'review' && d.md && xFresh(d.rev && d.rev.method)) return { kind: 'review', h: d.h || '', md: d.md, n: d.n || 1, rev: d.rev || {}, copy: d.copy || '' };
     const r = revOf(q);
     if (r && xFresh(r.rev && r.rev.method)) return { kind: 'review', ...r, copy: (d && d.copy) || '' };
-    if (d && d.kind === 'deeper' && d.md && xFresh(d.method)) return { ...d, kind: 'deeper' };
+    if (mine) return mine;
     return { kind: xReady(q) ? 'none' : 'loading', copy: (d && d.copy) || '' };
   }
-  function xSave(q, patch) {
-    const cur = Q.xd.get(q.id) || Q.xl[q.id] || {};
+  function xSave(q, patch, fresh) {      // fresh: a new Medium or High, written whole (2026-12-02: the old text is not kept)
+    const cur = fresh ? {} : Q.xd.get(q.id) || Q.xl[q.id] || {};
     const doc = JSON.parse(JSON.stringify({ ...cur, ...patch, v: 1, id: q.id, x: q.x, p: q.p })); delete doc.unsaved;
     Q.xd.set(q.id, doc); xKeep(q.id, doc, !Q.db);
     if (Q.db) xPut(q.id, doc);
@@ -623,12 +769,16 @@
     const q = xReviewQ(recs, it, r);
     if (typeof q === 'string') return q;
     await xLoad(q);
-    const cur = Q.xd.get(q.id) || Q.xl[q.id] || null, X = xOf(q);
-    if (X.kind === 'review') return 'the full review is kept';
-    if (X.kind === 'deeper' && (XRANK[X.level] || 2) > XRANK[r.level]) return 'a higher level is kept';
-    xSave(q, { kind: 'deeper', from: 'review', at: new Date().toISOString(), md: String(r.md), by: r.by || '', model: r.model || null, tier: r.tier || null,
+    const X = xOf(q);
+    // New Medium or New High on the review page (r.replace: it was asked for over the kept analysis) replaces it, whatever
+    // is kept (2026-12-02: the newest wins); otherwise a full review's section stays, and a High is not replaced by a Medium
+    if (r.replace !== true && X.kind === 'review') return 'the full review is kept';
+    if (r.replace !== true && X.kind === 'deeper' && (XRANK[X.level] || 2) > XRANK[r.level]) return 'a higher level is kept';
+    const was = xWas(q, X);
+    xSave(q, { kind: 'deeper', from: 'review', where: 'BG Play review page', at: new Date().toISOString(), md: String(r.md), by: r.by || '', model: r.model || null, tier: r.tier || null,
       effort: r.level, level: r.level, secs: Math.round(+r.secs || 0), timing: Array.isArray(r.timing) ? r.timing.map((x) => ({ n: String(x[0]), s: +x[1] || 0 })) : null,
-      toolSecs: r.toolSecs || null, method: r.method || null, check: r.check || null, tools: r.tools || 0, title: r.title || '', copy: r.copy || (cur && cur.copy) || '', dec: xDec(q, r) });
+      toolSecs: r.toolSecs || null, method: r.method || null, check: r.check || null, tools: r.tools || 0, title: r.title || '', copy: r.copy || '', dec: xDec(q, r),
+      rules: r.rules || TILE_RULES, engine: r.engine || null, ...(was ? { replaced: was } : {}) }, true);
     if (Q.cur && Q.cur.q === q) paint();
     return 'kept';
   }
@@ -649,7 +799,8 @@
         rev: { title: v.title || '', date: v.date || '', time: v.time || '', link: v.link || '', model: v.model || '', effort: v.effort || '', method: v.method || '', cm: !!v.cm, note: v.note || '' } };
     }
     if (X.kind === 'deeper') return { kind: 'deeper', md: String(X.md || ''), level: XRANK[X.level] ? X.level : 'high', by: X.by || '', method: X.method || '', check: X.check || null,
-      secs: +X.secs || 0, timing: Array.isArray(X.timing) ? X.timing : null, toolSecs: X.toolSecs || null, tools: X.tools || 0, at: X.at || '', from: X.from === 'review' ? 'review' : 'quiz' };
+      secs: +X.secs || 0, timing: Array.isArray(X.timing) ? X.timing : null, toolSecs: X.toolSecs || null, tools: X.tools || 0, at: X.at || '', from: X.from === 'review' ? 'review' : 'quiz',
+      where: xWhereOf(X), rules: X.rules || '', engine: X.engine || '', replaced: X.replaced || null };
     return null;
   }
   function xHint(q) {
@@ -710,8 +861,8 @@
     const P = setup(q), X = xOf(q), job = { done: false, qx: null };
     // a kept analysis with no copy text (a Proactive Analysis keeps none, review 2026-11-30): Copy data for Max effort makes
     // the text now and carries the analysis, as the copy kept with a High by hand does
-    const prior = X.kind === 'review' ? `From the full game review ${revName(X.rev)} (model ${X.rev.model || 'unknown'}, effort ${X.rev.effort || 'unknown'}):\n${X.h}\n\n${X.md}`
-      : X.kind === 'deeper' && mode === 'copy' ? `Deeper analysis:\n${X.md}` : '';
+    const prior = X.kind === 'review' && mode === 'copy' ? `From the full game review ${revName(X.rev)} (model ${X.rev.model || 'unknown'}, effort ${X.rev.effort || 'unknown'}):\n${X.h}\n\n${X.md}`
+      : X.kind === 'deeper' && mode === 'copy' ? `Deeper analysis:\n${X.md}` : '';     // (2026-12-02) a Medium or High's copy is kept with it: not the text it replaces
     // the frame goes once its call back here has returned (onDone and onError run inside its script); only this run's frame
     const close = () => { if ($('rvFrame') && window.BGP_RV && BGP_RV.qx === job.qx) closeReview(!!on.stay); };
     job.p = new Promise((resolve) => {
@@ -735,8 +886,10 @@
   // A Medium or High from the review page, kept: the same document whoever asked for it (the High button, or a Proactive
   // Analysis, which adds only `batch`), and the level's time on this device for the buttons' notes.
   function xKeepDeeper(q, r, level, secs, extra) {
+    const was = xWas(q, xOf(q));        // (2026-12-02) the newest wins: what it replaces, recorded without its text
     xSave(q, { kind: 'deeper', at: new Date().toISOString(), md: String(r.md || ''), by: r.by || '', model: r.model || null, tier: r.tier || null,
-      effort: r.level || level, level: r.level || level, secs, timing: Array.isArray(r.timing) ? r.timing.map((t) => ({ n: String(t[0]), s: +t[1] || 0 })) : null, toolSecs: r.toolSecs || null, method: r.method || null, check: r.check || null, tools: r.tools || 0, title: r.title || '', copy: r.copy || '', dec: xDec(q, r.dec), ...(extra || {}) });
+      effort: r.level || level, level: r.level || level, secs, timing: Array.isArray(r.timing) ? r.timing.map((t) => ({ n: String(t[0]), s: +t[1] || 0 })) : null, toolSecs: r.toolSecs || null, method: r.method || null, check: r.check || null, tools: r.tools || 0, title: r.title || '', copy: r.copy || '', dec: xDec(q, r.dec),
+      rules: r.rules || TILE_RULES, engine: r.engine || null, where: extra && extra.batch ? 'Blunder Quiz (Proactive Analysis)' : 'Blunder Quiz', ...(was ? { replaced: was } : {}), ...(extra || {}) }, true);
     try { const o = xSecs(); o[r.level || level] = secs; localStorage.setItem('bgp-level-secs', JSON.stringify(o)); } catch (e) { /* storage off */ }
   }
   async function xRun(mode, level) {
@@ -756,7 +909,7 @@
     if (!v.ok) { C.xerr = { mode, level: run.level, msg: v.msg, copy: v.copy }; if (Q.cur === C) paint(); return; }
     const r = v.r;
     if (mode === 'quick') {
-      Q.xq[q.id] = { md: String(r.md || ''), by: r.by || '' };
+      Q.xq[q.id] = { md: String(r.md || ''), by: r.by || '', at: r.at || new Date().toISOString(), secs: Math.round((Date.now() - run.t0) / 1000), method: r.method || '', rules: r.rules || TILE_RULES, where: 'Blunder Quiz' };
       if (Q.cur === C) { paint(); xScroll(); }
     } else if (mode === 'deeper') {
       xKeepDeeper(q, r, run.level, Math.round((Date.now() - run.t0) / 1000));
@@ -832,52 +985,61 @@
     paint();
   }
   const xRunInner = (run) => `<div class="status run">${esc(run.step)} · ${Math.round((Date.now() - run.t0) / 1000)} s</div>${run.text ? `<div class="md">${md(run.text)}</div>` : ''}`;
+  // The kept analysis as the card shows it: its heading names its kind ("· kept"), the text, then the stamp (2026-12-02)
+  function xKeptHtml(q, X) {
+    let h = '';
+    if (X.kind === 'review') {
+      const r = X.rev;
+      h += `<div class="small"><b>Full game review</b> <span class="muted">· kept</span></div>`;
+      if (r.cm) h += `<div class="small muted">This review analysed the cash game as a match at 0-0, so its numbers come from match play.</div>`;
+      if (r.note) h += `<div class="small muted">${esc(r.note)}</div>`;
+      if (X.other) h += `<div class="small muted">The same position, in the same kind of game, came up in that reviewed game: this is its analysis.</div>`;
+      if (X.n > 1) h += `<div class="small muted">This part of the review covers ${X.n} positions together.</div>`;
+      h += `<div class="bqxh">${esc(X.h)}</div><div class="md">${md(X.md)}</div>${stampHtml(xStamp(X))}`;
+      const d = Q.xd.get(q.id) || Q.xl[q.id];
+      if (d && d.kind === 'deeper' && d.md) h += `<details class="small"><summary>Claude's Go deeper analysis from an earlier pass (${esc(d.by || 'model not recorded')})</summary><div class="md">${md(xShownMd(d))}</div>${stampHtml(xStamp({ ...d, kind: 'deeper' }))}</details>`;
+      return h;
+    }
+    return `<div class="small"><b>${XLV[X.level] || 'High'}</b> <span class="muted">· kept</span></div><div class="md">${md(xShownMd(X))}</div>${stampHtml(xStamp(X))}${timingFoot(X)}`;
+  }
+  const xCap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
   function xHtml(C) {
-    const q = C.q, X = xOf(q), run = C.xrun;
+    const q = C.q, X = xOf(q), run = C.xrun, kept = X.kind === 'review' || X.kind === 'deeper', was = kept ? xWas(q, X) : null;
     let h = '<div class="card bqx" id="bqX">';
-    // Medium and High: the method at that level (Opus 5.5 writer and fact verifier at that effort, one revision)
-    const lvBtns = (only) => ['medium', 'high'].filter((l) => !only || l === only).map((l) => btn(XLV[l], `BQ.xLevel('${l}')`, '', false, `The standard analysis with the writer and the fact verifier at ${l} effort`).replace('<button', `<button id="bqXlv-${l}"`)).join('');
-    const lvNote = `<div class="small muted">Medium and High: the standard analysis (the project's deep pass on this device, Opus 5.5 writer and fact verifier at that effort, one revision), kept for later passes. Medium: ${xTime('medium')}. High: ${xTime('high')}.</div>`;
+    // Medium and High (the method at that level: Opus 5.5 writer and fact verifier at that effort, one revision), always
+    // (2026-12-02): over a kept analysis New Medium and New High, which replace it when they finish
+    const lvBtns = () => ['medium', 'high'].map((l) => btn(`${kept ? 'New ' : ''}${XLV[l]}`, `BQ.xLevel('${l}')`, '', false, kept ? `Writes this position's analysis again at ${l} effort with the current method and tile rules; it replaces the kept one when it finishes` : `The standard analysis with the writer and the fact verifier at ${l} effort`).replace('<button', `<button id="bqXlv-${l}"`)).join('');
+    const times = `Medium: ${xTime('medium')}. High: ${xTime('high')}.`;
+    const lvNote = `<div class="small muted" id="bqXlvNote">${kept ? `${stampNewNote(was, 'Cancel keeps it')} ${times}` : `Medium and High: the standard analysis (the project's deep pass on this device, Opus 5.5 writer and fact verifier at that effort, one revision), kept for later passes. ${times}`}</div>`;
     const quick = Q.xq[q.id];
-    const quickHtml = quick ? `<div class="md">${md(quick.md)}</div><div class="small muted"><b>Quick explanation</b>${quick.by ? ` by ${esc(quick.by)}` : ''}: a first read, not checked.</div>` : '';
+    const quickHtml = quick ? `<div class="md">${md(quick.md)}</div>${stampHtml({ kind: 'quick', at: quick.at || '', where: quick.where || 'Blunder Quiz', secs: +quick.secs || 0, by: quick.by || '', method: quick.method || '', rules: quick.rules || '' })}` : '';
     if (run && run.mode === 'quick') {
       h += `<div id="bqXrun">${xRunInner(run)}</div><div class="row">${btn('Cancel', 'BQ.xCancel()')}</div>`;
       return h + '</div>';
     }
     if (run && run.mode === 'deeper') {
       if (X.kind === 'none') h += quickHtml;
+      // a New run: the kept analysis stays until the new one finishes (folded under this line)
+      else h += `<details class="small" id="bqXkeep"><summary>${esc(xCap(stampOver(was)))} stays until the new ${XLV[run.level]} finishes; then the new one replaces it (Cancel keeps it).</summary>${xKeptHtml(q, X)}</details>`;
       h += `<div class="small muted">${XLV[run.level]}: Claude (Opus 5.5, ${run.level} effort) is analysing this position: the project's deep pass on this device, then the writing, a fact verifier and one revision. It uses your Claude usage, and it's kept for later passes.</div>`;
       h += `<div id="bqXrun">${xRunInner(run)}</div><div class="row">${btn('Cancel', 'BQ.xCancel()')}${btn('Copy data for Max effort', 'BQ.xCopy()', '', false, 'What\'s done so far: the position, the engine\'s results and the explanation so far')}</div>`;
       h += `<div class="small muted">Copy data for Max effort copies what's done so far, for a new chat in the Backgammon Analysis project.</div>`;
       return h + '</div>';
     }
-    if (X.kind === 'review') {
-      const r = X.rev, link = /^https:\/\//.test(r.link || '') ? r.link : '';
-      h += `<div class="small"><b>From the full game review</b> ${link ? `<a href="${esc(link)}" target="_blank" rel="noopener">${esc(revName(r))}</a>` : esc(revName(r))}. Model: ${esc(r.model || 'unknown')}; effort: ${esc(r.effort || 'unknown')}.</div>`;
-      if (r.cm) h += `<div class="small muted">This review analysed the cash game as a match at 0-0, so its numbers come from match play.</div>`;
-      if (r.note) h += `<div class="small muted">${esc(r.note)}</div>`;
-      if (X.other) h += `<div class="small muted">The same position, in the same kind of game, came up in that reviewed game: this is its analysis.</div>`;
-      if (X.n > 1) h += `<div class="small muted">This part of the review covers ${X.n} positions together.</div>`;
-      h += `<div class="bqxh">${esc(X.h)}</div><div class="md">${md(X.md)}</div>`;
-      const d = Q.xd.get(q.id) || Q.xl[q.id];
-      if (d && d.kind === 'deeper' && d.md) h += `<details class="small"><summary>Claude's Go deeper analysis from an earlier pass (${esc(d.by || 'model not recorded')})</summary><div class="md">${md(d.md)}</div>${checkFoot(d.check)}</details>`;
-    } else if (X.kind === 'deeper') {
-      h += `<div class="small"><b>Claude's analysis</b> (${XLV[X.level] || 'Go deeper'}, ${X.from === 'review' ? 'made on the review page' : 'for the quiz'}${X.at ? `, ${esc(fmtDate(X.at))}` : ''}${X.secs ? `, took ${xDur(X.secs)}` : ''}). Written by ${esc(X.by || 'a model not recorded')}${X.check && X.check.by ? `; ${X.check.v === 2 ? 'verified' : 'fact-checked'} by ${esc(X.check.by)}` : ''}.${X.method ? ` Method ${esc(X.method)}.` : ''}</div>`;
-      h += `<div class="md">${md(X.md)}</div>${checkFoot(X.check)}${timingFoot(X)}`;
-      if (X.level === 'medium') h += `<div class="row">${lvBtns('high')}</div><div class="small muted">High: the same analysis written again at high effort (${xTime('high')}); it replaces this one.</div>`;
-    } else if (X.kind === 'none' && (quick || (C.xerr && C.xerr.mode !== 'copy'))) {
-      h += quickHtml;
-      if (C.xerr && C.xerr.mode !== 'copy') h += `<div class="small bad">${C.xerr.mode === 'deeper' ? `${XLV[C.xerr.level] || 'The analysis'}: ` : 'Quick explanation: '}${esc(C.xerr.msg)}</div>`;
-      h += `<div class="row">${C.xerr && C.xerr.mode === 'quick' ? btn('Try again', 'BQ.xRetry()') : ''}${lvBtns()}</div>${lvNote}`;
-    } else if (X.kind === 'loading' || X.kind === 'none') h += `<div class="small muted">Looking for this position's explanation…</div>`;
+    const err = C.xerr && C.xerr.mode !== 'copy' ? C.xerr : null, shown = kept || !!quick;
+    if (kept) h += xKeptHtml(q, X);
+    else if (X.kind === 'none' && (quick || err)) h += quickHtml;
+    else h += `<div class="small muted">Looking for this position's explanation…</div>`;
+    if (err && (kept || X.kind === 'none')) h += `<div class="small bad">${err.mode === 'deeper' ? `${XLV[err.level] || 'The analysis'}: ` : 'Quick explanation: '}${esc(err.msg)}</div>`;
+    if (kept || (X.kind === 'none' && (quick || err))) h += `<div class="row">${err && err.mode === 'quick' ? btn('Try again', 'BQ.xRetry()') : ''}${lvBtns()}</div>${lvNote}`;
     const busy = run && run.mode === 'copy';
     h += `<div class="row">${btn(busy ? 'Preparing…' : 'Copy data for Max effort', 'BQ.xCopy()', '', busy, 'The position, the engine\'s results and the explanation, for a new chat in the project at Max effort').replace('<button', '<button id="bqXcopy"')}`;
-    if (X.kind === 'review' || X.kind === 'deeper') h += btn('Report a flaw…', 'BQ.xFlaw()', '', busy, 'Type what was wrong; the copy goes into a chat in the project').replace('<button', '<button id="bqXflaw"');
+    if (shown) h += btn('Report a flaw…', 'BQ.xFlaw()', '', busy, 'Type what was wrong; the copy goes into a chat in the project').replace('<button', '<button id="bqXflaw"');
     if (q.rec && window.PG && PG.review) h += btn('Review the game', `BQ.reviewGame(${esc(JSON.stringify(q.rec))})`);
     if (X.kind !== 'review' && q.rev && /^https:\/\//.test(q.rev)) h += `<a class="btnlink" href="${esc(q.rev)}" target="_blank" rel="noopener">Open the review</a>`;
     h += `</div>`;
-    if (C.flawOpen && (X.kind === 'review' || X.kind === 'deeper')) h += `<div class="bqflaw"><textarea id="bqFlaw" rows="2" style="width:100%;box-sizing:border-box" placeholder="What was wrong with the explanation?" oninput="BQ._flawNote(this.value)">${esc(C.flawNote || '')}</textarea><div class="row">${btn('Copy the flaw report', 'BQ.xFlawCopy()', 'primary')}${btn('Cancel', 'BQ.xFlaw()')}</div></div>`;
-    h += `<div class="small muted">Copy data for Max effort: the position, the engine's results${X.kind === 'review' || X.kind === 'deeper' ? ' and this explanation' : ''}, to paste into a new chat in the Backgammon Analysis project.</div>`;
+    if (C.flawOpen && shown) h += `<div class="bqflaw"><textarea id="bqFlaw" rows="2" style="width:100%;box-sizing:border-box" placeholder="What was wrong with the explanation?" oninput="BQ._flawNote(this.value)">${esc(C.flawNote || '')}</textarea><div class="row">${btn('Copy the flaw report', 'BQ.xFlawCopy()', 'primary')}${btn('Cancel', 'BQ.xFlaw()')}</div></div>`;
+    h += `<div class="small muted">Copy data for Max effort: the position, the engine's results${shown ? ' and this explanation' : ''}, to paste into a new chat in the Backgammon Analysis project.</div>`;
     if (C.xerr && C.xerr.mode === 'copy') h += `<div class="small bad">${esc(C.xerr.msg)}</div>`;
     return h + '</div>';
   }
@@ -969,7 +1131,7 @@
   // ------------------------------------------------------------- On Demand: a description -> a filter, by Claude
   const OD_LANG = `A JSON filter over backgammon positions, as nested arrays. The position is the one faced before the decision, seen from "me" (the player deciding); "opp" is the opponent. Points are in each side's own numbering (1-6 its home board, 25 its bar).
 Numbers: ["at",side,point] checkers of that side on its point; ["count",side,lo,hi] its checkers on points lo..hi; ["blots",side,lo,hi]; ["points",side,lo,hi] points it holds (2+ checkers) in lo..hi; ["bar",side]; ["off",side] checkers borne off; ["pips",side]; ["cost"] what the game's decision cost; ["cube"] the cube value; ["turn"]; ["len"] match length (0 cash); ["away",side] points still needed in a match; ["+",a,b,...]; ["-",a,b]; plain numbers.
-Tests: ["==",a,b] ["!=",a,b] ["<",a,b] ["<=",a,b] [">",a,b] [">=",a,b]; ["and",t,...] ["or",t,...] ["not",t]; ["is",field,[values]] with field one of kind (checker|cube), decision (M checker play, R no double, D double, T take, P pass, B beaver), type (opening, blitz, vs-blitz, primevprime, priming, vs-priming, bearin, backgame, holding, vs-bearin, vs-backgame, vs-holding, middle, race, bearoff), theme (hitting, attack, blocking, anchoring, entering, safety, unhittable, holding, backgame, bearin, closing, gammon, cube, other), cubeKind (missed-DP, missed-TG, wrong-DP, wrong-TG, wrong-take, wrong-pass, wrong-beaver, missed-beaver), game (cash|match), source (bgplay|galaxy|review), roll ("6-4", higher first; "6-6"), opp (opponent name).
+Tests: ["==",a,b] ["!=",a,b] ["<",a,b] ["<=",a,b] [">",a,b] [">=",a,b]; ["and",t,...] ["or",t,...] ["not",t]; ["is",field,[values]] with field one of kind (checker|cube), decision (M checker play, R no double, D double, T take, P pass, B beaver), type (opening, blitz, vs-blitz, primevprime, priming, vs-priming, bearin, backgame, holding, vs-bearin, vs-backgame, vs-holding, middle, race, bearoff), theme (hitting, attack, blocking, anchoring, entering, safety, unhittable, holding, paynow, backgame, bearin, closing, gammon, cube, other), cubeKind (missed-DP, missed-TG, wrong-DP, wrong-TG, wrong-take, wrong-pass, wrong-beaver, missed-beaver), game (cash|match), source (bgplay|galaxy|review), roll ("6-4", higher first; "6-6"), opp (opponent name).
 Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] the play made in the game satisfies t. Inside them numbers describe the position after that play, and ["hits"] (checkers it hit), ["made",lo,hi] (points it newly made in lo..hi of my side), ["slots",lo,hi] (points where it left a new lone checker) also work.`;
   const OD_EX = `Examples: "their 5 point slotted" -> ["==",["at","opp",5],1]. "I'm on the bar" -> [">=",["bar","me"],1]. "best play hits" -> ["best",[">=",["hits"],1]]. "I made my 5 point in the game but shouldn't have" -> ["played",[">=",["made",5,5],1]]. "races where I'm behind" -> ["and",["is","type",["race"]],[">",["pips","me"],["pips","opp"]]]. "cube decisions in matches" -> ["and",["is","kind",["cube"]],["is","game",["match"]]].`;
   const NUMS = new Set(['at', 'count', 'blots', 'points', 'bar', 'off', 'pips', 'cost', 'cube', 'turn', 'len', 'away', '+', '-', 'hits', 'made', 'slots']);
@@ -1737,5 +1899,6 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     sole: () => { if (window.PG && PG.second && PG.second()) PA.checked = false; paint(); }, runElsewhere: () => { const o = paSecond() ? paOther() : null; return !!(o && o.dev === paDev()); },
     paOpen, paInput, paClose, paStart, paStop, paEndOpen, paEndSave, paEndSkip, paEndClose, tick, devs, paRqShow, paRqHide, paRqWait, paRqCancel, paRqStop, paRqLost, paRqHere, _paRqState: () => paRqState(), _paWhy: () => paWhy(), _paTyped: (v) => { if (PA.end) PA.end.typed = v; }, _PA: PA, _paCal: paCal, _paTodo: paTodo, _xHigh: xHigh,
     realGame, reviewGame, odOpen, odClose, odFind, odUse, odOff, odRecent, explain, xCancel, xRetry, xLevel, xCopy, xSheetCopy, xSheetSelect, xSheetClose, keepFromReview, keptForReview,
-    get on() { return Q.open; }, _Q: Q, _show: (id) => { const q = questions().find((x) => x.id === id); if (q) show(q); }, _questions: questions, _pool: pool, _themeOf: themeOf, _parseX: parseX, _setup: setup, _odCheck: odCheck, _odCompute: odCompute, _shots: shots, _xOf: xOf, _revOf: revOf, _xkey: xkey, _gkey: gkey, _XR: XR };
+    _stampLines: stampLines, _stampHtml: stampHtml, _stampEngine: stampEngine, _xStamp: xStamp,     // (2026-12-02) tests/regen
+    get on() { return Q.open; }, _Q: Q, _show: (id) => { const q = questions().find((x) => x.id === id); if (q) show(q); }, _questions: questions, _pool: pool, _themeOf: themeOf, _payNowFits: payNowFits, _parseX: parseX, _setup: setup, _odCheck: odCheck, _odCompute: odCompute, _shots: shots, _xOf: xOf, _revOf: revOf, _xkey: xkey, _gkey: gkey, _XR: XR };
 })();

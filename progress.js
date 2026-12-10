@@ -6,7 +6,7 @@
 //  - Open Sage's decisions at 4-ply, for its PR;
 //  - every roll's luck at 1-ply (XG: the equity after the roll with the best play, minus the equity before it; a joker
 //    is luck above +0.300, an anti-joker below -0.300; the opening roll is left out).
-// The Progress tab charts the records: PR over time (each game, and the last 500 decisions with a 95% range), monthly
+// The Progress tab charts the records: PR over time (each game, and the last 1000 decisions with a 95% range), monthly
 // totals, splits, position types, cube errors, luck. Games come from the tile (each game as it ends), from Saved games
 // (the back-fill, and games sent for review) and from the offline app (pasted, marked for review or for progress only).
 // The offline app scores nothing for progress: it keeps every finished game and sends it to the tile.
@@ -14,7 +14,7 @@
 // exposes only window.PG.
 (function () {
   'use strict';
-  const CRIT = 0.020, JOKER = 0.300, WIN_N = 500, Z95 = 1.96, SD0 = 19, KEY = 'bgplay-track', V = 1;
+  const CRIT = 0.020, JOKER = 0.300, WIN_N = 1000, Z95 = 1.96, SD0 = 19, KEY = 'bgplay-track', V = 1;
   // The band colours of the arrows and lists (the user's rule, 2026-11-27): best green, close grey, error yellow,
   // blunder red.
   const COL = { best: '#2e9e4f', close: '#a4a4a4', error: '#f2c230', blunder: '#e0413a' };
@@ -39,6 +39,8 @@
     ['wrong-DP', 'Wrong double, too early'], ['wrong-TG', 'Wrong double, too good to double'], ['wrong-take', 'Wrong take'], ['wrong-pass', 'Wrong pass'],
     ['wrong-beaver', 'Wrong beaver'], ['missed-beaver', 'Missed beaver']];
   const r3 = (x) => Math.round(x * 1000) / 1000, r4 = (x) => Math.round(x * 10000) / 10000;
+  // a save that fails (storage full or blocked): app.js shows one warning a visit (S4, item 3)
+  const saveWarn = (e) => { try { if (typeof saveFailed === 'function') saveFailed(e); } catch (x) { /* nothing more to do */ } };
   const bandOf = (c) => { const v = r3(Math.max(0, c)); return v >= 0.08 ? 'blunder' : v >= 0.02 ? 'error' : v > 0 ? 'close' : 'best'; };
   const TR = { q: [], out: [], docs: new Map(), db: null, loaded: false, busy: false, cur: null, err: '', dbErr: '', view: { type: 'all', len: 0, metric: 'pr', vals: false }, hover: -1 };
   try { TR.view.metric = localStorage.getItem('bgplay-pgmetric') || 'pr'; } catch (e) { /* the default */ }
@@ -88,7 +90,7 @@
 
   // ------------------------------------------------------------- the queue
   function load() { try { const x = JSON.parse(localStorage.getItem(KEY) || 'null'); if (x) { TR.q = x.q || []; TR.out = x.out || []; } } catch (e) { /* start empty */ } for (const r of TR.out) TR.docs.set(r.id, r); }
-  function persist() { try { localStorage.setItem(KEY, JSON.stringify({ q: TR.q, out: TR.out })); } catch (e) { /* full: the queue lives on in memory */ } }
+  function persist() { try { localStorage.setItem(KEY, JSON.stringify({ q: TR.q, out: TR.out })); } catch (e) { saveWarn(e); } }   // full: the queue lives on in memory, and one warning a visit (S4)
   const tracked = (id) => TR.docs.has(id) || TR.out.some((r) => r.id === id);
   const queued = (id) => TR.q.some((x) => x.id === id || (x.ids && x.ids.includes(id))) || (TR.cur && TR.cur.id === id);
   // The games in a BG Play game file: [{id, ...}] with their own ids (a match: <file id>-g<n>).
@@ -169,7 +171,7 @@
   async function kick() {
     if (TARGET !== 'tile') return;
     if (!DV.per) dvBench(); dvPresence();                // the engine may have just started (see DV)
-    if (TR.busy) return;
+    if (TR.busy || holdWork()) return;                   // (S4, G1) a device that holds its work during a game: after it
     if (!TR.q.length) return roKick();
     if (ENG.state !== 'ready' || !ENG.pool) return;
     TR.busy = true; paint();
@@ -313,12 +315,12 @@
   const RO = { busy: false, cur: null, left: 0, jobs: 0, n: +window.BGP_RO_N || 360, cubeN: +window.BGP_RO_CUBEN || 432, preset: 3, cache: {} };   // (tests set fewer games)
   const RO_KEY = 'bgplay-ro', WIDE = 0.08, RO_MAX = 6, NOCONTACT = new Set(['race', 'bearoff']);
   try { RO.cache = JSON.parse(localStorage.getItem(RO_KEY) || '{}') || {}; } catch (e) { RO.cache = {}; }
-  const roSave = () => { try { localStorage.setItem(RO_KEY, JSON.stringify(RO.cache)); } catch (e) { /* redone next time */ } };
+  const roSave = () => { try { localStorage.setItem(RO_KEY, JSON.stringify(RO.cache)); } catch (e) { saveWarn(e); } };   // redone next time; one warning a visit (S4)
   const roWants = (d) => !!(d.n && d.t > 2 && !NOCONTACT.has(d.pt) && (d.k !== 'M' || d.c >= 0.0005 || (d.g != null && d.g < WIDE)));
   const roPending = (r) => !!(r && r.v === V && r.lvl !== 'ro' && r.ev && Array.isArray(r.decs));
   const roList = () => [...TR.docs.values()].filter(roPending).sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
   async function roKick() {
-    if (TARGET !== 'tile' || RO.busy || TR.busy || TR.q.length || !TR.loaded || ENG.state !== 'ready' || !ENG.pool || RO.off || window.BGP_NO_ROLLOUT) return;
+    if (TARGET !== 'tile' || RO.busy || TR.busy || TR.q.length || !TR.loaded || ENG.state !== 'ready' || !ENG.pool || RO.off || window.BGP_NO_ROLLOUT || holdWork()) return;
     dvPeers();                                           // (2026-12-01, evening) the records' word is fresh, as the room's
     if (!dvMine()) return;                               // another copy of the tile does them (see DV below)
     let list = roList(); if (!list.length) return;
@@ -483,11 +485,29 @@
   // For the end panel, the review and the Full reviews list: a game's record, its costs once rolled out, a saved game's ER.
   const recIdOf = (gm, M) => (gm.rules.type === 'match' && M ? `${M.id}-g${gm.n}` : gm.id);
   const recOf = (gm, M) => TR.docs.get(recIdOf(gm, M)) || null;
-  function costsFor(pairs) {
-    const recs = pairs.map(([, id]) => TR.docs.get(id));
-    if (!recs.length || recs.some((r) => !r || r.lvl !== 'ro')) return null;
-    return pairs.flatMap(([g], i) => recs[i].decs.map((d) => ({ g, t: d.t, k: d.k, c: d.c, n: d.n, b: d.b })));
+  // part (S4 build 2): the decisions of the games whose records are rolled out, the others left out (a saved match rolled
+  // out in part); without it, every game's or null.
+  function costsFor(pairs, part) {
+    const recs = pairs.map(([, id]) => TR.docs.get(id)), ok = (r) => !!(r && r.lvl === 'ro');
+    if (!part && (!recs.length || !recs.every(ok))) return null;
+    return pairs.flatMap(([g], i) => (ok(recs[i]) ? recs[i].decs.map((d) => decCost(recs[i], g, d)) : []));
   }
+  // (S4 build 2, B2) A decision's cost for the review, with what the record keeps of its rollout (ro): for a decision
+  // rolled out here, its rolled-out cost and best play and, for an error (0.020 or more), the rollout's top plays with
+  // their costs (top) or the cube's equities (eq), and the games of the record's rollout when it says; for one whose cost
+  // came from a full review (cd kept), that cost and best play. The record keeps no SE. A decision at 4-ply or from the
+  // book has none. The review shows it above its own 4-ply list (review.js rvRoBlock).
+  function roOf(r, d) {
+    if (d.cd != null) return { src: 'rv', k: d.k, c: d.c, b: d.b, p: d.p };
+    if (!d.ro) return null;
+    const x = { src: 'ro', k: d.k, c: d.c, b: d.b, p: d.p };
+    if (Array.isArray(d.top) && d.top.length) x.top = d.top;
+    if (d.eq) x.eq = d.eq;
+    if (r.ro && +r.ro.games) x.games = +r.ro.games;
+    if (r.ro && +r.ro.cube) x.cube = +r.ro.cube;
+    return x;
+  }
+  const decCost = (r, g, d) => { const x = roOf(r, d); return { g, t: d.t, k: d.k, c: d.c, n: d.n, b: d.b, ...(x ? { ro: x } : {}) }; };
   const nGames = new Map();
   function erOf(e) {
     if (!e || !e.id) return null;
@@ -731,7 +751,7 @@
       if (p.kind !== 'viewer' || !own || p.guest || x.bgp !== PROTO || now - (+p.updatedAt || 0) > STALE) continue;
       const s = DV.seen.get(p.peer) || { sigAt: now }; if (x.ok) s.ok = now; s.at = now; DV.seen.set(p.peer, s);
       const q = { peer: String(p.peer), label: String(x.dev || 'other device').slice(0, 30), did: typeof x.did === 'string' ? x.did.slice(0, 12) : '', sc: +x.sc || 0, ok: !!x.ok,
-        ready: !!x.ok || !!(s.ok && now - s.ok < GRACE), cur: typeof x.cur === 'string' ? x.cur.slice(0, 80) : '', d: +x.d || 0, nd: +x.nd || 0,
+        ready: !!x.ok || (!x.hold && !!(s.ok && now - s.ok < GRACE)), cur: typeof x.cur === 'string' ? x.cur.slice(0, 80) : '', d: +x.d || 0, nd: +x.nd || 0,   // (G1: hold, not ready at once)
         vis: x.vis == null ? null : +x.vis ? 1 : 0, pr: +x.pr || 0, q: +x.q || 0, la: typeof x.la === 'string' ? x.la.slice(0, 30) : '', upd: +p.updatedAt || 0 };
       const sig = `${q.cur}|${q.d}|${q.pr}`; if (s.sig !== sig) { s.sig = sig; s.sigAt = now; s.stall = false; }
       if (q.did) DV.inRoom.set(q.did, now);              // when this copy last saw that device in the room (the card)
@@ -769,7 +789,9 @@
     for (const q of out) { const s = DV.seen.get(q.peer); s.ledAt = L && L.peer === q.peer ? s.ledAt || now : 0; }
   }
   const dvSick = () => !!(DV.sick && Date.now() - DV.sick < 3 * RESTART);
-  const dvOk = () => sole() && !RO.off && !window.BGP_NO_ROLLOUT && ENG.state === 'ready' && !!ENG.pool && TR.loaded && DV.per > 0 && !dvSick();
+  // (S4, G1) not while this device holds its work during a game: its presence and record say ok 0 (and hold 1), and the others
+  // take the rollouts at once
+  const dvOk = () => sole() && !RO.off && !window.BGP_NO_ROLLOUT && ENG.state === 'ready' && !!ENG.pool && TR.loaded && DV.per > 0 && !dvSick() && !holdWork();
   // Rollouts this copy can run at once when it's free: its workers but one, or on a computer up to 8 with extra workers.
   const dvTarget = () => (DV.mob ? 0 : Math.min(RO_THREADS, (navigator.hardwareConcurrency || 2) - 2));
   const dvThreads = () => Math.max(1, (ENG.pool ? ENG.pool.n : S.set.workers) - 1, dvTarget());
@@ -822,6 +844,7 @@
     const x = { bgp: PROTO, dev: DV.name, did: DS.id, sc: DV.per ? dvScore() : 0, ok: dvOk() ? 1 : 0, cur: c ? c.id : null, d: c ? c.done : 0, nd: c ? c.n : 0, beat: DV.beat,
       vis: visible() ? 1 : 0, pr: RO.jobs, q: TR.loaded ? roList().length : 0, la: DS.la || null };
     if (second()) x.sec = 1;                             // a second window: the others leave it out (dvPeers)
+    if (holdWork()) x.hold = 1;                          // (S4, G1) holding its work during a game (dvPeers)
     const s = JSON.stringify(x); if (s === DV.pres) return; DV.pres = s;
     try { Promise.resolve(DV.room.presence(x)).catch(() => {}); } catch (e) { /* the room has gone: dvSolo follows */ }
   }
@@ -925,7 +948,7 @@
     // (64.1 from 03:37 to 05:44 UTC that night).
     if ((!visible() || dvQuiet()) && DV.room && !RO.busy && !DV.bench && now - (DS.benchLast || DS.dbAt || now) >= HID_BENCH) dvBench(true);
     // this copy's own watchdog: rolling out, and no rollout job has finished for RO_STALL
-    if (RO.busy && ENG.pool && now - Math.max(RO.jobAt || 0, RO.passAt || 0) >= RO_STALL) dvRestart('pool-restart');
+    if (RO.busy && ENG.pool && !holdWork() && now - Math.max(RO.jobAt || 0, RO.passAt || 0) >= RO_STALL) dvRestart('pool-restart');   // (G1: not while held)
     dvBehind(now); dvRecover(now);
     if (sole()) swQuery(); else if (second() && now - SOLE.swAt >= 60000) swWrite();      // (2026-12-02: second windows)
   }
@@ -948,6 +971,13 @@
     DS.ev.push({ t: iso(), e: String(e).slice(0, 40) }); DS.ev = DS.ev.slice(-10); dsWant();
   }
   function dsErr(t) { DS.err = String(t).slice(0, 100); }
+  // (S4, G1) app.js: this device's hold of the work during a game started (the others are told, and a pass under way gives
+  // way to a copy that can take it) or ended (the scoring and the rollouts carry on)
+  function held(on) {
+    if (TARGET !== 'tile') return;
+    dvPresence(); dsWant();
+    if (on) dvUpdate(); else { RO.jobAt = Date.now(); kick(); }      // (the watchdog counts from the end of the hold)
+  }
   // The window hidden or shown: written 2 s later (a flicker writes once), and the speed measured again 60 s after it
   // was hidden (if it still is) or 5 s after it was shown.
   function onVis() {
@@ -1344,16 +1374,29 @@
   function setView(k, v) { TR.view[k] = v; if (k === 'type' && v !== 'match') TR.view.len = 0; TR.hover = -1; paint(); }
   const isOpen = () => { const ov = $('progOv'); return !!(ov && ov.classList.contains('open')); };
   // Redraws the tab when it's open (keeping its scroll), else the end-of-game panel's progress line.
+  // (S4, B1) the view is kept by the row or heading at its top, not by pixels: the chart is drawn first, so the page has
+  // its full height when the scroll is put back, and a line above that changed height (the status line, the Devices
+  // card) doesn't move what is being read.
   function paint() {
     dvPresence();                                       // the other open copies see this one's state (sent only when it changes)
     if (S.ui.menu === 'imported' && typeof renderMenu === 'function') renderMenu();     // a paste's summary: games added
     if (!isOpen()) { if (typeof renderSide === 'function' && S.game && S.game.phase === 'over') renderSide(); return; }
-    const ov = $('progOv'), body = ov.querySelector('.pgbody'), top = body ? body.scrollTop : 0;
+    const ov = $('progOv'), body = ov.querySelector('.pgbody'), top = body ? body.scrollTop : 0, at = body && top ? topMark(body) : null;
     const fe = document.activeElement, sel = fe && fe.id === 'dvName' ? [fe.selectionStart, fe.selectionEnd] : null;   // typing a name: kept
     ov.innerHTML = page();
     if (sel) { const el = $('dvName'); if (el) { el.focus(); try { el.setSelectionRange(sel[0], sel[1]); } catch (e) { /* fine */ } } }
-    const nb = ov.querySelector('.pgbody'); if (nb) nb.scrollTop = top;
     hookChart();
+    const nb = ov.querySelector('.pgbody'); if (nb) { nb.scrollTop = top; if (at) backTo(nb, at); }
+  }
+  // The first marked row or heading (data-a) not above the view's top, and how far below the top it starts.
+  function topMark(body) {
+    const bt = body.getBoundingClientRect().top;
+    for (const el of body.querySelectorAll('[data-a]')) { const r = el.getBoundingClientRect(); if (r.height && r.bottom > bt + 1) return { k: el.getAttribute('data-a'), off: r.top - bt }; }
+    return null;
+  }
+  function backTo(body, at) {
+    let el = null; for (const e of body.querySelectorAll('[data-a]')) if (e.getAttribute('data-a') === at.k) { el = e; break; }
+    if (el) body.scrollTop += el.getBoundingClientRect().top - body.getBoundingClientRect().top - at.off;
   }
   function page() {
     const recs = filtered(), v = TR.view, lens = [...new Set(all().filter((r) => r.type === 'match').map((r) => r.len))].sort((a, b) => a - b);
@@ -1373,7 +1416,7 @@
     // headline figures: each one is drawn over time below when tapped
     const them = recs.reduce((a, r) => { a.n += (r.them && r.them.n) || 0; a.lost += (r.them && r.them.lost) || 0; return a; }, { n: 0, lost: 0 });
     const tile = (k, cls, lab, val, sub) => `<button class="tile${cls ? ' ' + cls : ''}${m.k === k ? ' sel' : ''}" aria-pressed="${m.k === k}" onclick="PG.metric('${k}', 1)"><span class="lab">${lab}</span><span class="val">${val}</span><span class="sub">${sub}</span></button>`;
-    h += '<div class="tiles">';
+    h += '<div class="tiles" data-a="tiles">';
     h += tile('pr', 'hero', `PR, last ${Math.min(WIN_N, last.rn)} decisions`, f2(last.roll), `± ${f1(lastCi)} (95%) · ${esc(rating(last.roll))}`);
     h += tile('pr', '', `PR, all ${plural(A.n, 'decision')}`, f2(A.pr), `${plural(recs.length, 'game')} · ${esc(rating(A.pr))}`);
     h += tile('prM', '', 'Checker play PR', f2(A.prM), plural(A.nM, 'checker play'));
@@ -1387,11 +1430,11 @@
     // the chosen figure over time, with its values as a table
     const S2 = seriesOf(m, recs), fmt = fmtOf(m), many = `${m.one}s`;
     const lineName = m.opp ? `Last ${WIN_N} or so decisions (whole games)` : `Last ${m.win} ${many}`;
-    h += `<h2 id="pgChartH">${esc(m.name)} over time</h2>`;
+    h += `<h2 id="pgChartH" data-a="h:chart">${esc(m.name)} over time</h2>`;
     h += `<div class="mchips" role="group" aria-label="The figure to chart">${METRICS.map((x) => `<button class="${x.k === m.k ? 'on' : ''}" aria-pressed="${x.k === m.k}" onclick="PG.metric('${x.k}')">${esc(x.chip)}</button>`).join('')}</div>`;
     h += `<div class="legend"><span><svg class="key" width="12" height="12"><circle cx="6" cy="6" r="4" fill="var(--muted)"/></svg>Each game</span><span><svg class="key" width="18" height="12"><line x1="1" y1="6" x2="17" y2="6" stroke="var(--accent)" stroke-width="2" stroke-linecap="round"/></svg>${esc(lineName)}</span>${m.opp ? '' : '<span><svg class="key" width="14" height="12"><rect x="1" y="2" width="12" height="8" rx="2" fill="var(--accent)" opacity=".16"/></svg>95% range</span>'}<span><svg class="key" width="20" height="12"><line x1="1" y1="6" x2="19" y2="6" stroke="var(--ink)" stroke-opacity=".6" stroke-width="1.5" stroke-dasharray="5 3"/></svg>All so far</span>${m.xg ? '<span class="muted">Shading: XG\'s rating bands</span>' : ''}</div>`;
-    h += `<div class="chart" id="pgChart" tabindex="0" aria-label="${esc(m.name)} over time: each game, the ${esc(lineName.toLowerCase())} and all games so far. The chart's values are in the table under it."></div>`;
-    h += `<details class="vals"${v.vals ? ' open' : ''} ontoggle="PG.vals(this.open)"><summary>The chart's values</summary><div class="tscroll"><table class="pt"><tr><th>Date</th><th>Game</th><th>This game</th><th class="w">${esc(many[0].toUpperCase() + many.slice(1))}</th><th>${esc(m.opp ? 'Last ~500' : `Last ${m.win}`)}</th><th class="w">95% range</th><th>All so far</th></tr>`;
+    h += `<div class="chart" id="pgChart" data-a="chart" tabindex="0" aria-label="${esc(m.name)} over time: each game, the ${esc(lineName.toLowerCase())} and all games so far. The chart's values are in the table under it."></div>`;
+    h += `<details class="vals"${v.vals ? ' open' : ''} ontoggle="PG.vals(this.open)"><summary>The chart's values</summary><div class="tscroll"><table class="pt"><tr><th>Date</th><th>Game</th><th>This game</th><th class="w">${esc(many[0].toUpperCase() + many.slice(1))}</th><th>${esc(m.opp ? `Last ~${WIN_N}` : `Last ${m.win}`)}</th><th class="w">95% range</th><th>All so far</th></tr>`;
     for (const p of S2.slice().reverse()) h += `<tr><td>${esc(day(p.r.at))}<span class="w"> ${esc(when(p.r.at).split(' ').pop())}</span></td><td>${esc(gameName(p.r))}</td><td>${fmt(p.g)}</td><td class="w">${m.hit && p.gn ? `${p.gh} of ${p.gn}` : p.gn}</td><td>${fmt(p.roll)}</td><td class="w">${esc(rangeText(m, p).replace(/^\(95%: |\)$/g, '')) || '–'}</td><td>${fmt(p.cum)}</td></tr>`;
     h += '</table></div></details>';
     const sdM = m.hit || m.opp ? 0 : sdOf(list.filter(m.pick));
@@ -1403,7 +1446,7 @@
       crit: 'Critical decisions: those where the second-best choice cost 0.020 or more, so only the best avoided an error; the line takes your last 100. The 95% range is Wilson\'s interval for a share.',
       err: 'Errors: decisions that cost 0.020 to 0.080, per 100 counted decisions. The 95% range is Wilson\'s interval for a share.',
       blu: 'Blunders: decisions that cost 0.080 or more, per 100 counted decisions. The 95% range is Wilson\'s interval for a share.',
-      opp: 'Opponent PR: your opponent\'s decisions, counted and scored the same way. Only each game\'s totals are kept for the opponent, so the line takes whole games (about 500 decisions) and has no 95% range.',
+      opp: 'Opponent PR: your opponent\'s decisions, counted and scored the same way. Only each game\'s totals are kept for the opponent, so the line takes whole games (about ' + WIN_N + ' decisions) and has no 95% range.',
     };
     h += `<p class="muted small">${notes[m.k]}</p>`;
     const nRo = recs.filter((r) => r.lvl === 'ro').length;
@@ -1415,7 +1458,7 @@
     }
     // monthly
     const months = new Map(); for (const r of recs) { const k = r.at.slice(0, 7); if (!months.has(k)) months.set(k, []); months.get(k).push(r); }
-    h += `<h2>By month</h2><div class="tscroll"><table class="pt"><tr><th>Month</th><th class="w">Games</th><th class="w">Decisions</th><th>PR</th><th>Checker</th><th>Cube</th><th>Errors /100</th><th>Blunders /100</th><th>Best</th></tr>`;
+    h += `<h2 data-a="h:By month">By month</h2><div class="tscroll"><table class="pt"><tr><th>Month</th><th class="w">Games</th><th class="w">Decisions</th><th>PR</th><th>Checker</th><th>Cube</th><th>Errors /100</th><th>Blunders /100</th><th>Best</th></tr>`;
     for (const [k, rs] of [...months.entries()].reverse()) {
       const a = agg(counted(rs)), d = new Date(k + '-15');
       h += `<tr><td>${esc(d.toLocaleDateString(undefined, { month: 'short', year: 'numeric' }))}</td><td class="w">${rs.length}</td><td class="w">${a.n}</td><td>${f2(a.pr)}</td><td>${f2(a.prM)}</td><td>${f2(a.prC)}</td><td>${per100(a.band.error, a.n)}</td><td>${per100(a.band.blunder, a.n)}</td><td>${pc(a.band.best, a.n)}</td></tr>`;
@@ -1425,7 +1468,7 @@
     const rows = [['All', list], ['Checker plays', list.filter((d) => d.k === 'M')], ['Cube decisions', list.filter((d) => d.k !== 'M')]];
     if (v.type === 'all') rows.push(['Cash games', counted(recs.filter((r) => r.type === 'cash'))], ['Matches', counted(recs.filter((r) => r.type === 'match'))]);
     if (v.type !== 'cash' && !v.len) for (const L of [...new Set(recs.filter((r) => r.type === 'match').map((r) => r.len))].sort((a, b) => a - b)) rows.push([`${L}-point matches`, counted(recs.filter((r) => r.type === 'match' && r.len === L))]);
-    h += `<h2>Splits</h2><div class="tscroll"><table class="pt"><tr><th></th><th class="w">Decisions</th><th>PR</th><th>from blunders</th><th>from errors</th><th>from smaller</th><th class="w">Errors /100</th><th class="w">Blunders /100</th><th>Best</th><th class="w">Critical best</th></tr>`;
+    h += `<h2 data-a="h:Splits">Splits</h2><div class="tscroll"><table class="pt"><tr><th></th><th class="w">Decisions</th><th>PR</th><th>from blunders</th><th>from errors</th><th>from smaller</th><th class="w">Errors /100</th><th class="w">Blunders /100</th><th>Best</th><th class="w">Critical best</th></tr>`;
     for (const [name, ds] of rows) {
       const a = agg(ds), pp = (x) => (a.n ? f2((x * 500) / a.n) : '–');
       h += `<tr><td>${esc(name)}</td><td class="w">${a.n}</td><td>${f2(a.pr)}</td><td>${pp(a.part.blunder)}</td><td>${pp(a.part.error)}</td><td>${pp(a.part.close)}</td><td class="w">${per100(a.band.error, a.n)}</td><td class="w">${per100(a.band.blunder, a.n)}</td><td>${pc(a.band.best, a.n)}</td><td class="w">${a.crit ? `${pc(a.critBest, a.crit)} of ${a.crit}` : '–'}</td></tr>`;
@@ -1433,7 +1476,7 @@
     h += `</table></div><p class="muted small">Checker and cube PR are each over their own decisions (XG's levels); the three \"from\" columns add up to the row's PR. Critical: the decisions where the second-best choice cost 0.020 or more, so only the best one avoided an error.</p>`;
     // position types
     const byType = new Map(); for (const d of list) { const k = d.pt || 'middle'; if (!byType.has(k)) byType.set(k, []); byType.get(k).push(d); }
-    h += `<h2>By position type</h2><div class="legend">${['best', 'close', 'error', 'blunder'].map((b) => `<span><svg class="key" width="12" height="12"><rect x="1" y="1" width="10" height="10" rx="2" fill="${COL[b]}"/></svg>${BAND_NAMES[b]}</span>`).join('')}</div>`;
+    h += `<h2 data-a="h:By position type">By position type</h2><div class="legend">${['best', 'close', 'error', 'blunder'].map((b) => `<span><svg class="key" width="12" height="12"><rect x="1" y="1" width="10" height="10" rx="2" fill="${COL[b]}"/></svg>${BAND_NAMES[b]}</span>`).join('')}</div>`;
     h += `<div class="tscroll"><table class="pt types"><tr><th>Position type · decisions</th><th>PR</th><th>Best</th><th>Critical best</th></tr>`;
     for (const [k, name] of TYPES) {
       const ds = byType.get(k); if (!ds || !ds.length) continue;
@@ -1444,7 +1487,7 @@
     // cube errors
     const cube = list.filter((d) => d.k !== 'M'), kinds = new Map();
     for (const d of counted(recs).filter((x) => x.ck)) { const e = kinds.get(d.ck) || { n: 0, err: 0, lost: 0 }; e.n++; if (r3(d.c) >= CRIT) e.err++; e.lost += d.c; kinds.set(d.ck, e); }
-    h += `<h2>Cube</h2>`;
+    h += `<h2 data-a="h:Cube">Cube</h2>`;
     if (!cube.length) h += '<p class="muted">No counted cube decisions in this selection.</p>';
     else {
       h += `<div class="tscroll"><table class="pt"><tr><th>Kind</th><th>Times</th><th>0.020 or more</th><th class="w">Equity lost</th><th>PR points</th></tr>`;
@@ -1456,17 +1499,19 @@
     const lk = recs.reduce((a, r) => { const L = r.luck || {}; a.you += L.you || 0; a.them += L.them || 0; a.ry += (L.rolls || [0])[0] || 0; a.rt += (L.rolls || [0, 0])[1] || 0;
       a.jy += (L.jokers || [0])[0] || 0; a.jt += (L.jokers || [0, 0])[1] || 0; a.ay += (L.anti || [0])[0] || 0; a.at += (L.anti || [0, 0])[1] || 0; return a; }, { you: 0, them: 0, ry: 0, rt: 0, jy: 0, jt: 0, ay: 0, at: 0 });
     const cashR = recs.filter((r) => r.type === 'cash' && r.lar != null), won = cashR.reduce((a, r) => a + r.res.pts, 0), lar = cashR.reduce((a, r) => a + r.lar, 0);
-    h += `<h2>Luck</h2><div class="tscroll"><table class="pt"><tr><th></th><th class="w">Rolls</th><th>Luck per roll</th><th>XG's word for it</th><th>Jokers</th><th>Anti-jokers</th></tr>`;
+    h += `<h2 data-a="h:Luck">Luck</h2><div class="tscroll"><table class="pt"><tr><th></th><th class="w">Rolls</th><th>Luck per roll</th><th>XG's word for it</th><th>Jokers</th><th>Anti-jokers</th></tr>`;
     h += `<tr><td>You</td><td class="w">${lk.ry}</td><td>${lk.ry ? sgn(lk.you / lk.ry, 3) : '–'}</td><td>${esc(luckLabel(lk.ry ? lk.you / lk.ry : null))}</td><td>${lk.jy}</td><td>${lk.ay}</td></tr>`;
     h += `<tr><td>Opponents</td><td class="w">${lk.rt}</td><td>${lk.rt ? sgn(lk.them / lk.rt, 3) : '–'}</td><td>${esc(luckLabel(lk.rt ? lk.them / lk.rt : null))}</td><td>${lk.jt}</td><td>${lk.at}</td></tr></table></div>`;
     if (cashR.length) h += `<p class="small">Cash games: ${sgn(won, 0)} ${Math.abs(won) === 1 ? 'point' : 'points'} in ${plural(cashR.length, 'game')}; luck-adjusted, ${sgn(lar, 1)}. The luck-adjusted result takes the dice out: the points won minus the net luck in points (your luck minus your opponent's, at each roll's cube).</p>`;
     h += `<p class="muted small">Luck of a roll: the equity after it with the best play minus the equity before it, at 1-ply (XG's definition); a joker gains more than 0.300, an anti-joker loses more than 0.300. Opening rolls are left out.</p>`;
     // games: the chart's table
-    h += `<h2>Games</h2><div class="tscroll"><table class="pt games"><tr><th>Date</th><th class="w">Opponent</th><th>Game</th><th>Result</th><th>PR</th><th class="w">Last 500</th><th class="w">Opponent PR</th><th class="w">Luck</th><th class="w">Decisions</th><th></th></tr>`;
-    for (const s of S2.slice().reverse()) {
+    h += `<h2 data-a="h:Games">Games</h2><div class="tscroll"><table class="pt games"><tr><th>Date</th><th class="w">Opponent</th><th>Game</th><th>Result</th><th>PR</th><th class="w">Last ${WIN_N}</th><th class="w">Opponent PR</th><th class="w">Luck</th><th class="w">Decisions</th><th></th></tr>`;
+    // (S4, B3) each row's PR is the game's own, counted as the chart counts it; Last N and Decisions are the PR line's,
+    // whichever figure the chart shows
+    for (const s of P.slice().reverse()) {
       const r = s.r, L = r.luck || {}, net = (L.youPts || 0) - (L.themPts || 0);
       const game = r.type === 'cash' ? 'Cash' : `${r.len}-pt, game ${r.match ? r.match.n : ''}`;
-      h += `<tr><td>${esc(day(r.at))}<span class="w"> ${esc(when(r.at).split(' ').pop())}</span></td><td class="w">${esc(oppName(r.opp))}</td><td>${esc(game)}</td><td>${sgn(r.res ? r.res.pts : 0, 0)}</td><td>${f2(s.pr)}</td><td class="w">${f2(s.roll)}</td><td class="w">${f2(r.them && r.them.n ? (r.them.lost * 500) / r.them.n : null)}</td><td class="w">${sgn(net, 2)}</td><td class="w">${s.gn}</td><td>${btn('Review', `PG.review(${esc(JSON.stringify(r.id))})`, 'small')}</td></tr>`;
+      h += `<tr data-a="${esc('g:' + r.id)}"><td>${esc(day(r.at))}<span class="w"> ${esc(when(r.at).split(' ').pop())}</span></td><td class="w">${esc(oppName(r.opp))}</td><td>${esc(game)}</td><td>${sgn(r.res ? r.res.pts : 0, 0)}</td><td>${f2(agg(counted([r])).pr)}</td><td class="w">${f2(s.roll)}</td><td class="w">${f2(r.them && r.them.n ? (r.them.lost * 500) / r.them.n : null)}</td><td class="w">${sgn(net, 2)}</td><td class="w">${s.gn}</td><td>${btn('Review', `PG.review(${esc(JSON.stringify(r.id))})`, 'small')}</td></tr>`;
     }
     h += `</table></div><p class="muted small">Luck: your net luck in the game, in points (your luck minus your opponent's, at each roll's cube). Turn the phone sideways for every column.</p>`;
     return h + '</div></div>';
@@ -1555,7 +1600,7 @@
     const r = TR.docs.get(id); if (!r || !r.ev) return;
     if (!ENG.weights || !ENG.pool) return toast('The engine is still loading');
     let games; try { const ev = typeof r.ev.events === 'string' ? JSON.parse(r.ev.events) : r.ev.events; games = R.replayGames({ games: [{ n: r.ev.n || 1, score: r.ev.score, crawford: r.ev.crawford, events: ev }] }, r.rules); } catch (e) { return toast('This game can\'t be reviewed: ' + (e.message || e), 4000); }
-    const n = games[0].n, costs = costMap((r.decs || []).map((d) => ({ g: n, t: d.t, k: d.k, c: d.c, n: d.n, b: d.b })));
+    const n = games[0].n, costs = costMap((r.decs || []).map((d) => decCost(r, n, d)));     // (B2: with the rollout)
     const opp = r.opp && !/^OpenSage-/.test(r.opp) ? r.opp : 'Open Sage';
     const items = reviewItems(games, costs, opp); if (!items.length) return toast('Nothing to review in this game');
     await showReview(items, `Review: ${r.type === 'cash' ? 'cash game' : `${r.len}-point match, game ${n}`} vs ${opp}, ${when(r.at)}`, undefined, opp, null, { [n]: id });
@@ -1583,7 +1628,7 @@
     const w = second() ? DS.others.get(DS.id) : null, one = (n) => `Also open in ${n} other window${n === 1 ? '' : 's'} on this device: only this one does background work.`;
     const own = w ? dvRow(w, live.get(DS.id) || null, false, L, now, SEC_NOTE, true) : dvRow(dsRec(), null, true, L, now, second() ? SEC_NOTE : sole() && SOLE.n > 0 ? one(SOLE.n) : '');
     const rows = [own].concat(list.slice(0, 5).map((x) => dvRow(x.r, x.p, false, L, now)));
-    return `<div class="card dvcard"><h2>Devices</h2>${rows.join('')}</div>`;
+    return `<div class="card dvcard"><h2 data-a="h:Devices">Devices</h2>${rows.join('')}</div>`;
   }
   function dvRow(r, p, mine, L, now, note, self) {
     const fresh = mine || !!p || (r && now - (Date.parse(r.at) || 0) <= REC_FRESH);
@@ -1706,8 +1751,8 @@
     let rz = 0; window.addEventListener('resize', () => { if (!isOpen()) return; cancelAnimationFrame(rz); rz = requestAnimationFrame(hookChart); });   // turning the phone: the chart takes the new width
   }
   window.PG = { init, setDb, kick, gameOver, keepMatch, enqueueFile, scan, open, close, setView, metric, vals: (o) => { TR.view.vals = !!o; }, review, endState, isTracked: tracked, posType, TYPES, KINDS, COL, METRICS,
-    recOf, costsFor, erOf, adopt, setRoom, note, setApp: (a) => { DS.app = a ? 1 : 0; dsWant(); swWrite(); }, dvRename, dvSave, dvKey, dvEdit: (v) => { DS.edit = v; },
+    recOf, costsFor, erOf, adopt, setRoom, note, held, setApp: (a) => { DS.app = a ? 1 : 0; dsWant(); swWrite(); }, dvRename, dvSave, dvKey, dvEdit: (v) => { DS.edit = v; },
     dev: () => ({ id: DS.id, name: DV.name, sc: DV.per ? Math.round(dvScore() * 10) / 10 : 0, mob: DV.mob, second: second() }),
     sole, second, soleState: () => SOLE.st, soleTake: (why) => soleTake(why === 'quiet' ? 'quiet' : 'user'), soleWhy: () => SOLE.why, _sole: SOLE, devs: dvDevs, need: dvNeed, setX: dsSetX, setBusy: (on) => { DS.busy = !!on; }, poll: dvPoll,   // (2026-12-01, evening: for the Blunder Quiz)
-    _ds: DS, _clk: CLK, _dvPeers: dvPeers, _dvBench: dvBench, _dsRec: dsRec, _dvRestart: dvRestart, _tick: tick, _dv: DV, _dvLeader: dvLeader, _dvMine: dvMine, _dvOther: dvOther, _state: TR, _ro: RO, _roJob: roJob, _roWants: roWants, _roKick: roKick, _agg: agg, _series: seriesOf, _metricOf: metricOf, _record: record, _fileGames: fileGames };
+    _ds: DS, _clk: CLK, _dvPeers: dvPeers, _dvBench: dvBench, _dsRec: dsRec, _dvRestart: dvRestart, _tick: tick, _dv: DV, _dvLeader: dvLeader, _dvMine: dvMine, _dvOther: dvOther, _state: TR, _ro: RO, _roJob: roJob, _roWants: roWants, _roKick: roKick, _agg: agg, _series: seriesOf, _metricOf: metricOf, _record: record, _fileGames: fileGames, _persist: persist, _roSave: roSave };
 })();
