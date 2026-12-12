@@ -1605,6 +1605,14 @@ async function showReview(items, title, at, opp, qx, recs) {
         return !qx && recs && it && window.BQ && BQ.keptForReview ? BQ.keptForReview(recs, it, r) : Promise.resolve(null);
       } catch (e) { return Promise.resolve(null); }
     },
+    // (step 8, H1-B) on a phone, a Medium or High of the game's own decision on a pay-now position goes to a computer that
+    // is ready (quiz.js h1Review): 'sent', then on.state(s) as it stands; anything else: the page runs it itself
+    ...(!qx && recs && window.BQ && BQ.h1Review ? { h1: (r0, on) => {
+      try {
+        const r = JSON.parse(JSON.stringify(r0 || {})), it = items.find((x) => x.id === r.item);
+        return r.op === 'cancel' || it ? BQ.h1Review(recs, it || null, r, on) : Promise.resolve('no');
+      } catch (e) { return Promise.resolve('no'); }
+    } } : {}),
     // one timing record per explanation, into this tile's database (collection `timing`: the same schema in every tile)
     // (one id a run: a Medium or High run rewrites its record as each step starts, then when it ends)
     // its writes go one after another, so a later record is never overtaken by an earlier one still on its way

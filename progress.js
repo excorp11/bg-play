@@ -1753,6 +1753,7 @@
   window.PG = { init, setDb, kick, gameOver, keepMatch, enqueueFile, scan, open, close, setView, metric, vals: (o) => { TR.view.vals = !!o; }, review, endState, isTracked: tracked, posType, TYPES, KINDS, COL, METRICS,
     recOf, costsFor, erOf, adopt, setRoom, note, held, setApp: (a) => { DS.app = a ? 1 : 0; dsWant(); swWrite(); }, dvRename, dvSave, dvKey, dvEdit: (v) => { DS.edit = v; },
     dev: () => ({ id: DS.id, name: DV.name, sc: DV.per ? Math.round(dvScore() * 10) / 10 : 0, mob: DV.mob, second: second() }),
+    WIN_N, recs: all, quiet: dvQuiet,      // (U5, step 10: the morning quiz cuts Progress's window and waits for a quiet copy)
     sole, second, soleState: () => SOLE.st, soleTake: (why) => soleTake(why === 'quiet' ? 'quiet' : 'user'), soleWhy: () => SOLE.why, _sole: SOLE, devs: dvDevs, need: dvNeed, setX: dsSetX, setBusy: (on) => { DS.busy = !!on; }, poll: dvPoll,   // (2026-12-01, evening: for the Blunder Quiz)
     _ds: DS, _clk: CLK, _dvPeers: dvPeers, _dvBench: dvBench, _dsRec: dsRec, _dvRestart: dvRestart, _tick: tick, _dv: DV, _dvLeader: dvLeader, _dvMine: dvMine, _dvOther: dvOther, _state: TR, _ro: RO, _roJob: roJob, _roWants: roWants, _roKick: roKick, _agg: agg, _series: seriesOf, _metricOf: metricOf, _record: record, _fileGames: fileGames, _persist: persist, _roSave: roSave };
 })();

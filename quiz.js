@@ -14,9 +14,9 @@
   const THEMES = [['hitting', 'Hitting'], ['attack', 'Attacking without a board'], ['blocking', 'Blocking and priming'], ['anchoring', 'Anchoring'],
     ['entering', 'Entering from the bar'], ['safety', 'Safety'], ['unhittable', 'Blots nothing can hit'], ['holding', 'Holding game'], ['paynow', 'Pay now or pay later'],
     ['backgame', 'Back games'], ['bearin', 'Bear-in, bear-off and races'], ['closing', 'Closing out'], ['gammon', 'Saving the gammon'], ['cube', 'Cube'], ['other', 'Other']];
-  const DEF = { errors: false, kind: [], types: [], kinds: [], themes: [], wrong: false, od: false, odq: null, odh: [] };
+  const DEF = { errors: false, kind: [], types: [], kinds: [], themes: [], wrong: false, od: false, odq: null, odh: [], mq: null };   // mq: the morning quiz's round {key, ids} (U5)
   const Q = { db: null, docs: new Map(), static: [], loaded: false, err: '', open: false, stash: null, cur: null, F: null, sess: {}, th: {}, stc: {}, qcache: null, od: null,
-    xd: new Map(), xl: {}, xq: {}, xnodb: new Set(), xAll: false, xErr: false, xfresh: new Set(), can: undefined };   // explanations: qexp/<id> as read (null: none; undefined: loading; xnodb: read before the
+    xd: new Map(), xl: {}, xq: {}, xnodb: new Set(), xAll: false, xErr: false, xfresh: new Set(), can: undefined, ask: {}, fold: {} };   // explanations: qexp/<id> as read (null: none; undefined: loading; xnodb: read before the
                                                  // database came), and a copy kept in the browser (xl, without the copy text)
   const r3 = (x) => Math.round(x * 1000) / 1000;
   const band = (c) => { const v = r3(Math.max(0, c)); return v >= BLUN ? 'blunder' : v >= OK ? 'error' : v > 0 ? 'close' : 'best'; };
@@ -191,7 +191,9 @@
   const saveF = () => jset(KF, Q.F);
   function focusKey(F = Q.F) {
     const s = (a) => (a || []).slice().sort().join(',');
-    return JSON.stringify([F.errors ? 1 : 0, s(F.kind), s(F.types), s(F.kinds), s(F.themes), F.wrong ? 1 : 0, F.od && F.odq ? F.odq.key : '']);
+    const k = [F.errors ? 1 : 0, s(F.kind), s(F.types), s(F.kinds), s(F.themes), F.wrong ? 1 : 0, F.od && F.odq ? F.odq.key : ''];
+    if (F.mq && F.mq.ids) k.push('mq:' + F.mq.key);          // (U5) the morning round: its own round, the other keys as before
+    return JSON.stringify(k);
   }
   function sess() {
     const k = focusKey(); let s = Q.sess[k];
@@ -203,8 +205,11 @@
   const saveSess = () => jset(KS, Q.sess);
   // Questions that pass the focus (retired ones out). skip: a filter to leave out, for the chips' counts.
   function pool(F = Q.F, skip = '') {
+    const mq = F.mq && Array.isArray(F.mq.ids) ? new Set(F.mq.ids) : null;
     return questions().filter((q) => {
       if (retired(q.id)) return false;
+      if (mq) return mq.has(q.id);           // (U5) the morning round: its questions alone, whatever the rest of the focus
+
       if (!F.errors && !(q.c >= BLUN - 1e-9)) return false;
       if (skip !== 'kind' && F.kind.length && !F.kind.includes(q.k === 'M' ? 'checker' : 'cube')) return false;
       if (skip !== 'types' && F.types.length && !F.types.includes(q.pt)) return false;
@@ -231,6 +236,7 @@
     const s = sess(), all = pool();
     const resume = s.cur && all.find((q) => q.id === s.cur);
     if (resume) show(resume); else next(true);
+    mhYield();           // (U5+) the morning quiz's Highs give way to the quiz
   }
   function exit() {
     if (!Q.open) return;
@@ -334,18 +340,20 @@
   function judge(a) {
     const C = Q.cur, q = C.q, ok = r3(a.cost) < OK;
     C.tries.push(a); C.res = a.res;
-    if (C.tries.length === 1 && !C.revealed) record(q, ok);
+    if (C.tries.length === 1 && !C.revealed) record(q, ok, a.name);
     C.state = ok ? 'right' : 'missed';
     showPlays(C.tries.length - 1);
     paint();
   }
-  // The first attempt at a position each day counts toward the 3 days; the round counts each position once.
-  function record(q, ok) {
+  // The first attempt at a position each day counts toward the 3 days; the round counts each position once. (step 8,
+  // flaw report 8) The counted attempt's play or action is kept as st.p (the attempt judge pushed: its name; none when
+  // the answer was shown without one), to count later how often the quiz's answer is a third play.
+  function record(q, ok, name) {
     const st = { days: [], n: 0, w: 0, ...(stOf(q.id) || {}) }, day = today();
     st.days = (st.days || []).slice();
-    if (st.lastDay !== day) { st.lastDay = day; st.n++; if (ok) { if (!st.days.includes(day)) st.days.push(day); } else st.w++; }
+    if (st.lastDay !== day) { st.lastDay = day; st.n++; if (ok) { if (!st.days.includes(day)) st.days.push(day); } else st.w++; if (name) st.p = String(name); else delete st.p; }
     st.lastOk = ok; st.last = new Date().toISOString();
-    saveSt(q, st);
+    saveSt(q, st); mqAnswer(q.id);
     const s = sess(); if (!s.shown.includes(q.id)) { s.shown.push(q.id); if (ok) s.right++; else s.wrong++; } s.cur = null; saveSess();
     Q.cur.st = st; Q.cur.mastered = st.days.length >= DAYS;
   }
@@ -386,6 +394,8 @@
     renderAll();
   }
   function pick(name) { const C = Q.cur; if (!C) return; C.sel = name; showPlays(null); paint(); }
+  // (step 8, U1) the board back on the explanation's own diagram: the best play and the game's, as Explain set it
+  function xShowPlays() { const C = Q.cur; if (!C || !C.q || C.q.k !== 'M' || !C.q.p || !C.res) return; pick(xViewOf(C).cmp || C.q.p); }     // (flaw report 8) the play of the analysis on screen
   // The top plays at 4-ply with every play you tried and the game's play: [{name, cost, steps, tags}]
   function rankRows(C) {
     const P = C.P, r = C.res, rows = [];
@@ -545,30 +555,31 @@
   // collection is read once a visit (setDb: the focus panel counts the positions without a High, so it needs every one);
   // what it holds is used at once and read again in the background (xRefresh); a position it didn't cover, or one dropped
   // from Q.xd to be read again, is read here as before.
-  function xGetP(q) {
-    if (Q.xAll && Q.xd.has(q.id) && Q.xd.get(q.id) !== undefined) xRefresh(q);
-    if (Q.xd.has(q.id)) return Q.xd.get(q.id) === undefined ? Q.xd.get('~' + q.id) : Promise.resolve();
-    Q.xd.set(q.id, undefined); if (Q.db) Q.xfresh.add(q.id);
-    if (Q.db) Q.xnodb.delete(q.id); else Q.xnodb.add(q.id);
-    const p = (Q.db ? Promise.resolve().then(() => Q.db.doc('qexp/' + q.id).get()) : Promise.resolve(null)).then((s) => {
+  // id (step 8, flaw report 8): the document, by default the position's own (q.id); a quiz play's has its own (xid)
+  function xGetP(q, id = q.id) {
+    if (Q.xAll && Q.xd.has(id) && Q.xd.get(id) !== undefined) xRefresh(q, id);
+    if (Q.xd.has(id)) return Q.xd.get(id) === undefined ? Q.xd.get('~' + id) : Promise.resolve();
+    Q.xd.set(id, undefined); if (Q.db) Q.xfresh.add(id);
+    if (Q.db) Q.xnodb.delete(id); else Q.xnodb.add(id);
+    const p = (Q.db ? Promise.resolve().then(() => Q.db.doc('qexp/' + id).get()) : Promise.resolve(null)).then((s) => {
       const d = s && (typeof s.data === 'function' ? (s.exists === false ? null : s.data()) : s);
-      Q.xd.set(q.id, d && d.v === 1 ? d : Q.xl[q.id] || null);
-    }).catch(() => { Q.xd.set(q.id, Q.xl[q.id] || null); }).then(() => { Q.xd.delete('~' + q.id); if (Q.cur && Q.cur.q === q) paint(); });
-    Q.xd.set('~' + q.id, p);
+      Q.xd.set(id, d && d.v === 1 ? d : Q.xl[id] || null);
+    }).catch(() => { Q.xd.set(id, Q.xl[id] || null); }).then(() => { Q.xd.delete('~' + id); if (Q.cur && Q.cur.q === q) paint(); });
+    Q.xd.set('~' + id, p);
     return p;
   }
   // Once the collection is read, a question shown is read again once in the background, as before (a document written
   // by another device or a cloud task since then is seen even if the collection's update is late); what's shown meanwhile
   // is the collection's.
-  function xRefresh(q) {
-    if (!Q.db || Q.xfresh.has(q.id)) return; Q.xfresh.add(q.id);
-    Promise.resolve().then(() => Q.db.doc('qexp/' + q.id).get()).then((s) => {
-      const d = s && (typeof s.data === 'function' ? (s.exists === false ? null : s.data()) : s), v = d && d.v === 1 ? d : Q.xl[q.id] || null, cur = Q.xd.get(q.id);
+  function xRefresh(q, id = q.id) {
+    if (!Q.db || Q.xfresh.has(id)) return; Q.xfresh.add(id);
+    Promise.resolve().then(() => Q.db.doc('qexp/' + id).get()).then((s) => {
+      const d = s && (typeof s.data === 'function' ? (s.exists === false ? null : s.data()) : s), v = d && d.v === 1 ? d : Q.xl[id] || null, cur = Q.xd.get(id);
       if (cur === undefined || canon(v) === canon(cur)) return;
-      Q.xd.set(q.id, v); paint();
+      Q.xd.set(id, v); paint();
     }).catch(() => { /* the collection's copy stays */ });
   }
-  const xReady = (q) => XR.done && Q.xd.has(q.id) && Q.xd.get(q.id) !== undefined;
+  const xReady = (q, id = q.id) => XR.done && Q.xd.has(id) && Q.xd.get(id) !== undefined;
   // The user's rule (2026-11-28): only an explanation made by the project's current method (claude/position-analysis.md:
   // Opus 5.5, two verifiers, one revision) is shown; anything older, or with no method recorded, is made again on the
   // first Explain. A review's section carries its review's method (rev.method), Claude's own analysis its own (method).
@@ -684,18 +695,21 @@
   }
   // What a new Medium or High replaces (no text: the kind, the day, the method and the rules): the analysis shown, else
   // a document of an older method that is no longer shown
-  function xWas(q, X) {
+  function xWas(q, X, id = q.id) {
     if (X && X.kind === 'review') return stampWas({ kind: 'review', at: (X.rev || {}).date, method: (X.rev || {}).method });
     if (X && X.kind === 'deeper') return stampWas(X);
-    const d = Q.xd.get(q.id) || Q.xl[q.id] || null;
+    const d = Q.xd.get(id) || Q.xl[id] || null;
     return d && d.md ? (d.kind === 'review' ? stampWas({ kind: 'review', at: (d.rev || {}).date, method: (d.rev || {}).method }) : stampWas(d)) : null;
   }
   function xOld(q) {      // an explanation from before the current method exists for this position (it is made again)
     const d = Q.xd.get(q.id) || Q.xl[q.id] || null, r = revOf(q);
     return !!((d && d.md && !xFresh(d.kind === 'review' ? d.rev && d.rev.method : d.method)) || (r && !xFresh(r.rev && r.rev.method)));
   }
-  function xOf(q) {
-    const d = Q.xd.get(q.id) || Q.xl[q.id] || null, mine = d && d.kind === 'deeper' && d.md && xFresh(d.method) ? { ...d, kind: 'deeper' } : null;
+  // id (step 8, flaw report 8): a quiz play's document (xid) holds only its own Medium or High; every reader that looks
+  // a position up (Proactive, the focus panel, the morning quiz, hiOne, the review page) passes no id: the game's play
+  function xOf(q, id = q.id) {
+    const d = Q.xd.get(id) || Q.xl[id] || null, mine = d && d.kind === 'deeper' && d.md && xFresh(d.method) ? { ...d, kind: 'deeper' } : null;
+    if (id !== q.id) return mine || { kind: xReady(q, id) ? 'none' : 'loading', copy: (d && d.copy) || '' };
     // (2026-12-02: the newest wins) a Medium or High that replaced what was kept, a full review's section included, comes first
     if (mine && d.replaced) return mine;
     if (d && d.kind === 'review' && d.md && xFresh(d.rev && d.rev.method)) return { kind: 'review', h: d.h || '', md: d.md, n: d.n || 1, rev: d.rev || {}, copy: d.copy || '' };
@@ -704,11 +718,11 @@
     if (mine) return mine;
     return { kind: xReady(q) ? 'none' : 'loading', copy: (d && d.copy) || '' };
   }
-  function xSave(q, patch, fresh) {      // fresh: a new Medium or High, written whole (2026-12-02: the old text is not kept)
-    const cur = fresh ? {} : Q.xd.get(q.id) || Q.xl[q.id] || {};
-    const doc = JSON.parse(JSON.stringify({ ...cur, ...patch, v: 1, id: q.id, x: q.x, p: q.p })); delete doc.unsaved;
-    Q.xd.set(q.id, doc); xKeep(q.id, doc, !Q.db);
-    if (Q.db) xPut(q.id, doc);
+  function xSave(q, patch, fresh, id = q.id) {      // fresh: a new Medium or High, written whole (2026-12-02: the old text is not kept)
+    const cur = fresh ? {} : Q.xd.get(id) || Q.xl[id] || {};
+    const doc = JSON.parse(JSON.stringify({ ...cur, ...patch, v: 1, id, x: q.x, p: q.p })); delete doc.unsaved;
+    Q.xd.set(id, doc); xKeep(id, doc, !Q.db);
+    if (Q.db) xPut(id, doc);
   }
   function xKeep(id, doc, unsaved) {
     const loc = { ...doc }; delete loc.copy; if (unsaved) loc.unsaved = true;
@@ -819,9 +833,10 @@
     if (C.xv) { C.xv = false; paint(); return; }
     C.xv = true;
     if (Q.db && Q.xnodb.has(C.q.id) && Q.xd.get(C.q.id) !== undefined) { Q.xd.delete(C.q.id); xGetP(C.q); }
-    if (C.q.k === 'M' && C.q.p && C.res) { C.sel = C.q.p; showPlays(null); }     // the board: the best play and the game's
+    if (C.q.k === 'M' && C.q.p && C.res) { C.sel = xViewOf(C).cmp || C.q.p; showPlays(null); }     // the board: the best play and the game's (or the quiz play's)
     paint(); xScroll();
-    Promise.all([xLoadFile(), xGetP(C.q)]).then(() => {
+    const qp = xQp(C);
+    Promise.all([xLoadFile(), xGetP(C.q), ...(qp ? [xGetP(C.q, qp.id)] : [])]).then(() => {
       if (Q.cur !== C || !C.xv) return;
       if (xOf(C.q).kind === 'none' && !Q.xq[C.q.id] && !C.xrun && !C.xerr && !C.xauto) { C.xauto = true; xRun('quick'); } else paint();
     });
@@ -831,15 +846,59 @@
   const xQuestion = (q) => (q.k === 'M'
     ? `This position is from my Blunder Quiz: in the game I played ${q.p}, an error. Explain why the best play is better, and what I should look for at the table.`
     : `This position is from my Blunder Quiz: my cube action in the game (${q.p}) was an error. Explain the right action and why.`);
+  const XNOTE = 'It is one of the user\'s errors in their Blunder Quiz.';
+  // ---- (step 8, flaw report 8; the user, 6 December 2026: "if a different move is made in the quiz itself, there needs to
+  // be a way to regenerate the explanation focusing on that new move. The original explanation can be kept as well") The
+  // quiz play: the first play answered this visit, when it is neither the best play nor the game's (compared by the
+  // position after it). Its Medium or High is kept beside the game's under its own document id, qexp/<q.id>~<slug(play)>,
+  // with its own `id` field and qid, cmp, cmpKey (so the full-review task's query on field id never returns it, and
+  // every reader that looks a position up by q.id ignores it); the game play's document keeps its key and its fields.
+  const slug = (mv) => mv.replace(/\((\d)\)/g, '~$1').replace(/\//g, '-').replace(/\*/g, 'x').replace(/ /g, '_');     // the opening tiles' (quiz_src)
+  const xid = (q, cmp) => (cmp ? `${q.id}~${slug(String(cmp))}` : q.id);
+  // A play's name -> the board after it: the page's own notation, else the name read move by move ("13/11 24/18",
+  // "8/4(2)", "bar/22*", "6/off", "24/18/13"), kept only when the result is a legal play. null when it can't be read.
+  function boardOf(P, name) {
+    const e = playOf(P, name); if (e) return e.board;
+    if (!P.dice || !name) return null;
+    const b = P.board.slice(), pt = (x) => (/^bar$/i.test(x) ? 25 : /^off$/i.test(x) ? 0 : /^\d{1,2}$/.test(x) ? +x : NaN);
+    for (const tok of String(name).trim().split(/\s+/)) {
+      const m = /^([^()]+?)(?:\((\d)\))?$/.exec(tok); if (!m) return null;
+      const pts = m[1].replace(/\*/g, '').split('/').map(pt);
+      if (pts.length < 2 || pts.some((x) => !(x >= 0 && x <= 25))) return null;
+      for (let k = 0; k < (+m[2] || 1); k++) for (let i = 0; i + 1 < pts.length; i++) {
+        const f = pts[i], t = pts[i + 1]; if (f < 1 || b[f] <= 0 || t >= f) return null;
+        b[f]--; if (t > 0) { if (b[t] === -1) { b[t] = 0; b[0]++; } else if (b[t] < 0) return null; b[t]++; }
+      }
+    }
+    const hit = R.legalPlays(P.board, P.dice[0], P.dice[1]).plays.get(R.key(b));
+    return hit ? hit.board : null;
+  }
+  // The quiz play of the card, {name, key (the position after it), id (its document)}, or null: checker questions only
+  function xQp(C) {
+    if (!C || !C.q || C.q.k !== 'M' || !C.tries.length || !C.res) return null;
+    const a = C.tries[0], best = rankRows(C)[0]; if (!a || !best) return null;
+    const keyOf = (name, b) => { const x = b || boardOf(C.P, name); return x ? pkey(x) : 'name:' + name; };
+    const k = keyOf(a.name, a.after);
+    if (k === keyOf(best.name) || (C.q.p && k === keyOf(C.q.p))) return null;
+    return { name: a.name, key: k, id: xid(C.q, a.name) };
+  }
+  // What the review page's rvContext says for the game's play, with the played sentence for the quiz play (review.js
+  // takes qx.context in place of its whole text, the note included)
+  function xContext(q, cmp) {
+    const bot = xOpp(q), eng = /^open ?sage/i.test(bot) ? `${bot}, the engine the user played` : `${bot}, the user's opponent`;
+    return `This position is from a game the user played against ${bot}, reviewed afterwards: Blue (on roll) is the user; White is ${eng}. Write "Blue (you)" and "White (${bot})" at the first mention of each, then the colour alone. In the game Blue played ${q.p}; in the Blunder Quiz the user chose ${cmp} instead. ${XNOTE}`;
+  }
+  const xQuestionMine = (q, cmp) => `This position is from my Blunder Quiz: in the game I played ${q.p}; in the quiz I chose ${cmp}. Compare my quiz play with the best play: explain the difference, and what I should look for at the table.`;
   // The question as the review page takes a position (app.js reviewItems): the side on roll, its view of the board and
   // the cube, the game from its side, and what was played.
-  function xItem(q, P) {
+  function xItem(q, P, cmp) {
     const take = !!P.take, who = take ? 'bot' : 'me';
     const cube = { value: P.cube.value, owner: P.cube.owner === 0 ? 0 : P.cube.owner === who ? 1 : 2 };
     const it = { id: 'quiz:' + q.id, who, board: (take ? P.doubler : P.board).slice(), dice: q.k === 'M' ? P.dice.slice() : null, cube,
       game: ctxOf({ rules: P.rules, score: { me: P.score.me, bot: P.score.bot }, crawford: P.crawford }, who),
       cost: q.c, err: true, blunder: q.c >= BLUN, base: `Turn ${q.t}`, label: `Turn ${q.t}`, costTxt: costTxt(q.c), tier: band(q.c) };
-    if (q.k === 'M') { const e = playOf(P, q.p); it.played = { after: (e ? e.board : P.board).slice(), name: q.p, by: 'me' }; }
+    if (q.k === 'M' && cmp) { const b = boardOf(P, cmp); it.played = { after: (b || P.board).slice(), name: cmp, by: 'me' }; }     // (flaw report 8) the quiz play
+    else if (q.k === 'M') { const e = playOf(P, q.p); it.played = { after: (e ? e.board : P.board).slice(), name: q.p, by: 'me' }; }
     else if (take) { it.played = { action: 'Double', by: 'bot' }; it.answer = { action: { T: 'Take', P: 'Pass', B: 'Beaver' }[q.k], by: 'me' }; }
     else it.played = { action: q.k === 'D' ? 'Double' : 'No double', by: 'me' };
     return it;
@@ -857,8 +916,11 @@
   // (2026-12-01, evening) a run's steps and its timeout on timers that keep time in a hidden window (app.js BGP_later): a
   // Proactive Analysis handed to a minimized PC must not wait a minute on each slowed page timer
   const later = (fn, ms) => (window.BGP_later ? BGP_later(fn, ms) : setTimeout(fn, ms)), unlater = (id) => (window.BGP_later ? BGP_later.clear(id) : clearTimeout(id));
-  function xExec(q, mode, level, on = {}) {
-    const P = setup(q), X = xOf(q), job = { done: false, qx: null };
+  // xo (step 8): { ask: a question typed on the card, sent in place of the quiz's own question (U2); cmp: the quiz play,
+  // explained in place of the game's (flaw report 8: the item's play, qx.context and its own question) }
+  function xExec(q, mode, level, on = {}, xo = {}) {
+    const ask = String((xo && xo.ask) || ''), cmp = q.k === 'M' ? String((xo && xo.cmp) || '') : '';
+    const P = setup(q), X = xOf(q, xid(q, cmp)), job = { done: false, qx: null };
     // a kept analysis with no copy text (a Proactive Analysis keeps none, review 2026-11-30): Copy data for Max effort makes
     // the text now and carries the analysis, as the copy kept with a High by hand does
     const prior = X.kind === 'review' && mode === 'copy' ? `From the full game review ${revName(X.rev)} (model ${X.rev.model || 'unknown'}, effort ${X.rev.effort || 'unknown'}):\n${X.h}\n\n${X.md}`
@@ -872,51 +934,79 @@
         try { if (job.qx.abort) job.qx.abort(); } catch (e) { /* the page is going anyway */ }
         close(); resolve({ stopped: true });
       };
-      job.qx = { mode, level, quick: (Q.xq[q.id] || {}).md || '', q: xQuestion(q), prior, rollout: !!(q.ro && q.k !== 'M'), note: 'It is one of the user\'s errors in their Blunder Quiz.',
+      job.qx = { mode, level, quick: cmp ? '' : (Q.xq[q.id] || {}).md || '', q: ask || (cmp ? xQuestionMine(q, cmp) : xQuestion(q)), prior, rollout: !!(q.ro && q.k !== 'M'), note: XNOTE, ...(cmp ? { context: xContext(q, cmp) } : {}),
         onStep: (m) => { if (!job.done && on.step) on.step(String(m || '')); },
         onText: (t) => { if (!job.done && on.text) on.text(String(t || '')); },
         onDone: (r0) => fin({ ok: true, r: JSON.parse(JSON.stringify(r0 || {})) }),
         onError: (m, copy) => fin({ ok: false, msg: String(m || 'It stopped'), copy: String(copy || '') }) };
       if (on.timeout) job.timer = later(() => { try { if (job.qx.abort) job.qx.abort(); } catch (e) { /* gone */ } fin({ ok: false, msg: 'It took too long', copy: '' }); }, on.timeout);
-      Promise.resolve().then(() => showReview([xItem(q, P)], 'Blunder Quiz: explanation', null, xOpp(q), job.qx)).then(() => { if (job.done) close(); })   // cancelled while it loaded
+      Promise.resolve().then(() => showReview([xItem(q, P, cmp)], 'Blunder Quiz: explanation', null, xOpp(q), job.qx)).then(() => { if (job.done) close(); })   // cancelled while it loaded
         .catch((e) => fin({ ok: false, msg: 'The review page didn\'t load: ' + ((e && e.message) || e), copy: '' }));
     });
     return job;
   }
   // A Medium or High from the review page, kept: the same document whoever asked for it (the High button, or a Proactive
   // Analysis, which adds only `batch`), and the level's time on this device for the buttons' notes.
-  function xKeepDeeper(q, r, level, secs, extra) {
-    const was = xWas(q, xOf(q));        // (2026-12-02) the newest wins: what it replaces, recorded without its text
-    xSave(q, { kind: 'deeper', at: new Date().toISOString(), md: String(r.md || ''), by: r.by || '', model: r.model || null, tier: r.tier || null,
-      effort: r.level || level, level: r.level || level, secs, timing: Array.isArray(r.timing) ? r.timing.map((t) => ({ n: String(t[0]), s: +t[1] || 0 })) : null, toolSecs: r.toolSecs || null, method: r.method || null, check: r.check || null, tools: r.tools || 0, title: r.title || '', copy: r.copy || '', dec: xDec(q, r.dec),
-      rules: r.rules || TILE_RULES, engine: r.engine || null, where: extra && extra.batch ? 'Blunder Quiz (Proactive Analysis)' : 'Blunder Quiz', ...(was ? { replaced: was } : {}), ...(extra || {}) }, true);
-    try { const o = xSecs(); o[r.level || level] = secs; localStorage.setItem('bgp-level-secs', JSON.stringify(o)); } catch (e) { /* storage off */ }
+  // id (step 8, flaw report 8): a quiz play's document, with extra { qid, cmp, cmpKey }: the newest replaces only its own
+  function xKeepDeeper(q, r, level, secs, extra, id = q.id) {
+    const was = xWas(q, xOf(q, id), id);        // (2026-12-02) the newest wins: what it replaces, recorded without its text
+    xSave(q, xDeeper(q, r, level, secs, extra, was), true, id);
+    xLearn(r.level || level, secs);
   }
-  async function xRun(mode, level) {
+  const xLearn = (l, secs) => { try { const o = xSecs(); o[l] = secs; localStorage.setItem('bgp-level-secs', JSON.stringify(o)); } catch (e) { /* storage off */ } };
+  // A Medium or High as kept (xKeepDeeper), and a question's answer as shown (never kept; step 8, U2)
+  function xDeeper(q, r, level, secs, extra, was) {
+    return { kind: 'deeper', at: new Date().toISOString(), md: String(r.md || ''), by: r.by || '', model: r.model || null, tier: r.tier || null,
+      effort: r.level || level, level: r.level || level, secs, timing: Array.isArray(r.timing) ? r.timing.map((t) => ({ n: String(t[0]), s: +t[1] || 0 })) : null, toolSecs: r.toolSecs || null, method: r.method || null, check: r.check || null, tools: r.tools || 0, title: r.title || '', copy: r.copy || '', dec: xDec(q, r.dec),
+      rules: r.rules || TILE_RULES, engine: r.engine || null, where: extra && extra.batch ? 'Blunder Quiz (Proactive Analysis)' : 'Blunder Quiz', ...(was ? { replaced: was } : {}), ...(extra || {}) };
+  }
+  // o (step 8): { ask: the question typed on the card (a Medium or High whose answer is shown for the visit, never kept;
+  // U2), cmp: the quiz play (its analysis, kept under its own document; flaw report 8) }
+  async function xRun(mode, level, o = {}) {
     const C = Q.cur; if (!C || !C.q || C.xrun) return;
+    if (mode === 'deeper' && (h1Of(C.q) || H1go)) return;           // (step 8, H1) sent to a computer: its state is on the card
     if (PA.run) return toast('One moment: the Proactive Analysis is running');
     if ($('rvFrame')) return toast('One moment: a review is open');
+    // (step 8, H1) on a phone, a pay-now position's Medium or High (not a typed question) goes to a computer that is ready;
+    // o.local: its fall-back, run here
+    if (mode === 'deeper' && !o.local && !o.ask) {
+      const c0 = C.q.k === 'M' ? String(o.cmp || '') : '';
+      if (!h1Want(C.q, c0, '') && await h1Send(C.q, XLV[level] ? level : 'high', { cmp: c0, where: 'quiz', replace: xOf(C.q, xid(C.q, c0)).kind !== 'none' })) return;
+      if (Q.cur !== C || C.xrun || h1Of(C.q)) return;
+    }
     if (!ENG.weights || typeof showReview !== 'function') return toast('The engine is still loading');
-    const q = C.q;
-    const run = { mode, level: mode === 'deeper' ? (XLV[level] ? level : 'high') : null, step: 'Starting the engine…', text: '', t0: Date.now() };
-    C.xrun = run; C.xerr = null;
-    const job = run.job = xExec(q, mode, run.level, { step: (m) => { if (C.xrun === run) { run.step = m; xPaint(); } }, text: (t) => { if (C.xrun === run) { run.text = t; xPaint(); } } });
+    const q = C.q, ask = mode === 'deeper' ? String(o.ask || '') : '', cmp = mode !== 'quick' && q.k === 'M' ? String(o.cmp || '') : '', id = xid(q, cmp);
+    const run = { mode, level: mode === 'deeper' ? (XLV[level] ? level : 'high') : null, step: 'Starting the engine…', text: '', t0: Date.now(), ask, cmp, id, note: String(o.note || '') };
+    C.xrun = run; if (ask) { const A = xAskOf(id); A.open = false; A.err = null; } else C.xerr = null;
+    const job = run.job = xExec(q, mode, run.level, { step: (m) => { if (C.xrun === run) { run.step = m; xPaint(); } }, text: (t) => { if (C.xrun === run) { run.text = t; xPaint(); } } }, ask || cmp ? { ask, cmp } : undefined);
     run.qx = job.qx; run.tick = setInterval(xPaint, 1000);
     paint(); xScroll();
     const v = await job.p;
     if (C.xrun !== run) return;          // cancelled, or the quiz left
     clearInterval(run.tick); C.xrun = null;
-    if (!v.ok) { C.xerr = { mode, level: run.level, msg: v.msg, copy: v.copy }; if (Q.cur === C) paint(); return; }
+    if (!v.ok) {
+      if (ask) xAskOf(id).err = { q: ask, level: run.level, msg: v.msg }; else C.xerr = { mode, level: run.level, msg: v.msg, copy: v.copy, ...(cmp ? { cmp, id } : {}) };
+      if (Q.cur === C) paint(); return;
+    }
     const r = v.r;
+    if (ask) {          // the answer: shown under the analysis for this visit; no qexp, no bq-x, Q.xd as it was
+      const secs = Math.round((Date.now() - run.t0) / 1000), l = XLV[r.level] ? r.level : run.level, A = xAskOf(id);
+      A.answers.push({ q: ask, level: l, doc: JSON.parse(JSON.stringify({ ...xDeeper(q, r, run.level, secs), copy: '' })) }); A.open = false; A.draft = '';
+      xLearn(l, secs);          // the level's time, as xexplain.js learns it from a question's run too
+      if (Q.cur === C) { paint(); xScroll(); }
+      return;
+    }
     if (mode === 'quick') {
       Q.xq[q.id] = { md: String(r.md || ''), by: r.by || '', at: r.at || new Date().toISOString(), secs: Math.round((Date.now() - run.t0) / 1000), method: r.method || '', rules: r.rules || TILE_RULES, where: 'Blunder Quiz' };
       if (Q.cur === C) { paint(); xScroll(); }
     } else if (mode === 'deeper') {
-      xKeepDeeper(q, r, run.level, Math.round((Date.now() - run.t0) / 1000));
+      const b = cmp ? boardOf(C.P, cmp) : null;
+      xKeepDeeper(q, r, run.level, Math.round((Date.now() - run.t0) / 1000), cmp ? { qid: q.id, cmp, cmpKey: b ? pkey(b) : '' } : undefined, id);
+      if (cmp) C.xview = 'mine';          // the quiz play's analysis on screen once it is kept
       if (Q.cur === C) { C.xv = true; paint(); xScroll(); }
     } else {
-      const cur = Q.xd.get(q.id) || Q.xl[q.id] || {};
-      if (r.copy) xSave(q, { copy: r.copy, cat: new Date().toISOString(), kind: cur.kind || 'copy', at: cur.at || new Date().toISOString() });
+      const cur = Q.xd.get(id) || Q.xl[id] || {};
+      if (r.copy) xSave(q, { copy: r.copy, cat: new Date().toISOString(), kind: cur.kind || 'copy', at: cur.at || new Date().toISOString() }, false, id);
       if (Q.cur === C) paint();
       if (r.copy) xCopyText(r.copy); else toast('The data could not be gathered');
     }
@@ -925,11 +1015,22 @@
     const C = Q.cur, run = C && C.xrun; if (!run) return;
     clearInterval(run.tick); C.xrun = null; if (run.job) run.job.cancel();
     if ($('rvFrame') && !PA.run) closeReview();
-    if (run.mode !== 'copy') C.xerr = { mode: run.mode, level: run.level, msg: 'Stopped.', copy: '' };
+    if (run.ask) xAskOf(run.id).err = { q: run.ask, level: run.level, msg: 'Stopped.' };     // a question's run: noted with the question
+    else if (run.mode !== 'copy') C.xerr = { mode: run.mode, level: run.level, msg: 'Stopped.', copy: '', ...(run.cmp ? { cmp: run.cmp, id: run.id } : {}) };
     paint();
   }
-  function xRetry() { const C = Q.cur; if (!C || C.xrun) return; const e = C.xerr || {}; C.xerr = null; if (e.mode === 'deeper') xRun('deeper', e.level); else xRun('quick'); }
-  function xLevel(l) { const C = Q.cur; if (!C || C.xrun) return; C.xerr = null; xRun('deeper', l); }
+  function xRetry() { const C = Q.cur; if (!C || C.xrun) return; const e = C.xerr || {}; C.xerr = null; if (e.mode === 'deeper') xRun('deeper', e.level, e.cmp ? { cmp: e.cmp } : {}); else xRun('quick'); }
+  // New Medium / New High (or Medium / High): on the analysis on screen, the game's play or the quiz play's (flaw report 8)
+  function xLevel(l) { const C = Q.cur; if (!C || C.xrun) return; C.xerr = null; const V = xViewOf(C); xRun('deeper', l, V.cmp ? { cmp: V.cmp } : {}); }
+  // (flaw report 8) Explain my quiz play: Medium or High on the quiz play, kept beside the game's analysis
+  function xQuizPlay(l) { const C = Q.cur; if (!C || C.xrun) return; const qp = xQp(C); if (!qp) return; C.xerr = null; xRun('deeper', XLV[l] ? l : 'high', { cmp: qp.name }); }
+  // (flaw report 8) the switch: the game's play or the quiz play; the board follows (the best play and the play explained)
+  function xSwitch(v) {
+    const C = Q.cur; if (!C || !C.q || C.xrun) return;
+    C.xview = v === 'game' ? 'game' : 'mine'; C.flawOpen = false;
+    const V = xViewOf(C); if (C.q.k === 'M' && C.res) { C.sel = V.cmp || C.q.p; showPlays(null); }
+    paint();
+  }
   // Copy data for Max effort: at once when it's kept, else the review page makes it (a few seconds), then it's kept.
   function xCopy() {
     const C = Q.cur; if (!C || !C.q) return;
@@ -937,9 +1038,9 @@
       let t = ''; try { t = C.xrun.qx && C.xrun.qx.copyNow ? String(C.xrun.qx.copyNow() || '') : ''; } catch (e) { t = ''; }
       return t ? xCopyText(t) : toast('Not ready yet: the engine is still analysing the position');
     }
-    const X = xOf(C.q), have = X.copy || (C.xerr && C.xerr.copy);
+    const V = xViewOf(C), X = xOf(C.q, V.id), have = X.copy || (C.xerr && (C.xerr.id || C.q.id) === V.id && C.xerr.copy);
     if (have) return xCopyText(have);
-    xRun('copy');
+    xRun('copy', null, V.cmp ? { cmp: V.cmp } : {});
   }
   // Report a flaw (the user's request, 2026-11-28: under every explanation): the note typed, then the same data as Copy
   // data for Max effort, for a chat in the project ("flaw:" is routed by START-HERE to the method's flaw log).
@@ -984,13 +1085,16 @@
     if (C && C.xrun && C.xrun.mode === 'copy') { const b = $('bqXcopy'); if (b) { b.textContent = `Preparing… ${Math.round((Date.now() - C.xrun.t0) / 1000)} s`; return; } }
     paint();
   }
-  const xRunInner = (run) => `<div class="status run">${esc(run.step)} · ${Math.round((Date.now() - run.t0) / 1000)} s</div>${run.text ? `<div class="md">${md(run.text)}</div>` : ''}`;
+  // (step 8, H1) run.note: why a Medium or High sent to a computer is written here after all
+  const xRunInner = (run) => `<div class="status run">${esc(run.step)} · ${Math.round((Date.now() - run.t0) / 1000)} s</div>${run.note ? `<div class="small muted" id="bqXh1note">${esc(run.note)}</div>` : ''}${run.text ? `<div class="md">${md(run.text)}</div>` : ''}`;
   // The kept analysis as the card shows it: its heading names its kind ("· kept"), the text, then the stamp (2026-12-02)
-  function xKeptHtml(q, X) {
+  // about (step 8, flaw report 8): the play it is about, in its heading ("about your quiz play 24/18 13/11")
+  function xKeptHtml(q, X, about) {
     let h = '';
+    const ab = about ? `${esc(about)} · ` : '';
     if (X.kind === 'review') {
       const r = X.rev;
-      h += `<div class="small"><b>Full game review</b> <span class="muted">· kept</span></div>`;
+      h += `<div class="small"><b>Full game review</b> <span class="muted">· ${ab}kept</span></div>`;
       if (r.cm) h += `<div class="small muted">This review analysed the cash game as a match at 0-0, so its numbers come from match play.</div>`;
       if (r.note) h += `<div class="small muted">${esc(r.note)}</div>`;
       if (X.other) h += `<div class="small muted">The same position, in the same kind of game, came up in that reviewed game: this is its analysis.</div>`;
@@ -1000,12 +1104,64 @@
       if (d && d.kind === 'deeper' && d.md) h += `<details class="small"><summary>Claude's Go deeper analysis from an earlier pass (${esc(d.by || 'model not recorded')})</summary><div class="md">${md(xShownMd(d))}</div>${stampHtml(xStamp({ ...d, kind: 'deeper' }))}</details>`;
       return h;
     }
-    return `<div class="small"><b>${XLV[X.level] || 'High'}</b> <span class="muted">· kept</span></div><div class="md">${md(xShownMd(X))}</div>${stampHtml(xStamp(X))}${timingFoot(X)}`;
+    return `<div class="small"><b>${XLV[X.level] || 'High'}</b> <span class="muted">· ${ab}kept</span></div><div class="md">${md(xShownMd(X))}</div>${stampHtml(xStamp(X))}${timingFoot(X)}`;
   }
   const xCap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+  // ---- (step 8, U2; the user, 4 December 2026: "the same button options, the same 'show or hide' bar for the buttons and
+  // notes") The rules of the opening tiles' xexplain.js (askOf, folded, foldHtml, fold, ansHtml, levelHtml, ask), after the
+  // analyzer page's (xFolded, xFoldHtml, xFold, deepAsk), in the quiz's own code: the bar appears once at least one Medium,
+  // High or kept analysis, or a question's answer, is on the card; folded by default in portrait; a choice by hand holds
+  // while that number stays the same; a tap on the bar repaints only its own block (the text keeps its scroll). What it
+  // folds: the level buttons with Ask a question… and Try again, their note, the row Copy data / Report a flaw / Review
+  // the game / Open the review, and the Copy-data note. Never folded: the question box and the flaw box while open, a
+  // run's progress and Cancel, error lines, Show the explained plays, the text. Q.ask[id]: the question box of an
+  // analysis (its draft, the answers shown for this visit, the last error); Q.fold[id]: the bar's choice by hand.
+  const xAskOf = (id) => Q.ask[id] || (Q.ask[id] = { open: false, draft: '', answers: [], err: null });
+  function xFolded(id, n) { const f = Q.fold[id]; return f && f.n === n ? f.fold : n > 0 && matchMedia('(orientation: portrait)').matches; }
+  const xFoldLabel = (shut) => (shut ? '▲ Buttons and notes' : '▼ Hide buttons and notes');
+  function xFoldHtml(id, n, inner) {
+    if (!inner || !n) return inner;
+    const shut = xFolded(id, n);
+    return `<div class="bqfold${shut ? ' shut' : ''}" id="bqXfold" data-id="${esc(id)}" data-n="${n}"><button type="button" class="bqfoldbar" onclick="BQ.xFold()" aria-expanded="${!shut}">${xFoldLabel(shut)}</button><div class="bqfoldin">${inner}</div></div>`;
+  }
+  function xFold() {         // no repaint of the card: the text keeps its scroll
+    const el = $('bqXfold'); if (!el) return;
+    const shut = !el.classList.contains('shut');
+    Q.fold[el.dataset.id] = { fold: shut, n: +el.dataset.n };
+    el.classList.toggle('shut', shut);
+    const b = el.querySelector('.bqfoldbar'); b.textContent = xFoldLabel(shut); b.setAttribute('aria-expanded', String(!shut));
+  }
+  // An answer to a question: under the analysis for this visit, headed with the question, never kept
+  const xAnsHtml = (a) => `<div class="bqans"><div class="small"><b>${XLV[a.level] || 'High'}</b> <span class="muted">· your question: <i>${esc(a.q)}</i></span></div><div class="md">${md(a.doc.md)}</div>${stampHtml(xStamp(a.doc))}${timingFoot(a.doc)}` +
+    '<div class="small muted">An answer to a question is shown for this visit only: it is not kept, and the analysis above stays as it is.</div></div>';
+  // The analysis on screen: the game's play (q.id), or the quiz play's (flaw report 8) when one is kept for the play
+  // answered this visit and the switch is on it (its default). A run shows its own analysis.
+  function xViewOf(C) {
+    const q = C.q, qp = xQp(C), has = !!(qp && xOf(q, qp.id).kind === 'deeper'), r = C.xrun;
+    const mine = has && (r && r.mode !== 'quick' ? r.id === qp.id : C.xview !== 'game');
+    return { qp, has, mine, id: mine ? qp.id : q.id, cmp: mine ? qp.name : '' };
+  }
+  function xAskOpen(on) { const C = Q.cur; if (!C || !C.q) return; const A = xAskOf(xViewOf(C).id); A.open = !!on; if (on) A.err = null; paint(); if (on) { const t = $('bqXq'); if (t) t.focus(); } }
+  function xAskDraft(v) { const t = $('bqXq'), C = Q.cur, id = t ? t.dataset.id : C && C.q ? xViewOf(C).id : null; if (id != null) xAskOf(id).draft = String(v || ''); }
+  // A question at Medium or High: an empty one keeps the box open and runs nothing; one at a time
+  function xAsk(l) {
+    const C = Q.cur; if (!C || !C.q) return;
+    const V = xViewOf(C), A = xAskOf(V.id), q = String(A.draft || '').trim();
+    if (!q) { A.open = true; A.err = null; paint(); const t = $('bqXq'); if (t) t.focus(); return; }
+    if (C.xrun) return;
+    xRun('deeper', XLV[l] ? l : 'high', { ask: q, cmp: V.cmp });          // on the quiz play's analysis: with the quiz play (flaw report 8)
+  }
   function xHtml(C) {
-    const q = C.q, X = xOf(q), run = C.xrun, kept = X.kind === 'review' || X.kind === 'deeper', was = kept ? xWas(q, X) : null;
+    const q = C.q, V = xViewOf(C), id = V.id, X = xOf(q, id), run = C.xrun, kept = X.kind === 'review' || X.kind === 'deeper', was = kept ? xWas(q, X, id) : null;
+    const A = xAskOf(id), n = (kept ? 1 : 0) + A.answers.length;
+    // (flaw report 8) the play each analysis is about, named once there is a quiz play: in the heading, not the stamp
+    const about = V.mine ? `about your quiz play ${V.qp.name}` : V.qp ? `about the game's play ${q.p}` : '', keptHtml = () => xKeptHtml(q, X, about);
     let h = '<div class="card bqx" id="bqX">';
+    if (V.has) {            // the switch: never folded; one run at a time, so it waits while one goes
+      const sw = (v, label, on) => btn(esc(label), `BQ.xSwitch('${v}')`, on ? 'on' : '', !!run).replace('<button', `<button id="bqXsw-${v}" aria-pressed="${on}"`);
+      h += `<div class="row bqsw" id="bqXsw">${sw('game', `The game's play ${q.p}`, !V.mine)}${sw('mine', `Your quiz play ${V.qp.name}`, V.mine)}</div>`;
+    }
+    if (q.k === 'M' && q.p && C.res) h += `<div class="small"><a href="#" id="bqXplays" onclick="BQ.xShowPlays();return false">Show the explained plays</a> <span class="muted">(the best play and ${V.mine ? 'your quiz play' : 'the game\'s'})</span></div>`;
     // Medium and High (the method at that level: Opus 5.5 writer and fact verifier at that effort, one revision), always
     // (2026-12-02): over a kept analysis New Medium and New High, which replace it when they finish
     const lvBtns = () => ['medium', 'high'].map((l) => btn(`${kept ? 'New ' : ''}${XLV[l]}`, `BQ.xLevel('${l}')`, '', false, kept ? `Writes this position's analysis again at ${l} effort with the current method and tile rules; it replaces the kept one when it finishes` : `The standard analysis with the writer and the fact verifier at ${l} effort`).replace('<button', `<button id="bqXlv-${l}"`)).join('');
@@ -1017,29 +1173,71 @@
       h += `<div id="bqXrun">${xRunInner(run)}</div><div class="row">${btn('Cancel', 'BQ.xCancel()')}</div>`;
       return h + '</div>';
     }
+    const S1 = h1Of(q);
+    if (S1 && !(run && run.mode !== 'copy')) {         // (step 8, H1) sent to a computer: where it stands, in the place a run's state shows, with Cancel
+      h += `<div class="small"><b>${XLV[S1.level]}</b> <span class="muted">· ${S1.cmp ? `your quiz play ${esc(S1.cmp)}, ` : ''}sent to ${esc(S1.toName || 'a computer')}</span></div>`;
+      h += `<div class="status run" id="bqXh1">${h1Line(S1)}</div><div class="row">${btn('Cancel', 'BQ.h1Cancel()').replace('<button', '<button id="bqXh1x"')}</div>`;
+      if (kept && S1.id === id) h += `<details class="small" id="bqXkeep"><summary>${esc(xCap(stampOver(was)))} stays until the new ${XLV[S1.level]} comes back; then it replaces it (Cancel keeps it).</summary>${keptHtml()}</details>`;
+      else if (kept) h += `<div class="bqqpgame">${keptHtml()}</div>`;
+      else if (X.kind === 'none' && quick) h += quickHtml;
+      return h + '</div>';
+    }
+    const runFoot = () => `<div class="row">${btn('Cancel', 'BQ.xCancel()')}${btn('Copy data for Max effort', 'BQ.xCopy()', '', false, 'What\'s done so far: the position, the engine\'s results and the explanation so far')}</div>`
+      + `<div class="small muted">Copy data for Max effort copies what's done so far, for a new chat in the Backgammon Analysis project.</div>`;
+    if (run && run.mode === 'deeper' && run.cmp && run.id !== id && !run.ask) {     // (flaw report 8) the quiz play's first analysis: the game's view as it is, under this line
+      h += `<div class="small"><b>${XLV[run.level]}</b> <span class="muted">· your quiz play ${esc(run.cmp)}, being explained</span></div>`;
+      h += `<div class="small muted">Claude (Opus 5.5, ${run.level} effort) is analysing your quiz play against the best play: the project's deep pass on this device, then the writing, a fact verifier and one revision. It uses your Claude usage, and it's kept beside the game's analysis, not in its place.</div>`;
+      h += `<div id="bqXrun">${xRunInner(run)}</div>${runFoot()}`;
+      if (kept) h += `<div class="bqqpgame">${keptHtml()}</div>`; else if (X.kind === 'none' && quick) h += `<div class="bqqpgame">${quickHtml}</div>`;
+      return h + '</div>';
+    }
+    if (run && run.mode === 'deeper' && run.ask) {          // a question being answered: the analysis stays as it is, no bar
+      if (kept) h += keptHtml(); else if (X.kind === 'none') h += quickHtml;
+      h += A.answers.map(xAnsHtml).join('');
+      h += `<div class="small"><b>${XLV[run.level]}</b> <span class="muted">· your question, being answered: <i>${esc(run.ask)}</i></span></div>`;
+      h += `<div class="small muted">Claude (Opus 5.5, ${run.level} effort) is answering your question: the project's deep pass on this device, then the writing, a fact verifier and one revision. It uses your Claude usage; the answer is shown for this visit and not kept.</div>`;
+      h += `<div id="bqXrun">${xRunInner(run)}</div>${runFoot()}`;
+      return h + '</div>';
+    }
     if (run && run.mode === 'deeper') {
       if (X.kind === 'none') h += quickHtml;
       // a New run: the kept analysis stays until the new one finishes (folded under this line)
-      else h += `<details class="small" id="bqXkeep"><summary>${esc(xCap(stampOver(was)))} stays until the new ${XLV[run.level]} finishes; then the new one replaces it (Cancel keeps it).</summary>${xKeptHtml(q, X)}</details>`;
+      else h += `<details class="small" id="bqXkeep"><summary>${esc(xCap(stampOver(was)))} stays until the new ${XLV[run.level]} finishes; then the new one replaces it (Cancel keeps it).</summary>${keptHtml()}</details>`;
       h += `<div class="small muted">${XLV[run.level]}: Claude (Opus 5.5, ${run.level} effort) is analysing this position: the project's deep pass on this device, then the writing, a fact verifier and one revision. It uses your Claude usage, and it's kept for later passes.</div>`;
-      h += `<div id="bqXrun">${xRunInner(run)}</div><div class="row">${btn('Cancel', 'BQ.xCancel()')}${btn('Copy data for Max effort', 'BQ.xCopy()', '', false, 'What\'s done so far: the position, the engine\'s results and the explanation so far')}</div>`;
-      h += `<div class="small muted">Copy data for Max effort copies what's done so far, for a new chat in the Backgammon Analysis project.</div>`;
+      h += `<div id="bqXrun">${xRunInner(run)}</div>${runFoot()}`;
       return h + '</div>';
     }
-    const err = C.xerr && C.xerr.mode !== 'copy' ? C.xerr : null, shown = kept || !!quick;
-    if (kept) h += xKeptHtml(q, X);
+    const err = C.xerr && C.xerr.mode !== 'copy' && (C.xerr.id || q.id) === id ? C.xerr : null, shown = kept || (!V.mine && !!quick);
+    if (kept) h += keptHtml();
     else if (X.kind === 'none' && (quick || err)) h += quickHtml;
     else h += `<div class="small muted">Looking for this position's explanation…</div>`;
+    h += A.answers.map(xAnsHtml).join('');
     if (err && (kept || X.kind === 'none')) h += `<div class="small bad">${err.mode === 'deeper' ? `${XLV[err.level] || 'The analysis'}: ` : 'Quick explanation: '}${esc(err.msg)}</div>`;
-    if (kept || (X.kind === 'none' && (quick || err))) h += `<div class="row">${err && err.mode === 'quick' ? btn('Try again', 'BQ.xRetry()') : ''}${lvBtns()}</div>${lvNote}`;
+    if (A.err) h += `<div class="small bad" id="bqXaskErr">${esc(XLV[A.err.level] || 'The answer')} · your question “${esc(A.err.q)}”: ${esc(A.err.msg)}</div>`;
     const busy = run && run.mode === 'copy';
-    h += `<div class="row">${btn(busy ? 'Preparing…' : 'Copy data for Max effort', 'BQ.xCopy()', '', busy, 'The position, the engine\'s results and the explanation, for a new chat in the project at Max effort').replace('<button', '<button id="bqXcopy"')}`;
-    if (shown) h += btn('Report a flaw…', 'BQ.xFlaw()', '', busy, 'Type what was wrong; the copy goes into a chat in the project').replace('<button', '<button id="bqXflaw"');
-    if (q.rec && window.PG && PG.review) h += btn('Review the game', `BQ.reviewGame(${esc(JSON.stringify(q.rec))})`);
-    if (X.kind !== 'review' && q.rev && /^https:\/\//.test(q.rev)) h += `<a class="btnlink" href="${esc(q.rev)}" target="_blank" rel="noopener">Open the review</a>`;
-    h += `</div>`;
+    let foot = `<div class="row">${btn(busy ? 'Preparing…' : 'Copy data for Max effort', 'BQ.xCopy()', '', busy, 'The position, the engine\'s results and the explanation, for a new chat in the project at Max effort').replace('<button', '<button id="bqXcopy"')}`;
+    if (shown) foot += btn('Report a flaw…', 'BQ.xFlaw()', '', busy, 'Type what was wrong; the copy goes into a chat in the project').replace('<button', '<button id="bqXflaw"');
+    if (q.rec && window.PG && PG.review) foot += btn('Review the game', `BQ.reviewGame(${esc(JSON.stringify(q.rec))})`);
+    if (X.kind !== 'review' && q.rev && /^https:\/\//.test(q.rev)) foot += `<a class="btnlink" href="${esc(q.rev)}" target="_blank" rel="noopener">Open the review</a>`;
+    foot += `</div><div class="small muted" id="bqXcopyNote">Copy data for Max effort: the position, the engine's results${shown ? ' and this explanation' : ''}, to paste into a new chat in the Backgammon Analysis project.</div>`;
+    const levels = kept || (X.kind === 'none' && (quick || err));
+    if (levels && A.open && !busy) {            // the question box: never folded, and no bar while it is open
+      const a = (l) => btn(`Ask at ${XLV[l]}`, `BQ.xAsk('${l}')`, '', false, `Your question, answered by the standard analysis at ${l} effort; the answer is not kept`).replace('<button', `<button id="bqXask-${l}"`);
+      h += `<div class="bqask"><textarea id="bqXq" rows="2" placeholder="What did the explanation miss? Ask a question" oninput="BQ._askDraft(this.value)" data-id="${esc(id)}">${esc(A.draft)}</textarea>` +
+        `<div class="row">${a('medium')}${a('high')}${btn('Cancel', 'BQ.xAskOpen(false)')}</div>` +
+        `<div class="small muted">The question goes to the standard analysis at that level (Medium: ${xTime('medium')}; High: ${xTime('high')}). The answer is shown here for this visit; it is not kept, and the analysis above stays as it is. One question at a time: a later question does not see the earlier answers.</div></div>`;
+      h += foot;
+    } else if (levels) {
+      const ask = btn('Ask a question…', 'BQ.xAskOpen(true)', '', false, 'Ask what the explanation missed; the answer is shown here and not kept').replace('<button', '<button id="bqXask"');
+      h += xFoldHtml(id, n, `<div class="row">${err && err.mode === 'quick' ? btn('Try again', 'BQ.xRetry()') : ''}${lvBtns()}${ask}</div>${lvNote}${foot}`);
+    } else h += foot;
+    if (V.qp && !V.has) {            // (flaw report 8) Explain my quiz play: kept beside the game's analysis
+      const qe = C.xerr && C.xerr.mode === 'deeper' && C.xerr.id === V.qp.id ? C.xerr : null;
+      const ob = (l) => btn(`${qe && qe.level === l ? 'Try again: ' : ''}${XLV[l]}`, `BQ.xQuizPlay('${l}')`, '', false, `Your quiz play against the best play, by the standard analysis at ${l} effort; kept beside the game's analysis`).replace('<button', `<button id="bqXqp-${l}"`);
+      h += `<div class="bqqp" id="bqXqp"><div class="small"><b>Explain my quiz play ${esc(V.qp.name)}:</b></div>${qe ? `<div class="small bad">${XLV[qe.level] || 'The analysis'}: ${esc(qe.msg)}</div>` : ''}<div class="row">${ob('medium')}${ob('high')}</div>`
+        + `<div class="small muted">Kept beside the game's analysis, not in its place. Medium: ${xTime('medium')}. High: ${xTime('high')}.</div></div>`;
+    }
     if (C.flawOpen && shown) h += `<div class="bqflaw"><textarea id="bqFlaw" rows="2" style="width:100%;box-sizing:border-box" placeholder="What was wrong with the explanation?" oninput="BQ._flawNote(this.value)">${esc(C.flawNote || '')}</textarea><div class="row">${btn('Copy the flaw report', 'BQ.xFlawCopy()', 'primary')}${btn('Cancel', 'BQ.xFlaw()')}</div></div>`;
-    h += `<div class="small muted">Copy data for Max effort: the position, the engine's results${shown ? ' and this explanation' : ''}, to paste into a new chat in the Backgammon Analysis project.</div>`;
     if (C.xerr && C.xerr.mode === 'copy') h += `<div class="small bad">${esc(C.xerr.msg)}</div>`;
     return h + '</div>';
   }
@@ -1097,7 +1295,7 @@
 
   // ------------------------------------------------------------- the focus panel
   function focus() { css(); xLoadFile(); let ov = $('bqOv'); if (!ov) { ov = document.createElement('div'); ov.id = 'bqOv'; ov.className = 'bqov'; ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-label', 'Blunder Quiz focus'); document.body.appendChild(ov); } ov.innerHTML = focusHtml(); ov.classList.add('open'); }
-  function focusClose() { const ov = $('bqOv'); if (ov) ov.classList.remove('open'); if (Q.open) { const C = Q.cur, all = pool(); if (!C || C.empty || C.done || (C.q && C.state === 'ask' && !all.some((q) => q.id === C.q.id))) next(true); else paint(); } }
+  function focusClose() { const ov = $('bqOv'); if (ov) ov.classList.remove('open'); if (Q.open) { const C = Q.cur, all = pool(); if (!C || C.empty || C.done || (C.q && C.state === 'ask' && !all.some((q) => q.id === C.q.id))) next(true); else paint(); } mhYield(); }
   function chips(key, list, counts) {
     const F = Q.F; let h = '<div class="bqchips">';
     for (const [k, name] of list) {
@@ -1121,7 +1319,9 @@
     if (Object.keys(ck).length || F.kinds.length) h += `<h4>Cube error kind</h4>${chips('kinds', (window.PG && PG.KINDS) || [], ck)}`;
     const nw = pool(F, 'wrong').filter((q) => { const st = stOf(q.id); return st && st.lastOk === false; }).length;
     h += `<h4>More</h4><div class="bqchips"><button class="${F.wrong ? 'on' : ''}" onclick="BQ.set('wrong', ${!F.wrong})">Only ones I missed last time <span class="n">${nw}</span></button>`;
-    h += `<button class="${F.od ? 'on' : ''}" onclick="BQ.odOpen()">On Demand${F.od && F.odq ? `: “${esc(F.odq.text.slice(0, 40))}${F.odq.text.length > 40 ? '…' : ''}”` : ''}</button></div>`;
+    h += `<button class="${F.od ? 'on' : ''}" onclick="BQ.odOpen()">On Demand${F.od && F.odq ? `: “${esc(F.odq.text.slice(0, 40))}${F.odq.text.length > 40 ? '…' : ''}”` : ''}</button>`;
+    if (TARGET === 'tile') h += `<button id="bqMqChip" class="${F.mq ? 'on' : ''}" onclick="BQ.mqOpen()">Morning quiz <span class="n">${esc(mqState())}${mhChip(MQ.doc) ? ` · ${esc(mhChip(MQ.doc))}` : ''}</span></button>`;     // (U5; U5+ the Highs)
+    h += '</div>';
     h += `<p class="muted small">Chips show how many positions each adds with the rest of the focus. None picked in a row = any. Themes for your BG Play games are worked out from what the best play does that yours didn't (a hit, a point, an anchor, fewer shots); the earlier reviews' positions carry their review's theme.</p>`;
     return h + '</div>';
   }
@@ -1443,12 +1643,38 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   async function paStart() {
     const D = PA.dlg; if (!D || !D.v || PA.run || paOther() || paRqState()) return;
     const { w0, al, n, per, on } = D.v, list = paTodo().slice(0, n);
+    if (on && (H1 || H1go)) return toast('One moment: an analysis sent to a computer is still going');     // (step 8, H1: one request at a time)
     if (on) { paClose(); return paSend(list, { w0, al, per }, on); }      // (2026-12-01, evening) another device does the work
+    if (MH.run) return toast('One moment: the morning quiz\'s Highs are being written');      // (U5+)
     if (Q.cur && Q.cur.xrun) return toast('One moment: an explanation is being written');
     if ($('rvFrame')) return toast('One moment: a review is open');
     if (!ENG.weights || typeof showReview !== 'function') return toast('The engine is still loading');
     paClose();
     return paRun(list, { w0, al, per });
+  }
+  // One High as Proactive Analysis writes it (and the morning quiz's 5, U5+): the High button's run of the review page
+  // (xExec), kept by xKeepDeeper when it came back with its check. R: the run (job, step, tq: when the position began,
+  // stop, quiet, lastErr); on: paint(), after(v) (awaited before anything is kept), extra (kept with the document).
+  // Resolves to 'done', 'failed' (no answer, no check, a timeout) or 'stopped' (cancelled: nothing kept).
+  // (step 8, H1) on.level ('medium' or 'high'; default 'high') and on.cmp (a quiz play: kept under its own document, xid,
+  // with qid, cmp and cmpKey, as xRun keeps one): a Medium or High a phone handed over. Proactive Analysis and the morning
+  // Highs pass neither: a High of the game's play under q.id, as before.
+  async function hiOne(q, R, on) {
+    const level = XLV[on.level] ? on.level : 'high', cmp = q.k === 'M' ? String(on.cmp || '') : '', id = xid(q, cmp);
+    const job = R.job = xExec(q, 'deeper', level, { stay: true, timeout: PA_TIMEOUT, step: (m) => { R.step = m; on.paint(); } }, cmp ? { cmp } : undefined);
+    const v = await job.p; R.job = null;
+    if (on.after) await on.after(v);
+    if (v.stopped || R.stop || R.quiet) return 'stopped';
+    const r = v.r || {}, ck = r.check;
+    if (v.ok && r.md && !(ck && (ck.failed || ck.factsFailed))) {
+      // no copy text (review 2026-11-30: ~20 KB each would make the collection read on every visit ~7 MB); Copy data
+      // for Max effort makes it on demand for such a position (xCopy -> xRun('copy'))
+      const b = cmp ? boardOf(setup(q), cmp) : null;
+      xKeepDeeper(q, r, level, Math.round((Date.now() - R.tq) / 1000), { ...(on.extra || {}), ...(cmp ? { qid: q.id, cmp, cmpKey: b ? pkey(b) : '' } : {}), copy: '' }, id);
+      return 'done';
+    }
+    R.lastErr = v.ok ? (r.md ? 'the check did not return' : 'no text') : v.msg;
+    return 'failed';
   }
   // One run, one position after another (the dialog's, Run it here's, or a request taken from another device: o.rq).
   // (2026-12-01, evening) a request's run reads the request and the state before each position (a hidden copy's listeners
@@ -1471,18 +1697,11 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
         R.q = q; R.step = 'Starting…'; R.tq = Date.now(); paOvPaint();
         if (rq) await xReread(q);
         if (xHigh(q)) { R.skipped++; if (rq) rec.skip = R.skipped; R.i++; paSave(); paX(R); continue; }       // a High made meanwhile (by hand, or another device)
-        const job = R.job = xExec(q, 'deeper', 'high', { stay: true, timeout: PA_TIMEOUT, step: (m) => { R.step = m; paOvPaint(); } });
-        const v = await job.p; R.job = null;
-        if (!v.stopped && !R.stop && rq) await paCheck(R);             // the requester's word before anything is kept
-        if (v.stopped || R.stop || R.quiet) break;                       // Stop: nothing kept for the position in hand
-        const r = v.r || {}, ck = r.check;
-        if (v.ok && r.md && !(ck && (ck.failed || ck.factsFailed))) {
-          // no copy text (review 2026-11-30: ~20 KB each would make the collection read on every visit ~7 MB); Copy data
-          // for Max effort makes it on demand for such a position (xCopy -> xRun('copy'))
-          xKeepDeeper(q, r, 'high', Math.round((Date.now() - R.tq) / 1000), { batch: id, copy: '' });
-          rec.done++; fails = 0;
-        } else {                                               // no answer, no check, a timeout: counted, and the run goes on
-          rec.failed++; fails++; R.lastErr = v.ok ? (r.md ? 'the check did not return' : 'no text') : v.msg;
+        // the requester's word before anything is kept
+        const res = await hiOne(q, R, { paint: paOvPaint, after: (v) => (!v.stopped && !R.stop && rq ? paCheck(R) : null), extra: { batch: id } });
+        if (res === 'stopped') break;                                     // Stop: nothing kept for the position in hand
+        if (res === 'done') { rec.done++; fails = 0; } else {   // no answer, no check, a timeout: counted, and the run goes on
+          rec.failed++; fails++;
           if (fails >= 2) { rec.stopped = 'failures'; break; }
         }
         R.i++; rec.secs = Math.round((Date.now() - R.t0) / 1000); paSave(); paX(R); paint();
@@ -1580,6 +1799,9 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   // runs (PG.setBusy), says it is alive when it is under PA_ALIVE old and names this request; the running panel says how long
   // it has been on a position from PA_SLOW on
   const PA_ALIVE = +window.BGP_PA_ALIVE || 180000, PA_SLOW = +window.BGP_PA_SLOW || 120000;
+  // (step 8, H1) a Medium or High sent by a phone: not taken within H1_ON (the computer's record says on screen) or H1_OFF
+  // (hidden, or not known), the phone runs it itself; the computer's beat in the request while it runs (about H1_BEAT)
+  const H1_ON = +window.BGP_H1_ON || 20000, H1_OFF = +window.BGP_H1_OFF || 90000, H1_BEAT = +window.BGP_H1_BEAT || 60000;
   const PA_WHY = { busy: 'a game or another analysis is in progress there', claude: 'Claude can\'t be reached from there', data: 'its quiz data hasn\'t loaded' };
   const paMe = () => { try { return window.PG && PG.dev ? String(PG.dev().id || '') : ''; } catch (e) { return ''; } };
   const paGet = (id) => Promise.resolve().then(() => Q.db.doc('qexp/' + id).get()).then((s) => { const d = s && (typeof s.data === 'function' ? (s.exists === false ? null : s.data()) : s); return d ? JSON.parse(JSON.stringify(d)) : null; });
@@ -1591,7 +1813,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   function paWhy() {
     if (TARGET !== 'tile' || !paCan() || !paLoaded()) return 'data';
     if (!paSole()) return 'busy';                      // (2026-12-02: not the working copy: never offered from here)
-    if (PA.run || (Q.cur && Q.cur.xrun) || $('rvFrame') || (typeof gameActive === 'function' && gameActive()) || !ENG.weights) return 'busy';
+    if (PA.run || MH.run || H1R || (Q.cur && Q.cur.xrun) || $('rvFrame') || (typeof gameActive === 'function' && gameActive()) || !ENG.weights) return 'busy';
     if (window.PG && PG.dev && PG.dev().mob) return 'busy';
     if (!(+xSecs().high > 0)) return 'claude';
     return '';
@@ -1608,6 +1830,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   // the request as the database has it (the listener, or a read); an older copy of this device's own never replaces a newer
   function paReqFromDb(d) {
     const r = d && d.v === 1 && d.kind === 'proactive-request' && d.id ? JSON.parse(JSON.stringify(d)) : null;
+    if (r && r.one && r.state === 'open') h1Again(r);       // (step 8, H1) a request this phone left, open again
     if (r && PA.req && r.id === PA.req.id && String(r.upd || '') < String(PA.req.upd || '')) return;
     PA.req = r;
   }
@@ -1621,7 +1844,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   // A request for this device that it hasn't handled: from the listener, the BQ.devs hook (x.pa.to) or the clock.
   const paSeen = (id) => (PA.seen.get(id) || 0) > Date.now();
   function paTake() {
-    if (PA.taking || PA.run || !Q.db || TARGET !== 'tile' || !paSole()) return PA.taking;     // (2026-12-02: the working copy's alone)
+    if (PA.taking || PA.run || H1R || !Q.db || TARGET !== 'tile' || !paSole()) return PA.taking;     // (2026-12-02: the working copy's alone)
     return (PA.taking = (async () => {
       try {
         const me = paMe(); if (!me) return;
@@ -1643,6 +1866,8 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
         if (miss.length && PG.need) { await PG.need(miss); Q.qcache = null; m = qid(); }
         if (PA.run || paWhy()) return;
         const list = ids.map((x) => m.get(x)).filter(Boolean);
+        if (rq.one) return h1Take(rq, list);         // (step 8, H1) one Medium or High from a phone
+        if (rq.mq) return mhTake(rq, list);          // (U5+) the morning quiz's Highs: no dialog, no end question
         paRun(list, { w0: +rq.w0 || 0, al: +rq.allow || 0, per: +rq.per || 0, rq });
       } catch (e) { Q.err = 'Taking the Proactive Analysis: ' + ((e && (e.code || e.message)) || e); }
     })().finally(() => { PA.taking = null; }));
@@ -1675,7 +1900,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   // where this device's own request stands, from the two documents (a reload restores it): wait, late (not started after
   // PA_ACCEPT), no (refused), run, quiet (not updated for PA_QUIET), ended; null when there is none going on
   function paRqState() {
-    const rq = PA.req, me = paMe(); if (!rq || !me || rq.from !== me) return null;
+    const rq = PA.req, me = paMe(); if (!rq || !me || rq.from !== me || rq.mq || rq.one) return null;      // (U5+: the morning quiz's is its own; step 8, H1: so is one Medium or High's)
     const run = paSt().runs.filter((r) => r && r.req === rq.id).slice(-1)[0] || null;
     if (rq.state !== 'open' && rq.state !== 'stop') return null;
     if (run && (run.end || run.stopped)) return { ph: 'ended', rq, run };     // (stopped with no end: the runner's page reloaded, 'closed')
@@ -1767,7 +1992,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   function tick() {
     if (TARGET !== 'tile' || !Q.db) return;
     if (Q.xAll) paCheck1();                            // (2026-12-02: a second window that has just become the working copy)
-    paPub(); paRunCheck();
+    paPub(); paRunCheck(); mhTick(); mqTick(); h1RunCheck(); h1Step(); h3Read();
     const me = paMe(), rq = PA.req;
     if (rq && me && rq.to === me && rq.state === 'open' && !paSeen(rq.id) && !PA.run) paTake();
     // a request of this device's: the two documents read again every PA_CHECK (this window's listener may be late)
@@ -1782,6 +2007,787 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     const me = paMe(); paRunCheck();
     if (me && !PA.run) { let L = []; try { L = PG.devs(); } catch (e) { L = []; } if (L.some((d) => d.fresh && d.x && d.x.pa && d.x.pa.to === me && d.x.pa.req && !paSeen(d.x.pa.req))) paTake(); }
     if (PA.req && PA.req.from === me) paRqStep();
+    mhRqStep(); h1RunCheck(); h1Step();
+  }
+
+  // ------------------------------------------------------------- H1: a phone's Medium or High written by a computer (step 8, build 3)
+  // The user's decisions (12 December 2026): a Medium or a High asked for on a phone, on a pay-now position, is sent at once
+  // to a computer that is ready (px), and comes back to the phone if it isn't taken: on the Blunder Quiz card (the game's
+  // play, New Medium and New High included, and Explain my quiz play) and on BG Play's review page (H1-B: the game's own
+  // decision). A typed question is never sent (its answer is not kept: nothing would come back). The request is the one
+  // document qexp/_pa-req (kind proactive-request, so every other reader sees an open request and keeps off it), marked
+  // one (the position) with its level, the quiz play (cmp), where it was asked and replace. The computer marks it taken in
+  // the document (took), writes a beat in it about every H1_BEAT while it runs, honours the phone's Stop, reads it again
+  // before keeping (nothing is kept once the phone has fallen back or cancelled), keeps it as the card's run would (the
+  // newest replaces) and marks it done. The phone shows where it stands; it runs it itself when refused (or it failed
+  // there), when not taken within H1_ON (the computer on screen) or H1_OFF (hidden or not known), or when the run went
+  // silent (PA_ALIVE); its rule is h1Step, from the clock, the poll, the listener and a 1 s timer while the card or the
+  // review page that asked is on screen. A fall-back runs where the position is on screen; elsewhere it waits for it.
+  let H1 = null, H1R = null, H1go = false;      // H1: this phone's request; H1R: the run on this computer
+  const H1X = new Map();                         // requests this phone is done with: 'done' (the result came), 'fell' (run here), 'cancel'
+  // A request this phone fell back from or cancelled, found open again in the database (a computer's write of took, made
+  // from a read before the phone's, crossed it): cancelled again (stopped once taken), so the computer keeps nothing
+  function h1Again(r) {
+    const v = H1X.get(r.id), me = paMe(); if (!v || v === 'done' || !me || r.from !== me || (H1 && H1.rq === r.id)) return;
+    const c = JSON.parse(JSON.stringify(r)); c.state = v === 'cancel' && c.took ? 'stop' : 'cancelled'; paReqPut(c);
+  }
+  // a pay-now position: the analyzer's test, as themeOf takes it (not in the opening), between the best play and the play
+  // explained (the game's, or the quiz play). The engine's ranking after a rollout may differ: that costs only the hand-off.
+  function h1Fits(q, cmp) {
+    if (!q || q.k !== 'M') return false;
+    try {
+      const P = setup(q); if (isOpening(P.board)) return false;
+      const be = playOf(P, q.top && q.top[0] ? q.top[0].m : q.b), e = cmp ? null : playOf(P, q.p), mine = cmp ? boardOf(P, cmp) : e && e.board;
+      return !!(be && mine && payNowFits(P.board, be.board, mine, shots(be.board), shots(mine)));
+    } catch (e) { return false; }
+  }
+  // the one request document is in use: an open (or stopping) request of any kind not yet too old, one being written (its
+  // beat), a Proactive Analysis run of it going on, or the morning Highs it asked for. One Medium or High stopped by its
+  // phone: only while its run may still be going (the computer marks it done when it has stopped)
+  function h1Busy(c) {
+    if (!c || c.kind !== 'proactive-request' || (c.state !== 'open' && c.state !== 'stop')) return false;
+    const now = Date.now(), beat = c.took ? now - (Date.parse(c.took.beat || c.took.at) || 0) < PA_ALIVE : false;
+    if (c.one) return beat || (c.state === 'open' && now - (Date.parse(c.at) || 0) < PA_REQ_AGE);
+    if (now - (Date.parse(c.at) || 0) < PA_REQ_AGE) return true;
+    if (beat) return true;
+    if (paSt().runs.some((r) => r && r.req === c.id && !r.end && !r.stopped && !paStale(r))) return true;
+    return !!(c.mq && MQ.doc && mhFresh(MQ.doc) && MQ.doc.hiRun.rq === c.id);
+  }
+  // '' when this run goes to a computer, else why not
+  function h1Want(q, cmp, ask) {
+    if (ask) return 'a question';
+    if (TARGET !== 'tile' || !Q.db || !window.PG || !PG.dev || !PG.dev().mob) return 'no';
+    if (!h1Fits(q, cmp)) return 'not pay-now';
+    if (!paOns().length) return 'no computer';
+    if (H1 || H1go || h1Busy(PA.req)) return 'busy';
+    return '';
+  }
+  const h1Of = (q) => (H1 && q && H1.qid === q.id ? H1 : null);
+  // the request written (the document read fresh first: never over another); o: cmp, where ('quiz' | 'review'), replace,
+  // on (the review page's callback) and rv (its BGP_RV). Resolves to true when sent.
+  async function h1Send(q, level, o = {}) {
+    if (H1 || H1go) return false;
+    H1go = true;
+    try {
+      let c = null; try { c = await paGet('_pa-req'); } catch (e) { return false; }
+      paReqFromDb(c);
+      if (H1 || h1Busy(c)) return false;
+      const ons = paOns(), to = ons.length ? paBest(ons) || ons[0].id : '', on = ons.find((x) => x.id === to); if (!on) return false;
+      const me = PG.dev(), at = new Date().toISOString(), id = 'rq-' + Date.now().toString(36), cmp = q.k === 'M' ? String(o.cmp || '') : '', where = o.where === 'review' ? 'review' : 'quiz', lv = XLV[level] ? level : 'high';
+      const rq = { v: 1, kind: 'proactive-request', id, at, upd: at, from: me.id, fromName: me.name || '', to: on.id, toName: on.name || '', ids: [q.id], w0: 0, allow: 0, per: 0, state: 'open',
+        one: q.id, level: lv, cmp, where, replace: !!o.replace };
+      H1 = { rq: id, qid: q.id, id: xid(q, cmp), level: lv, cmp, where, t: Date.now(), at, to: on.id, toName: on.name || '', vis: on.vis || null, took: null, tookT: 0, beatT: 0, on: o.on || null, rv: o.rv || null };
+      paReqPut(rq); PG.setX('pa', { req: id, to: on.id });
+      h1Clock(); h1Tell(); paint();
+      return true;
+    } finally { H1go = false; }
+  }
+  const h1Secs = (S1) => Math.max(0, Math.round((Date.now() - (S1.took ? S1.tookT : S1.t)) / 1000));
+  function h1Line(S1) {
+    const nm = esc(S1.toName || 'the computer'), n = h1Secs(S1);
+    return S1.took ? `Writing on ${nm} (${n} s) · this phone can be closed: ${nm} carries on` : `Sent to ${nm}: waiting for it to start (${n} s)`;
+  }
+  // the review page that asked (H1-B): its callback, with copies only; false when it is gone or refuses
+  const h1Live = (S1) => !!(S1.on && S1.rv && window.BGP_RV === S1.rv && $('rvFrame'));
+  function h1Call(S1, s) { if (!h1Live(S1)) return false; try { return S1.on(JSON.parse(JSON.stringify(s))) === true; } catch (e) { return false; } }
+  const h1Tell = () => { if (H1) h1Call(H1, { ph: H1.took ? 'run' : 'wait', name: H1.toName || 'the computer', secs: h1Secs(H1) }); };
+  // the 1 s timer: it paints the seconds; while the card or the review page that asked is on screen it also runs h1Step
+  function h1Clock() {
+    if (!H1 || H1.tick) return;
+    const S1 = H1;
+    S1.tick = setInterval(() => {
+      if (H1 !== S1) return clearInterval(S1.tick);
+      const el = $('bqXh1'); if (el) el.innerHTML = h1Line(S1);
+      h1Tell();
+      if (h1Card(S1) || h1Live(S1)) h1Step();
+    }, 1000);
+  }
+  const h1Card = (S1) => !!(Q.open && Q.cur && Q.cur.q && Q.cur.q.id === S1.qid);
+  function h1Drop(S1) {
+    if (H1 !== S1) return;
+    clearInterval(S1.tick); H1 = null;
+    try { PG.setX('pa', null); } catch (e) { /* none */ }
+    paint();
+  }
+  // after a reload (or a write that brought it back): this phone's open request, from the document
+  function h1Restore() {
+    const P = PA.req, me = paMe();
+    if (H1 || H1go || !P || !P.one || !me || P.from !== me || P.state !== 'open' || H1X.has(P.id)) return;
+    const q = questions().find((x) => x.id === P.one); if (!q) return;
+    const cmp = q.k === 'M' ? String(P.cmp || '') : '';
+    H1 = { rq: P.id, qid: q.id, id: xid(q, cmp), level: XLV[P.level] ? P.level : 'high', cmp, where: P.where === 'review' ? 'review' : 'quiz', t: Date.parse(P.at) || Date.now(), at: P.at, to: P.to, toName: P.toName || '',
+      vis: null, took: P.took || null, tookT: P.took ? Date.now() : 0, beatT: Date.now(), on: null, rv: null };
+    try { PG.setX('pa', { req: P.id, to: P.to }); } catch (e) { /* none */ }
+    h1Clock(); paint();
+  }
+  // where a fall-back can run now: the card of the position, free; or the review page that asked, if it still shows it
+  function h1Host(S1) {
+    const C = Q.cur;
+    if (h1Card(S1) && ['right', 'shown'].includes(C.state) && !C.xrun && !PA.run && !$('rvFrame') && ENG.weights) return 'card';
+    if (h1Call(S1, { ph: 'can' })) return 'frame';
+    return '';
+  }
+  const h1Kept = (S1, d) => !!(d && d.v === 1 && d.kind === 'deeper' && (d.h1 === S1.rq || String(d.at || '') > String(S1.at || '')));
+  // The rule (the clock, the poll, the listener, the 1 s timer): taken; the result; refused; not taken in time; silent
+  async function h1Step() {
+    h1Restore();
+    const S1 = H1; if (!S1 || S1.stepping || !Q.db) return;
+    const P = PA.req && PA.req.id === S1.rq ? PA.req : null;
+    if (P && P.took) {
+      if (!S1.took) { S1.took = P.took; S1.tookT = S1.beatT = Date.now(); h1Tell(); paint(); }
+      else if (P.took.beat && P.took.beat !== S1.took.beat) { S1.took = P.took; S1.beatT = Date.now(); }
+    }
+    if (h1Kept(S1, Q.xd.get(S1.id))) return h1Done(S1);
+    if (P && P.state === 'done') return h1End(S1);
+    if (P && P.state !== 'open') return h1Drop(S1);        // cancelled or stopped (by this phone's other window)
+    let dev = null; try { dev = PG.devs().find((x) => x.id === S1.to) || null; } catch (e) { dev = null; }
+    const now = Date.now();
+    if (!S1.took) {
+      if (dev && dev.x && dev.x.pa && dev.x.pa.no === S1.rq) return h1Fall(S1, 'no', String(dev.x.pa.why || 'busy'));
+      const lim = (dev ? dev.vis : S1.vis) === 'on' ? H1_ON : H1_OFF;
+      if (now - S1.t >= lim) return h1Fall(S1, 'late', lim);
+    } else {
+      const alive = !!(dev && dev.at && now - dev.at <= PA_ALIVE && dev.x && dev.x.pa && dev.x.pa.run === S1.rq);
+      if (now - (S1.beatT || S1.tookT) > PA_ALIVE && !alive) return h1Fall(S1, 'lost');
+    }
+  }
+  // the request done by the computer: the document (read when the listener is late), or its failure there
+  async function h1End(S1) {
+    if (S1.stepping) return;
+    S1.stepping = true;
+    let d = Q.xd.get(S1.id);
+    try {
+      if (!h1Kept(S1, d) && !S1.endRead) { S1.endRead = true; try { d = await paGet(S1.id); } catch (e) { d = null; } if (h1Kept(S1, d)) Q.xd.set(S1.id, d); }     // (once: a failure waits for a host)
+    } finally { S1.stepping = false; }
+    if (H1 !== S1) return;
+    if (h1Kept(S1, d)) return h1Done(S1);
+    const P = PA.req && PA.req.id === S1.rq ? PA.req : null;
+    return h1Fall(S1, 'err', P && P.err ? String(P.err) : '');
+  }
+  function h1Done(S1) {
+    H1X.set(S1.rq, 'done'); h1Drop(S1);
+    const C = Q.cur;
+    if (C && C.q && C.q.id === S1.qid) { if (S1.cmp) C.xview = 'mine'; C.xerr = null; if (['right', 'shown'].includes(C.state)) C.xv = true; paint(); xScroll(); }
+    h1Call(S1, { ph: 'done', name: S1.toName || 'the computer' });
+  }
+  // the fall-back: where it can run now (else it waits for the position to be on screen); the request read fresh: taken
+  // meanwhile (and not silent), nothing; else cancelled, then run here with a note why
+  async function h1Fall(S1, kind, arg) {
+    if (H1 !== S1 || S1.stepping) return;
+    const host = h1Host(S1); if (!host) return;
+    S1.stepping = true;
+    try {
+      let c = null; try { c = await paGet('_pa-req'); } catch (e) { c = PA.req ? JSON.parse(JSON.stringify(PA.req)) : null; }
+      if (H1 !== S1) return;
+      if (c) paReqFromDb(c);
+      const mine = !!(c && c.id === S1.rq);
+      if (mine && c.state === 'done' && kind !== 'err') { S1.stepping = false; return h1End(S1); }
+      if (mine && c.took && !S1.took) { S1.took = c.took; S1.tookT = S1.beatT = Date.now(); h1Tell(); paint(); return; }       // taken meanwhile
+      if (mine && kind === 'lost' && c.took && c.took.beat && c.took.beat !== (S1.took || {}).beat) { S1.took = c.took; S1.beatT = Date.now(); return; }    // a beat meanwhile
+      if (mine && (c.state === 'open' || c.state === 'stop')) { c.state = 'cancelled'; await paReqPut(c); }
+      if (H1 !== S1) return;
+      const nm = S1.toName || 'the computer';
+      const why = kind === 'no' ? `${nm} didn't take it: ${PA_WHY[arg] || PA_WHY.busy}.` : kind === 'late' ? `${nm} didn't start it in ${Math.round(arg / 1000)} s.`
+        : kind === 'err' ? `${nm} couldn't write it${arg ? ` (${arg})` : ''}.` : `${nm} stopped reporting.`;
+      H1X.set(S1.rq, 'fell'); h1Drop(S1);
+      if (host === 'card' && h1Host(S1) === 'card') xRun('deeper', S1.level, { cmp: S1.cmp, local: true, note: `${why} Written on this phone instead.` });
+      else h1Call(S1, { ph: 'fell', name: nm, why });
+    } finally { S1.stepping = false; }
+  }
+  // Cancel (the card, or the review page): before it is taken the request cancelled; after, stopped (the computer stops,
+  // nothing is kept)
+  async function h1Cancel() {
+    const S1 = H1; if (!S1 || S1.stepping) return;
+    S1.stepping = true;
+    try {
+      let c = null; try { c = await paGet('_pa-req'); } catch (e) { c = PA.req ? JSON.parse(JSON.stringify(PA.req)) : null; }
+      if (c && c.id === S1.rq && c.state === 'open') { c.state = c.took ? 'stop' : 'cancelled'; await paReqPut(c); }
+      H1X.set(S1.rq, 'cancel'); h1Drop(S1);
+      h1Call(S1, { ph: 'gone' });
+    } finally { S1.stepping = false; }
+  }
+  // H1-B: the review page asks for a Medium or High of a game's own decision (app.js BGP_RV.h1). r: { item, kind,
+  // playedB, bestB, level, replace } (or { op: 'cancel' }); on: { state(s) } from the page. Resolves to 'sent' (then
+  // on.state({ ph: 'wait' | 'run' | 'done' | 'fell' | 'gone', name, secs, why }); ph 'can' asks whether it can run it
+  // itself now), or why not: the page then runs it itself at once.
+  async function h1Review(recs, it, r, on) {
+    if (r && r.op === 'cancel') { if (H1 && H1.where === 'review') await h1Cancel(); return 'cancelled'; }
+    const q = xReviewQ(recs, it, r);
+    if (typeof q === 'string') return q;
+    const st = on && typeof on.state === 'function' ? on.state : null;
+    if (H1 && H1.qid === q.id && !H1.cmp) { H1.on = st; H1.rv = window.BGP_RV; h1Clock(); setTimeout(h1Tell, 0); return 'sent'; }     // already sent (the page opened again): its state
+    const why = h1Want(q, '', ''); if (why) return why;
+    const ok = await h1Send(q, XLV[r.level] ? r.level : 'high', { cmp: '', where: 'review', replace: !!r.replace, on: st, rv: window.BGP_RV });
+    if (ok) setTimeout(h1Tell, 0);
+    return ok ? 'sent' : 'busy';
+  }
+  // ---- the computer: paTake's tests passed (px, Claude, the fresh reads); the request marked taken in the document, the
+  // run as Proactive Analysis writes a position (hiOne) at the level asked, with the quiz play, the request read again
+  // before anything is kept; then done
+  async function h1Take(rq, list) {
+    const q = list[0], me = PG.dev();
+    const no = (why) => { PA.no = { id: rq.id, why, until: Date.now() + PA_NO }; PA.seen.set(rq.id, PA.no.until); PG.setX('pa', { no: rq.id, why }); };     // (as paTake refuses)
+    if (!q || q.id !== rq.one) return no('data');
+    let c = null; try { c = await paGet('_pa-req'); } catch (e) { c = null; }
+    if (!c || c.id !== rq.id || c.state !== 'open' || c.took) return;
+    if (H1R || PA.run || paWhy()) return no(paWhy() || 'busy');
+    c.took = { at: new Date().toISOString(), dev: me.id, name: me.name || '' };
+    const R = H1R = { rq: c, q, job: null, step: '', tq: Date.now(), stop: false, chkAt: Date.now(), beatAt: Date.now(), lastErr: '' };
+    paReqPut(c); PG.setBusy(true); PG.setX('pa', { run: c.id, i: 0, n: 1 }); paPub();
+    let res = 'failed';
+    try {
+      const asked = c.fromName || 'another device', wrote = me.name || 'a computer';
+      const extra = c.where === 'review' ? { where: `BG Play review page (asked on ${asked}, written on ${wrote})`, from: 'review' } : { where: `Blunder Quiz (asked on ${asked}, written on ${wrote})` };
+      res = await hiOne(q, R, { level: c.level, cmp: c.cmp, paint: () => {}, extra: { ...extra, h1: c.id },
+        after: async (v) => {          // still this request, still open: else nothing is kept (the phone fell back, or cancelled)
+          if (v.stopped || R.stop) return;
+          let d = null; try { d = await paGet('_pa-req'); } catch (e) { d = null; }
+          if (!d || d.id !== c.id || d.state !== 'open') { R.stop = true; R.step = 'Stopped'; }
+        } });
+    } catch (e) { R.lastErr = String((e && e.message) || e); res = 'failed'; }
+    finally {
+      H1R = null; PG.setBusy(false); PG.setX('pa', null);
+      let d = null; try { d = await paGet('_pa-req'); } catch (e) { d = null; }
+      if (d && d.id === c.id && (d.state === 'open' || d.state === 'stop')) { d.state = 'done'; d.res = res; if (res !== 'done') d.err = String(R.lastErr || 'it stopped'); paReqPut(d); }
+      if ($('rvFrame') && window.BGP_RV && BGP_RV.qx) closeReview(true);
+      restartPool();                                            // BG Play's engine, stopped for the run
+      paint(); paPub();
+    }
+  }
+  // while it runs (the clock, the poll, the listener): the phone's Stop or cancel (the listener's word at once, else the
+  // document read every PA_CHECK), and the beat in the request about every H1_BEAT
+  function h1RunCheck() {
+    const R = H1R; if (!R || R.checking || R.stop) return;
+    const P = PA.req;
+    if (P && P.id === R.rq.id && P.state !== 'open') return h1Stop(R);
+    if (Date.now() - R.chkAt < PA_CHECK && Date.now() - R.beatAt < H1_BEAT) return;
+    R.chkAt = Date.now(); R.checking = true;
+    paGet('_pa-req').then(async (d) => {
+      if (!d || d.id !== R.rq.id || d.state !== 'open') return h1Stop(R);
+      if (Date.now() - R.beatAt >= H1_BEAT && H1R === R) { R.beatAt = Date.now(); d.took = { ...(d.took || {}), beat: new Date().toISOString() }; await paReqPut(d); }
+    }, () => {}).then(() => { R.checking = false; });
+  }
+  function h1Stop(R) { if (R.stop) return; R.stop = true; R.step = 'Stopped'; if (R.job) R.job.cancel(); }
+  // ---- H3: a hidden computer reads the request itself at each tick while another device is about (its listener can be
+  // minutes late): one read a tick; none on screen (the listener delivers it), none while it runs something, none when no
+  // other device's status record is under 15 minutes old
+  const h3Age = () => +window.BGP_H3_AGE || 15 * 60000;
+  function h3Read() {
+    if (!document.hidden || TARGET !== 'tile' || !Q.db || !paSole() || PA.run || PA.taking || MH.run || H1R || !window.PG || !PG.dev || PG.dev().mob) return;
+    const me = paMe(), now = Date.now(); let L = []; try { L = PG.devs(); } catch (e) { L = []; }
+    if (!me || !L.some((d) => d.id !== me && d.at && now - d.at < h3Age())) return;
+    PA.h3 = (PA.h3 || 0) + 1;
+    paGet('_pa-req').then((c) => {
+      if (!c) return;
+      paReqFromDb(c);
+      if (c.kind === 'proactive-request' && c.to === me && c.state === 'open' && Date.now() - (Date.parse(c.at) || 0) < PA_REQ_AGE && !paSeen(c.id) && !PA.run && !H1R) paTake();
+    }, () => {});
+  }
+
+  // ------------------------------------------------------------- the morning quiz (U5, step 10, 11 December 2026)
+  // The user's decisions of 10 December 2026 (claude/step10-cards-2026-12-10.md): a chip in the focus panel, next to On
+  // Demand. Over the last WIN_N counted decisions, cut as Progress cuts them, your errors and blunders (the quiz's
+  // questions) are grouped by the quiz's own theme rule and ranked by the equity they lost, Cube included. Among the 4
+  // costliest themes, the theme of the day is the costliest not used in the last 3 morning quizzes (with k < 4 themes, the
+  // last k-1); no Cube questions in two quizzes in a row, the fill included. 5 of its mistakes (largest first; not
+  // mastered, not answered right today, at most 2 from one game), filled from the next themes when it has fewer. One
+  // Claude call (the High writer's model, high effort) writes the lesson from the theme's "At the table" line (pa/rules.md
+  // section 3) and its advice (morning-advice.json, the library researched on the web). One document, qexp/_morning. A
+  // new one is due at the first 10 pm Central after the last was made and reviewed (its essay opened and its questions
+  // answered once): the computer's open tile makes it on the clock, else the chip's first tap does.
+  const MQ_PICKS = 5, MQ_TOP = 4, MQ_POS = 20, MQ_FRESH = 5 * 60000, MQ_HIST = 5, MQ_TZ = 'America/Chicago', MQ_HOUR = 22, MQ_NONE = 30 * 60000;
+  const MQ_MODEL = { model: 'claude-opus-5-5', effort: 'high', modelTier: 'complex' };          // review.js DEEP_MODEL, at high effort
+  const MQ = { doc: undefined, run: null, msg: '', busy: false, open: false, rules: '', advice: null, loading: null, ticking: false, noneAt: 0 };
+  const mqNow = () => (typeof window.BGP_MQ_NOW === 'function' ? +window.BGP_MQ_NOW() : Date.now());     // (tests: the clock)
+  // 10 pm in Chicago, daylight saving included, from the platform's time zones (Intl), not a fixed offset
+  const mqFmt = (() => { try { return new Intl.DateTimeFormat('en-US', { timeZone: MQ_TZ, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }); } catch (e) { return null; } })();
+  const mqParts = (t) => {
+    const o = {}, d = new Date(t);
+    if (!mqFmt) return { year: d.getFullYear(), month: d.getMonth() + 1, day: d.getDate(), hour: d.getHours(), minute: d.getMinutes(), second: d.getSeconds() };     // (no time zones here: the device's own)
+    for (const p of mqFmt.formatToParts(d)) if (p.type !== 'literal') o[p.type] = +p.value;
+    return o;
+  };
+  const mqOff = (t) => { const p = mqParts(t); return Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute, p.second) - Math.floor(t / 1000) * 1000; };
+  const mqAt = (y, m, d) => { const wall = Date.UTC(y, m - 1, d, MQ_HOUR); return wall - mqOff(wall - mqOff(wall)); };
+  // the first 10 pm Central strictly after t
+  function mqNext(t) {
+    const p = mqParts(t); let c = mqAt(p.year, p.month, p.day);
+    if (c <= t) { const n = new Date(Date.UTC(p.year, p.month - 1, p.day + 1)); c = mqAt(n.getUTCFullYear(), n.getUTCMonth() + 1, n.getUTCDate()); }
+    return c;
+  }
+  // when the next one is due: never while this one is unreviewed (or not done)
+  const mqDue = (d) => (d && d.state === 'done' && d.reviewed ? mqNext(Math.max(+d.at || 0, +d.reviewed || 0)) : Infinity);
+  // The window: Progress's records in its order (by date), their counted decisions, the last WIN_N (Progress's constant).
+  function mqWindow() {
+    const recs = window.PG && PG.recs ? PG.recs() : [], N = (window.PG && PG.WIN_N) || 0, ds = [];
+    for (const r of recs) for (const d of r.decs || []) if (d.n) ds.push([r, d]);
+    const w = N > 0 ? ds.slice(-N) : [];
+    return { n: w.length, from: w.length ? w[0][0].at : '', to: w.length ? w[w.length - 1][0].at : '', lost: w.reduce((a, [, d]) => a + Math.max(0, +d.c || 0), 0),
+      ids: new Set(w.map(([r, d]) => `p-${r.id}-${d.t}${d.k}`)) };
+  }
+  // The theme of the day. rank: the themes with mistakes, costliest first; hist: the last morning quizzes, newest first.
+  function mqTheme(rank, hist) {
+    const skip = !!(hist[0] && hist[0].cube), L = rank.filter((t) => !(skip && t === 'cube')), top = L.slice(0, MQ_TOP), k = top.length;
+    if (!k) return { theme: '', skip };
+    const used = new Set(hist.slice(0, Math.min(MQ_TOP - 1, k - 1)).map((h) => h.theme));
+    return { theme: top.find((t) => !used.has(t)) || top[0], skip };
+  }
+  // The plan: the window, the sums by theme, the ranking, the theme of the day, the picks and the fill.
+  function mqPlan(hist = []) {
+    const W = mqWindow(), qs = questions().filter((q) => W.ids.has(q.id)), sums = {}, by = {};
+    for (const q of qs) { const th = themeOf(q); sums[th] = (sums[th] || 0) + Math.max(0, q.c); (by[th] = by[th] || []).push(q); }
+    const all = Object.keys(sums).sort((a, b) => sums[b] - sums[a] || (a < b ? -1 : 1));
+    const rank = all.filter((t) => t !== 'other');           // Other is no theme: no advice, no "At the table" line
+    const T = mqTheme(rank, hist);
+    const P = { window: { n: W.n, from: W.from, to: W.to }, lost: W.lost, ids: qs.map((q) => q.id), sums, all, rank, theme: T.theme, skip: T.skip, picks: [], fill: [], by };
+    if (!T.theme) return P;
+    const day = today(), per = {}, picks = [];
+    const ok = (q) => { if (retired(q.id)) return false; const s = stOf(q.id); if (s && s.lastDay === day && s.lastOk === true) return false; return (per[q.rec] || 0) < 2; };
+    for (const th of [T.theme, ...rank.filter((t) => t !== T.theme && !(T.skip && t === 'cube'))]) {
+      if (picks.length >= MQ_PICKS) break;
+      const got = [];
+      for (const q of by[th].slice().sort((a, b) => b.c - a.c || (a.id < b.id ? -1 : 1))) {
+        if (picks.length >= MQ_PICKS) break;
+        if (!ok(q)) continue;
+        per[q.rec] = (per[q.rec] || 0) + 1; picks.push(q); got.push(q.id);
+      }
+      if (th !== T.theme && got.length) P.fill.push({ theme: th, ids: got });
+    }
+    P.picks = picks.map((q) => q.id);
+    return P;
+  }
+  // The sources the essay is given: the themes' "At the table" lines (pa/rules.md, section 3) and the advice library.
+  function mqLoad() {
+    if (MQ.rules && MQ.advice) return Promise.resolve(true);
+    if (MQ.loading) return MQ.loading;
+    MQ.loading = Promise.all([fetch('pa/rules.md').then((r) => (r.ok ? r.text() : '')), fetch('morning-advice.json').then((r) => (r.ok ? r.json() : null))])
+      .then(([t, a]) => { if (t) MQ.rules = t; if (a && Array.isArray(a.themes)) MQ.advice = a; return !!(MQ.rules && MQ.advice); }, () => false)
+      .then((ok) => { MQ.loading = null; return ok; });
+    return MQ.loading;
+  }
+  function mqTable(th) {
+    const sec = String(MQ.rules || '').split(/\n## /).find((x) => x.startsWith('3.')) || '', head = `- **${themeName(th)}:**`;
+    const line = sec.split('\n').find((l) => l.startsWith(head));
+    return line ? line.slice(head.length).trim() : '';
+  }
+  const mqAdvice = (th) => ((MQ.advice && MQ.advice.themes) || []).find((t) => t.key === th) || null;
+  // a kept Medium or High's "At the table" line
+  function mqKeptLine(q) {
+    const d = Q.xd.get(q.id) || Q.xl[q.id];
+    if (!d || d.kind !== 'deeper' || !d.md) return '';
+    const m = /^[\s>*-]*\**At the table:?\**:?\s*(.+)$/im.exec(xShownMd(d));
+    return m ? m[1].replace(/\*\*/g, '').trim() : '';
+  }
+  function mqLine(q, mark) {
+    const P = setup(q), opp = xOpp(q), M = q.k === 'M';
+    const game = P.rules.type === 'match' ? `${P.rules.length}-point match against ${opp}, game ${q.g}, Blue ${P.score.me} White ${P.score.bot}${P.crawford ? ', Crawford' : ''}` : `cash game against ${opp}`;
+    let h = `- ${mark ? `**[${mark}]** ` : ''}${q.x}; ${String(q.at || '').slice(0, 10)}, ${game}, turn ${q.t}; `;
+    if (M) h += `roll ${P.dice[0]}-${P.dice[1]}; Blue played ${q.p}; the best play ${q.b || (q.top && q.top[0] ? q.top[0].m : '?')}${q.top && q.top.length ? `; the engine's top 3, best first: ${q.top.slice(0, 3).map((t) => t.m).join('; ')}` : ''}`;
+    else h += P.take ? `cube decision: White ${P.cube.owner ? 'redoubled' : 'doubled'}; Blue chose ${q.p}; the best action ${q.b}` : `cube decision: Blue chose ${q.p}; the best action ${q.b}`;
+    h += `; theme by the quiz's rule: ${themeName(themeOf(q))}.`;
+    const k = mqKeptLine(q); if (k) h += ` Its kept analysis says "At the table: ${k}"`;
+    return h;
+  }
+  function mqPrompt(P) {
+    const th = P.theme, name = themeName(th), adv = mqAdvice(th), byId = new Map(questions().map((q) => [q.id, q]));
+    const fillOf = new Map(); for (const f of P.fill) for (const id of f.ids) fillOf.set(id, f.theme);
+    const mark = new Map(P.picks.map((id, i) => [id, fillOf.has(id) ? `Pick ${i + 1}, fill from ${themeName(fillOf.get(id))}` : `Pick ${i + 1}`]));
+    const own = (P.by[th] || []).slice().sort((a, b) => b.c - a.c).slice(0, MQ_POS);
+    const list = own.concat(P.picks.map((id) => byId.get(id)).filter((q) => q && !own.includes(q)));
+    const ranks = P.all.map((t, i) => { const qs = P.by[t] || [], bl = qs.filter((q) => q.c >= BLUN - 1e-9).length; return `${i + 1}. ${themeName(t)}${t === 'other' ? ' (no theme found)' : ''}: ${plural(qs.length, 'mistake')}, ${bl} of them blunders`; });
+    const fills = P.fill.map((f) => `${plural(f.ids.length, 'pick')} from ${themeName(f.theme)} (${f.ids.map((id) => mark.get(id).split(',')[0]).join(', ')})`);
+    return `You write the morning lesson of a backgammon player's Blunder Quiz (the BG Play tile), in markdown.
+
+# The theme of the day: ${name}
+Of the player's recent mistakes, this theme lost the most equity among those not used in the last few morning lessons. The quiz files each mistake under a theme by a rough rule from the boards (what the best play does that the player's play didn't), which agrees with a careful reading about two times in three: some positions below may belong under another theme.
+
+## "At the table" for ${name} (the project's habit for this theme)
+${mqTable(th) || '(none)'}
+
+## Advice on ${name} (the project's library, researched on the web; for you only)
+Follow the spirit of its sources; don't quote it, and don't name or link its sources.
+${adv ? adv.text : '(none)'}
+
+# The player's last ${P.window.n} decisions (${String(P.window.from).slice(0, 10)} to ${String(P.window.to).slice(0, 10)}): errors and blunders by theme, ranked by the equity they lost
+${ranks.join('\n')}
+
+# The positions
+Each line: the position as BG Play's XGID (the side on roll is Blue, the player, for a checker play or a double; for a take decision White, who doubled, is on roll), the game's date, the game, the turn, the roll, Blue's play, the best play and the engine's top 3. Marked **[Pick k]**: the ${plural(P.picks.length, 'question')} of today's quiz, which the player answers after reading this lesson. ${fills.length ? `Marked "fill": ${fills.join('; ')}, taken because ${name} had fewer than ${MQ_PICKS} questions left to give (not mastered, not answered right today, at most 2 from one game).` : ''} Unmarked: ${name}'s other mistakes in the window, for the pattern.
+${list.map((q) => mqLine(q, mark.get(q.id))).join('\n')}
+
+# Write the lesson
+800 to 1,200 words of markdown, under three headings (##):
+1. **The pattern**: what goes wrong in these mistakes, with the positions as examples (named by date and turn).
+2. **How to judge it at the table**: how to judge this kind of decision during a game, as counts and checks a player can make, building on the "At the table" line.
+3. **Today's ${plural(P.picks.length, 'question')}**: one short line on each pick, in order, on what to look for, without giving away the best play.${fills.length ? ' Say which picks come from the fill, and from which theme.' : ''}
+Rules:
+- Counts of rolls only ("11 of Blue's 36 rolls"): no percentages, no equity or cost figures, no chances of winning or of a gammon, in figures or in words. Give only counts you can check on the boards given; never "every roll" unless it is 36 of 36.
+- Call the players by their checker colours, Blue and White; Blue is the player: add "(you)" at the first mention ("Blue (you)"), then the colour alone. Never a bare "you", "I" or "the opponent". Write rolls high die first (4-1, not 1-4).
+- Who is on roll, every time: whenever a position is brought up, say who is on roll and what is being decided, by colour: "Blue (you) on roll with 6-1"; "Blue on roll, deciding whether to double"; "White has doubled; Blue to take or pass".
+- Whose rolls, every time: every count names the side whose rolls they are and the turn they are rolled on: "White's 11 entering rolls on White's next turn"; "Blue's 27 hitting rolls this turn". Never a bare count such as "count the hitting rolls" or "11 rolls hit".
+- The colours stay as given throughout: Blue is always the player and White the other side; never "you" alone for Blue, and never a colour whose side the reader has to guess.
+- Bad: "Count the 11 rolls with a 5 that enter and hit." Good: "White has doubled and Blue must take or pass: on White's next turn, White's 11 rolls containing a 5 enter and hit."
+- If some positions look misfiled under ${name}, you may say so in one sentence.
+- Answer with the lesson only.`;
+  }
+  // the document: written by this page (the newest state at once), and as the listener has it
+  function mqPut(d) {
+    MQ.doc = JSON.parse(JSON.stringify(d)); mqPaint(); paint();
+    const copy = JSON.parse(JSON.stringify(d));
+    MQ.chain = (MQ.chain || Promise.resolve()).then(() => Q.db.doc('qexp/_morning').set(copy)).catch((e) => { Q.err = 'Saving the morning quiz: ' + (e.code || e.message || e); });
+    return MQ.chain;
+  }
+  function mqFromDb(d) {
+    const x = d && d.v === 1 && d.kind === 'morning' ? JSON.parse(JSON.stringify(d)) : null, c = MQ.doc;
+    if (MQ.run && (!x || x.at !== MQ.run.at)) return;                                                  // this page's own, being written
+    if (x && c && x.at === c.at && (+x.upd || 0) < (+c.upd || 0)) return;                              // an older copy of the same one
+    MQ.doc = x;
+    if (x && x.state === 'done' && MQ.open && !MQ.busy) mqMark(true); else mqPaint();
+  }
+  const mqPicked = (d) => (d && Array.isArray(d.picks) ? d.picks : []);
+  const mqDone = (d, id) => { if (d.ans && d.ans[id]) return true; const s = stOf(id), t = s && Date.parse(s.last || ''); return !!(t && t >= +d.at); };
+  // what the chip says
+  function mqState() {
+    const d = MQ.doc, now = mqNow();
+    if (MQ.run) return 'being written here';
+    if (d === undefined) return '…';
+    if (!d) return 'new';
+    if (d.state === 'making') return now - (+d.upd || 0) < MQ_FRESH ? `being written on ${(d.by && d.by.name) || 'another device'}` : 'new';
+    if (d.state === 'failed') return 'failed: tap to try again';
+    if (!d.opened) return 'new';
+    if (!d.reviewed) return `${mqPicked(d).filter((id) => mqDone(d, id)).length} of ${mqPicked(d).length} answered`;
+    return now >= mqDue(d) ? 'new' : 'next after 10 pm';
+  }
+  // The essay opened, an answer to one of the picks (here or on another device: the answers' own times): kept, and the
+  // quiz reviewed once both are there. Read fresh first: another device may have written since.
+  function mqMark(seen) {          // one at a time; calls meanwhile run once more after it
+    MQ.want = MQ.want || { seen: false }; if (seen) MQ.want.seen = true;
+    if (MQ.marking) return MQ.marking;
+    return (MQ.marking = (async () => { while (MQ.want) { const w = MQ.want; MQ.want = null; await mqMark1(w.seen); } })().catch(() => {}).finally(() => { MQ.marking = null; }));
+  }
+  async function mqMark1(seen) {
+    const d0 = MQ.doc; if (!Q.db || !d0 || d0.state !== 'done') return mqPaint();
+    let d = null; try { d = await paGet('_morning'); } catch (e) { d = JSON.parse(JSON.stringify(d0)); }
+    if (!d || d.at !== d0.at || d.state !== 'done') return mqPaint();
+    if (MQ.doc && MQ.doc.at === d.at && (+MQ.doc.upd || 0) > (+d.upd || 0)) d = JSON.parse(JSON.stringify(MQ.doc));
+    const ans = { ...(d.ans || {}) }; let ch = false;
+    if (seen && !d.opened) { d.opened = mqNow(); ch = true; }
+    for (const id of mqPicked(d)) if (!ans[id] && mqDone(d, id)) { ans[id] = Date.parse(stOf(id).last); ch = true; }
+    d.ans = ans;
+    if (!d.reviewed && d.opened && mqPicked(d).length && mqPicked(d).every((id) => ans[id])) { d.reviewed = mqNow(); ch = true; }
+    if (ch) { d.upd = mqNow(); await mqPut(d); } else mqPaint();
+  }
+  function mqAnswer(id) { const d = MQ.doc; if (TARGET === 'tile' && d && d.state === 'done' && mqPicked(d).includes(id) && !(d.ans && d.ans[id])) mqMark(false); }
+  // One morning quiz made: the plan, "making", one Claude call, then "done" (or "failed" with the reason). prev: the
+  // document as just read; its history goes on.
+  async function mqMake(src, prev) {
+    if (MQ.run) return;
+    MQ.msg = '';
+    let sample = null; try { sample = window.claude && (await window.claude.use('sample')); } catch (e) { sample = null; }
+    if (!sample) { MQ.msg = 'Claude can\'t be reached from here.'; return mqPaint(); }
+    if (!(await mqLoad())) { MQ.msg = 'The lesson\'s sources (the themes\' lines and the advice) could not be loaded: try again.'; return mqPaint(); }
+    if (MQ.run) return;
+    const hist = prev && Array.isArray(prev.hist) ? prev.hist.slice(0, MQ_HIST) : [], P = mqPlan(hist);
+    if (!P.picks.length) {
+      MQ.noneAt = Date.now();
+      MQ.msg = P.ids.length ? `Nothing to quiz: every error and blunder in your last ${P.window.n} decisions is mastered or was answered right today.` : `Nothing to quiz: no errors or blunders in your last ${P.window.n} decisions.`;
+      return mqPaint();
+    }
+    const me = PG.dev(), t0 = mqNow(), r3s = {}; for (const [k, v] of Object.entries(P.sums)) r3s[k] = r3(v);
+    const base = { v: 1, kind: 'morning', at: t0, upd: t0, by: { id: String(me.id || ''), name: String(me.name || '') }, src, window: P.window, theme: P.theme, fill: P.fill,
+      sums: r3s, md: '', picks: P.picks, opened: 0, ans: {}, reviewed: 0, hist };
+    const prompt = mqPrompt(P);
+    MQ.run = { at: t0, t0: Date.now(), src };
+    mqPut({ ...base, state: 'making' });
+    let r = null, why = '';
+    try { r = await sample(prompt, { ...MQ_MODEL }); if (!r || !String(r.text || '').trim()) why = 'Claude returned no text'; } catch (e) { why = e && e.code === 'not_granted' ? 'Claude isn\'t allowed here' : String((e && e.message) || e || 'It stopped'); }
+    const secs = Math.round((Date.now() - MQ.run.t0) / 1000); MQ.run = null;
+    if (why) { await mqPut({ ...base, state: 'failed', why, secs, upd: mqNow() }); return; }
+    const qk = new Map(questions().map((q) => [q.id, q.k])), cube = P.picks.some((id) => qk.get(id) !== 'M');
+    await mqPut({ ...base, state: 'done', md: String(r.text), model: r.modelApplied || null, secs, upd: mqNow(), hist: [{ theme: P.theme, cube, at: t0 }, ...hist].slice(0, MQ_HIST) });
+    if (MQ.open) mqMark(true);
+    mhGo('made');                    // (U5+) the 5 Highs, as part of the routine
+  }
+  // The chip: the current one (with its state), or a new one when it is due, or "being written" on another device.
+  function mqEl() { css(); let el = $('bqMq'); if (!el) { el = document.createElement('div'); el.id = 'bqMq'; el.className = 'bqod'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', 'Morning quiz'); document.body.appendChild(el); } return el; }
+  async function mqOpen() {
+    const el = mqEl(); MQ.open = true; MQ.msg = ''; el.classList.add('open');
+    if (!MQ.ptick) MQ.ptick = setInterval(() => { const d = MQ.doc; if (MQ.run || MH.run || (d && d.state === 'making')) mqPaint(); }, 1000);     // the time so far (it only paints)
+    if (TARGET !== 'tile' || !Q.db) { MQ.msg = 'The morning quiz needs the tile and its database.'; return mqPaint(); }
+    MQ.busy = true; mqPaint();
+    let d; try { d = await paGet('_morning'); } catch (e) { d = MQ.doc === undefined ? null : MQ.doc; }
+    mqFromDb(d); MQ.busy = false; d = MQ.doc;
+    if (MQ.run || !MQ.open) return mqPaint();
+    const now = mqNow();
+    if (d && d.state === 'making' && now - (+d.upd || 0) < MQ_FRESH) return mqPaint();          // being written elsewhere: the listener brings it
+    if (!d || d.state !== 'done' || (d.reviewed && now >= mqDue(d))) return mqMake('tap', d);
+    mqMark(true);
+    mhGo('open');                    // (U5+) Highs missing, stale or failed: written now (or by a computer that is ready)
+  }
+  function mqClose() { MQ.open = false; clearInterval(MQ.ptick); MQ.ptick = 0; const el = $('bqMq'); if (el) el.classList.remove('open'); paint(); mhYield(); }
+  // Start the 5 questions: the focus's morning flag, its own round
+  function mqStart() {
+    const d = MQ.doc; if (!d || d.state !== 'done' || !mqPicked(d).length) return;
+    if (!Q.F) loadLocal();
+    Q.F.mq = { key: String(d.at), ids: mqPicked(d).slice() }; saveF(); delete Q.sess[focusKey()]; saveSess();
+    mqClose(); const ov = $('bqOv'); if (ov) ov.classList.remove('open');
+    if (Q.open) next(true); else open();
+    mhYield();
+  }
+  function mqLeave() { if (!Q.F) return; Q.F.mq = null; saveF(); mqPaint(); paint(); if (Q.open && !$('bqOv')?.classList.contains('open')) next(true); }
+  function mqPaint() {
+    const el = $('bqMq'); if (!el || !el.classList.contains('open')) return;
+    const d = MQ.doc, now = mqNow(), F = Q.F || DEF;
+    let h = '<div class="bqodbox bqmq"><h3>Morning quiz</h3>';
+    if (MQ.busy) h += '<p class="small muted">Looking for today\'s…</p>';
+    else if (MQ.run) h += `<div class="status run" id="bqMqRun">Writing your morning lesson · ${Math.round((Date.now() - MQ.run.t0) / 1000)} s</div><p class="small muted">One Claude call (Opus 5.5, high effort), usually 1 to 2 minutes. Keep this window open.</p>`;
+    else if (d && d.state === 'making' && now - (+d.upd || 0) < MQ_FRESH) h += `<p class="status run" id="bqMqElse">Being written on ${esc((d.by && d.by.name) || 'another device')} · ${Math.max(0, Math.round((now - (+d.at || now)) / 1000))} s</p><p class="small muted">It appears here when it is done.</p>`;
+    else if (MQ.msg) h += `<p class="small" id="bqMqMsg">${esc(MQ.msg)}</p>`;
+    else if (d && d.state === 'failed') h += `<p class="small bad" id="bqMqFail">The morning lesson could not be written: ${esc(d.why || 'it stopped')}.</p>`;
+    else if (d && d.state === 'done') {
+      const n = mqPicked(d).length, k = mqPicked(d).filter((id) => mqDone(d, id)).length, fill = (d.fill || []).map((f) => `${f.ids.length} from ${themeName(f.theme)}`);
+      h += `<div class="small muted" id="bqMqHead">Theme: <b>${esc(themeName(d.theme))}</b> · ${esc(stampWhen(new Date(+d.at).toISOString()))}${d.src === 'overnight' ? ` · written overnight on ${esc((d.by && d.by.name) || 'a computer')}` : ''} · ${plural(n, 'question')}${fill.length ? ` (${esc(fill.join(', '))}: the fill)` : ''} · ${k} of ${n} answered</div>`;
+      const hl = mhLine(d); if (hl) h += `<div class="small${MH.run && MH.run.at === d.at ? ' status run' : ''}" id="bqMqHi">${esc(hl)}</div>`;      // (U5+)
+      h += `<div class="bqx"><div class="md" id="bqMqMd">${md(d.md)}</div></div>`;
+      if (d.reviewed) h += `<p class="small good" id="bqMqNext">Reviewed. ${now >= mqDue(d) ? 'A new one can be made now: tap Morning quiz again.' : `The next one comes after 10 pm Central (${esc(stampWhen(new Date(mqDue(d)).toISOString()))}).`}</p>`;
+    }
+    const can = !MQ.busy && !MQ.run && d && d.state === 'done' && mqPicked(d).length;
+    h += `<div class="row">${can ? btn(`Start the ${mqPicked(d).length} questions`, 'BQ.mqStart()', 'primary') : ''}${!MQ.busy && !MQ.run && d && d.state === 'failed' && !MQ.msg ? btn('Try again', 'BQ.mqOpen()', 'primary') : ''}${F.mq ? btn('Leave the morning round', 'BQ.mqLeave()') : ''}${btn('Close', 'BQ.mqClose()')}</div></div>`;
+    el.innerHTML = h;
+  }
+  // The computer's open tile, on the clock (every 15 s, hidden too): a new one when it is due, if this copy is a
+  // computer, the working copy, idle, and Claude has been used here before (paWhy's test).
+  // (U5+) By the same tests, the Highs of a morning quiz left missing or stale (a tile closed midway) are resumed.
+  function mqTick() {
+    if (TARGET !== 'tile' || !Q.db || !Q.xAll || !Q.loaded || MQ.run || MQ.ticking || !window.PG || !PG.dev) return;
+    const d = MQ.doc; if (!d || d.state !== 'done') return;
+    const due = !!d.reviewed && mqNow() >= mqDue(d), res = !due && mhWant(d);
+    if (!due && !res) return;
+    if (PG.dev().mob || !paSole() || !(PG.quiet && PG.quiet()) || !(+xSecs().high > 0) || !(PG._state && PG._state.loaded)) return;
+    if (due && MQ.noneAt && Date.now() - MQ.noneAt < MQ_NONE) return;
+    MQ.ticking = true;
+    paGet('_morning').then((f) => { mqFromDb(f); const x = MQ.doc; if (x && x.state === 'done' && x.reviewed && mqNow() >= mqDue(x) && !MQ.run) return mqMake('overnight', x); if (res) mhGo('tick'); }, () => {})
+      .finally(() => { MQ.ticking = false; });
+  }
+
+  // ------------------------------------------------------------- the morning quiz's 5 Highs (U5+, 11 December 2026)
+  // The user: "The morning quiz should proactively generate high explanations for each of the 5 problems as part of its
+  // routine. That will save considerable time when I'm using it. If a high exists, but is 'stale' (i.e. the rules of themes
+  // for generating the explanations have changed since it was created) redo it." Once the essay is written (state done),
+  // each pick without a current High gets one, one after another, as Proactive Analysis writes them (hiOne), with no usage
+  // dialog and no end question. Current: a High by the current method (xHigh: a full review's section counts) whose stamp
+  // does not say "Written before the tile's current rules" (stampLines' own test); a kept Medium does not count, and the
+  // High replaces it (the newest replaces, as always). Who writes them: a computer copy itself (by a tap there, or on the
+  // clock after the overnight making); a phone hands them to a computer that publishes px (qexp/_pa-req, the request
+  // marked mq: the morning quiz's at), else writes them itself while the tile stays open; a hand-off refused, or not taken
+  // within PA_ACCEPT, falls back to the phone. qexp/_morning keeps hi {id: 'done' | 'failed' | 'kept'} (kept: it had a
+  // current High), hiBy (the device that wrote them) and hiRun {id, name, upd, rq, wait} (who writes them now, or was asked
+  // to: wait): no other copy starts while it is fresh (read fresh before starting, as the making is guarded). A run cut
+  // short (the tile closed) is resumed on the next computer tick, by the overnight making's tests, or at the next opening
+  // of the morning overlay, which also tries the failed ones again. The Highs give way to the user: none is written while
+  // the quiz's board is in front or a game is on, and one in hand then is stopped and written again afterwards.
+  const MQ_HI_FRESH = +window.BGP_MQ_HI_FRESH || MQ_FRESH, MQ_HI_BEAT = +window.BGP_MQ_HI_BEAT || 60000, MQ_HI_WAIT = 5 * 60000;
+  const MH = { run: null, rq: null, going: false, wait: 0, beat: 0, chain: null, stepping: false, fell: '' };
+  const mhOff = () => !!window.BGP_MQ_NOHI;        // (tests: the earlier sections of tests/bg-play/morning.py)
+  // a kept High written before the tile's current rules: the stamp's own test (its 'before' line)
+  const mhStale = (q) => { const X = xOf(q); return X.kind === 'deeper' && (XRANK[X.level] || 2) >= 2 && stampLines(xStamp(X)).some((l) => l.k === 'before'); };
+  const mhCur = (q) => xHigh(q) && !mhStale(q);
+  // The picks that need a High (need: their questions) and those that have a current one not yet marked (kept). Marked
+  // done or kept: only when its High is now stale; failed: again only at an opening of the overlay.
+  function mhList(d, again) {
+    const byId = new Map(questions().map((q) => [q.id, q])), hi = (d && d.hi) || {}, need = [], kept = [];
+    for (const id of mqPicked(d)) {
+      const q = byId.get(id), h = hi[id]; if (!q) continue;
+      if (h === 'done' || h === 'kept') { if (mhStale(q)) need.push(q); } else if (h === 'failed' && !again) continue;
+      else if (mhCur(q)) kept.push(id); else need.push(q);
+    }
+    return { need, kept };
+  }
+  const mhFresh = (d) => { const r = d && d.hiRun; return !!(r && Date.now() - (+r.upd || 0) < MQ_HI_FRESH); };
+  const mhOther = (d) => mhFresh(d) && (d.hiRun.id !== paMe() || !!d.hiRun.wait);     // another copy writes them, or was asked to
+  const mhWant = (d) => !mhOff() && !MH.run && !MH.rq && !MH.going && !PA.run && Date.now() >= MH.wait && paLoaded() && d && d.state === 'done' && !mhOther(d) && mhList(d, false).need.length > 0;
+  // qexp/_morning changed for the Highs: read fresh (another device's answers), this page's newer copy kept, then fn(d)
+  // (false: nothing written); resolves to false when the morning quiz is no longer this one. One at a time.
+  function mhPatch(at, fn) {
+    return (MH.chain = (MH.chain || Promise.resolve()).then(async () => {
+      await MQ.chain;
+      let d = null; try { d = await paGet('_morning'); } catch (e) { d = MQ.doc ? JSON.parse(JSON.stringify(MQ.doc)) : null; }
+      if (MQ.doc && d && MQ.doc.at === d.at && (+MQ.doc.upd || 0) > (+d.upd || 0)) d = JSON.parse(JSON.stringify(MQ.doc));
+      if (!d || d.v !== 1 || d.kind !== 'morning' || d.at !== at || d.state !== 'done') return false;
+      if (fn(d) === false) return false;
+      d.upd = mqNow(); await mqPut(d); return true;
+    }).catch(() => false));
+  }
+  const mhMark = (at, ids, v) => (ids.length ? mhPatch(at, (x) => { x.hi = { ...(x.hi || {}) }; for (const id of ids) x.hi[id] = v; }) : Promise.resolve(true));
+  // this device can write them: the engine and Claude here
+  async function mhCan() {
+    if (!ENG.weights || typeof showReview !== 'function') return false;
+    const ok = await Promise.resolve().then(() => window.claude && window.claude.use && window.claude.use('sample')).then((x) => !!x, () => false);
+    if (!ok) MH.wait = Date.now() + MQ_HI_WAIT;
+    return ok && !MH.run && !PA.run;
+  }
+  // another Proactive Analysis request waits in qexp/_pa-req (one document): not overwritten
+  const mhReqBusy = () => { const r = PA.req; return !!(r && r.state === 'open' && !r.mq && (Date.now() - (Date.parse(r.at) || 0) < PA_REQ_AGE || (r.one && h1Busy(r)))); };     // (step 8, H1: one still being written too)
+  // The Highs of the morning quiz now in qexp/_morning, if any is needed: how is 'made' (its essay just written here),
+  // 'open' (the overlay opened: the failed ones again too) or 'tick' (a computer's clock).
+  async function mhGo(how) {
+    mhRqStep();                                                 // (a hand-off of this device's that has ended is dropped first)
+    if (mhOff() || TARGET !== 'tile' || !Q.db || MH.run || MH.rq || MH.going || MH.stepping || PA.run || !paLoaded() || !window.PG || !PG.dev || !paSole()) return;
+    MH.going = true;
+    try {
+      await MQ.chain;                                           // (the essay's own write first)
+      let d = null; try { d = await paGet('_morning'); } catch (e) { d = null; }
+      if (d) mqFromDb(d);
+      d = MQ.doc; if (!d || d.state !== 'done' || MH.run || MH.rq) return;
+      const L = mhList(d, how === 'open');
+      if (L.kept.length) await mhMark(d.at, L.kept, 'kept');
+      if (!L.need.length || mhOther(MQ.doc)) return;            // nothing to write, or another copy writes them
+      if (PG.dev().mob) {                                       // a phone: a computer that is ready writes them
+        const ons = paOns(), to = ons.length ? paBest(ons) || ons[0].id : '';
+        if (to && !mhReqBusy()) return mhSend(d, L.need, ons.find((o) => o.id === to));
+      }
+      if (await mhCan()) mhStart(L.need, { at: d.at });          // (not awaited: MH.run says it runs)
+    } finally { MH.going = false; }
+  }
+  // The run here: the start marked (hiRun, hiBy), then one High after another; the morning record after each.
+  // o: at (the morning quiz's), rq (a request taken from a phone), claim (a request id whose wait mark it may take over).
+  function mhStart(list, o) { if (!MH.run && !PA.run && paSole()) return mhRun(list, o); }
+  async function mhRun(list, o) {
+    const me = PG.dev(), myId = String(me.id || ''), rq = o.rq || null, claim = o.claim || (rq && rq.id) || '';
+    const R = MH.run = { at: o.at, list, i: 0, q: null, step: '', job: null, stop: false, pause: false, idle: false, rq, t0: Date.now(), tq: 0, hi: {} };
+    const ok = await mhPatch(o.at, (x) => {
+      const r = x.hiRun;
+      if (mhOther(x) && !(claim && r.rq === claim && (r.wait || r.id === myId))) return false;
+      x.hi = { ...(x.hi || {}) }; x.hiBy = String(me.name || ''); x.hiRun = { id: myId, name: String(me.name || ''), upd: Date.now(), ...(claim ? { rq: claim } : {}) };
+    });
+    if (!ok || MH.run !== R) { if (MH.run === R) MH.run = null; return; }
+    MH.beat = Date.now();
+    if (rq) PG.setBusy(true);
+    mqPaint(); paint(); paPub();
+    try {
+      for (const q of list) {
+        if (R.stop) break;
+        R.q = q; let res = '';
+        for (;;) {
+          await mhIdle(R);
+          // read fresh: still this morning quiz, still this copy's to write (another may have taken over)
+          let d = null; try { d = await paGet('_morning'); } catch (e) { d = MQ.doc; }
+          if (!d || d.at !== R.at || d.state !== 'done' || (d.hiRun && d.hiRun.id !== myId && mhFresh(d))) { R.stop = true; break; }
+          R.tq = Date.now(); R.step = 'Starting…'; mqPaint();
+          await xReread(q);                                     // a High made meanwhile (by hand, or another device)
+          if (mhCur(q)) { res = 'kept'; break; }
+          res = await hiOne(q, R, { paint: mqPaint, extra: { mq: R.at, where: 'Blunder Quiz (morning quiz)' } });
+          if (res !== 'stopped' || !R.pause || R.stop) break;
+          R.pause = false;                                      // it gave way to the user: written again afterwards
+        }
+        if (R.stop || res === 'stopped') break;
+        R.i++;                                                  // one failure does not stop the others
+        R.hi[q.id] = res;          // (every result of this run is written again each time: a write from a stale read can't lose one)
+        await mhPatch(R.at, (x) => { x.hi = { ...(x.hi || {}), ...R.hi }; if (x.hiRun && x.hiRun.id === myId) x.hiRun.upd = Date.now(); });
+        MH.beat = Date.now(); mqPaint(); paint();
+      }
+    } catch (e) { R.err = String((e && e.message) || e); }
+    finally {
+      MH.run = null;
+      await mhPatch(R.at, (x) => {
+        const mine = !!(x.hiRun && x.hiRun.id === myId), miss = Object.keys(R.hi).filter((id) => !(x.hi && x.hi[id]));
+        if (!mine && !miss.length) return false;
+        x.hi = { ...(x.hi || {}) }; for (const id of mine ? Object.keys(R.hi) : miss) x.hi[id] = R.hi[id];
+        if (mine) delete x.hiRun;
+      });
+      if (rq) {
+        PG.setBusy(false);
+        paGet('_pa-req').then((c) => { if (c && c.id === rq.id && c.state === 'open') { c.state = 'done'; paReqPut(c); } }, () => {});
+      }
+      if ($('rvFrame') && window.BGP_RV && BGP_RV.qx) closeReview(true);
+      restartPool();                                            // BG Play's engine, stopped since the first High
+      mqPaint(); paint(); paPub();
+    }
+  }
+  // the user first: the quiz's board in front (not covered by the morning overlay or the focus panel), a game, a review
+  // opened, an explanation asked for, a Proactive Analysis
+  const mhUser = () => !!((typeof gameActive === 'function' && gameActive()) || (Q.open && !MQ.open && !($('bqOv') && $('bqOv').classList.contains('open')))
+    || PA.run || H1R || (Q.cur && Q.cur.xrun) || ($('rvFrame') && !(MH.run && MH.run.job)));     // (step 8, H1: a phone's Medium or High written here is the user's)
+  async function mhIdle(R) {
+    while (!R.stop && mhUser()) { if (!R.idle) { R.idle = true; mqPaint(); paint(); } await new Promise((res) => later(res, 1000)); }
+    if (R.idle) { R.idle = false; mqPaint(); paint(); }
+  }
+  // the High in hand stopped when the user comes first (the engine back for the quiz at once)
+  function mhYield() {
+    const R = MH.run; if (!R || !R.job || R.pause || !mhUser()) return;
+    R.pause = true; R.step = 'Waiting while the quiz or a game is open'; R.job.cancel(); restartPool(); mqPaint();
+  }
+  // ---- a phone hands them to a computer that is ready
+  // (the record's mark first: the computer that takes the request finds it there, and its own start is never overwritten)
+  async function mhSend(d, need, on) {
+    const me = PG.dev(), id = 'rq-' + Date.now().toString(36);
+    const ok = await mhPatch(d.at, (x) => { if (mhOther(x)) return false; x.hi = { ...(x.hi || {}) }; x.hiRun = { id: on.id, name: on.name || '', upd: Date.now(), rq: id, wait: 1 }; });
+    if (!ok || MH.run || MH.rq) return;
+    const at = new Date().toISOString();
+    const rq = { v: 1, kind: 'proactive-request', id, at, upd: at, from: me.id, fromName: me.name || '', to: on.id, toName: on.name || '',
+      ids: need.map((q) => q.id), w0: 0, allow: 0, per: 0, state: 'open', mq: d.at };
+    MH.rq = { id, at: d.at, t: Date.now(), to: on.id, toName: on.name || '' }; MH.fell = '';
+    paReqPut(rq); PG.setX('pa', { req: id, to: on.id });
+    mqPaint(); paint();
+  }
+  // where the hand-off stands (the clock, the poll): taken (the computer's hiRun names it), refused (its x.pa.no), or not
+  // taken within PA_ACCEPT: then the phone writes them itself
+  function mhRqStep() {
+    if (mhOff() || !Q.db) return;
+    const me = paMe(), d = MQ.doc, P = PA.req;
+    if (!MH.rq && !MH.run && P && P.mq && me && P.from === me && P.state === 'open' && d && d.at === P.mq) MH.rq = { id: P.id, at: P.mq, t: Date.parse(P.at) || Date.now(), to: P.to, toName: P.toName || '' };     // (after a reload)
+    const H = MH.rq; if (!H || MH.stepping) return;
+    if (!d || d.at !== H.at || d.state !== 'done') return mhRqDrop();
+    if (d.hiRun && d.hiRun.rq === H.id && !d.hiRun.wait) return mhRqDrop();      // taken: the computer writes them
+    if ((P && P.id === H.id && P.state !== 'open') || !mhList(d, false).need.length) return mhRqDrop();      // finished (or cancelled)
+    let dev = null; try { dev = PG.devs().find((x) => x.id === H.to) || null; } catch (e) { dev = null; }
+    const no = !!(dev && dev.x && dev.x.pa && dev.x.pa.no === H.id);
+    if (no || Date.now() - H.t >= PA_ACCEPT) mhFallback(no ? 'refused' : 'not taken');
+  }
+  function mhRqDrop() { if (!MH.rq) return; MH.rq = null; try { PG.setX('pa', null); } catch (e) { /* none */ } mqPaint(); paint(); }
+  async function mhFallback(why) {
+    const H = MH.rq; if (!H || MH.stepping) return;
+    MH.stepping = true;
+    try {
+      let rq = null, d = null; try { [rq, d] = await Promise.all([paGet('_pa-req'), paGet('_morning')]); } catch (e) { /* as known here */ }
+      if (d) mqFromDb(d);
+      if (d && d.hiRun && d.hiRun.rq === H.id && !d.hiRun.wait) return mhRqDrop();     // taken meanwhile
+      if (rq && rq.id === H.id && rq.state === 'open') { rq.state = 'cancelled'; await paReqPut(rq); }
+      mhRqDrop(); MH.fell = why;
+      d = MQ.doc; if (!d || d.at !== H.at || d.state !== 'done') return;
+      const L = mhList(d, false);
+      if (L.kept.length) await mhMark(d.at, L.kept, 'kept');
+      if (L.need.length && await mhCan()) mhStart(L.need, { at: d.at, claim: H.id });
+    } finally { MH.stepping = false; }
+  }
+  // ---- the computer that takes it (paTake, after its own tests: px, Claude, the records)
+  async function mhTake(rq, list) {
+    if (mhOff() || MH.run) return;
+    let d = null; try { d = await paGet('_morning'); } catch (e) { d = null; }
+    if (d) mqFromDb(d);
+    if (!d || d.v !== 1 || d.kind !== 'morning' || d.at !== rq.mq || d.state !== 'done') return;
+    if (mhOther(d) && d.hiRun.rq !== rq.id) return;             // another copy writes them already
+    mhStart(list, { at: d.at, rq });
+  }
+  // the clock (every 15 s): the user first, the hand-off, and the run's sign of life in hiRun
+  function mhTick() {
+    if (mhOff()) return;
+    mhYield(); mhRqStep();
+    const R = MH.run, id = paMe();
+    if (R && Date.now() - MH.beat >= MQ_HI_BEAT) { MH.beat = Date.now(); mhPatch(R.at, (x) => { if (!x.hiRun || x.hiRun.id !== id) return false; x.hiRun.upd = Date.now(); }); }
+  }
+  // what the chip and the overlay say
+  function mhCount(d) {
+    if (!d || d.state !== 'done' || !d.hi || typeof d.hi !== 'object') return null;
+    const p = mqPicked(d); return { n: p.length, k: p.filter((id) => d.hi[id] === 'done' || d.hi[id] === 'kept').length, f: p.filter((id) => d.hi[id] === 'failed').length };
+  }
+  const mhChip = (d) => { const c = mhCount(d); return c ? `Highs: ${c.k} of ${c.n}` : ''; };
+  function mhLine(d) {
+    const c = mhCount(d); if (!c) return '';
+    if (MH.run && MH.run.at === d.at) return `Writing the Highs: ${c.k} of ${c.n} · keep BG Play open${MH.run.idle ? ' (waiting while the quiz or a game is open)' : ''}`;
+    if (MH.rq && MH.rq.at === d.at && !(mhFresh(d) && !d.hiRun.wait)) return `Highs: ${c.k} of ${c.n} · sent to ${MH.rq.toName || 'a computer'}, waiting for it to start`;
+    if (mhFresh(d) && (d.hiRun.id !== paMe() || d.hiRun.wait)) return d.hiRun.wait ? `Highs: ${c.k} of ${c.n} · sent to ${d.hiRun.name || 'a computer'}, waiting for it to start` : `Writing the Highs on ${d.hiRun.name || 'another device'}: ${c.k} of ${c.n}`;
+    return `Highs: ${c.k} of ${c.n}${c.f ? ` · ${c.f} failed` : ''}${d.hiBy ? ` · written on ${d.hiBy}` : ''}`;
   }
 
   // ------------------------------------------------------------- the database
@@ -1807,15 +2813,17 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     // list), _proactive (the runs, above).
     try {
       db.collection('qexp').onSnapshot((snap) => {
-        const seen = new Set(); let pa = null, rq = null;
+        const seen = new Set(); let pa = null, rq = null, mq = null;
         for (const d of snap.docs) {
-          if (String(d.id).startsWith('_')) { if (d.id === '_proactive') pa = d.data(); else if (d.id === '_pa-req') rq = d.data(); continue; }      // (_pa-req: 2026-12-01, evening)
+          if (String(d.id).startsWith('_')) { if (d.id === '_proactive') pa = d.data(); else if (d.id === '_pa-req') rq = d.data(); else if (d.id === '_morning') mq = d.data(); continue; }      // (_pa-req: 2026-12-01, evening; _morning: U5)
           const x = d.data(); seen.add(d.id); Q.xd.set(d.id, x && x.v === 1 ? x : Q.xl[d.id] || null); Q.xnodb.delete(d.id); Q.xd.delete('~' + d.id);
         }
         for (const q of questions()) if (!seen.has(q.id) && !(Q.xd.has(q.id) && Q.xd.get(q.id) === undefined)) { Q.xd.set(q.id, Q.xl[q.id] || null); Q.xnodb.delete(q.id); }
-        Q.xAll = true; Q.xErr = false; paFromDb(pa); paReqFromDb(rq); xLoadFile(); paint();
+        Q.xAll = true; Q.xErr = false; paFromDb(pa); paReqFromDb(rq); mqFromDb(mq); xLoadFile(); paint();
         // a request: this device's own (where it stands), or one for this device (taken, or refused)
         const me = paMe(); if (PA.req && me && PA.req.from === me) paRqStep();
+        mhRqStep();                     // (U5+) a hand-off of the morning quiz's Highs: taken, or ended
+        h1RunCheck(); h1Step();         // (step 8, H1) a run here stopped by its phone; a phone's request taken, or ended
         if (PA.req && me && PA.req.to === me && PA.req.state === 'open' && !paSeen(PA.req.id) && !PA.run) paTake();
         paPub();
       }, () => { Q.xErr = true; paint(); });
@@ -1827,6 +2835,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   function key(ev) {
     const C = Q.cur, k = ev.key.toLowerCase();
     if ($('bqOd') && $('bqOd').classList.contains('open')) return;
+    if ($('bqMq') && $('bqMq').classList.contains('open')) { if (k === 'escape') mqClose(); return; }
     if (PA.run || ($('bqPaRun') && $('bqPaRun').classList.contains('open'))) return;
     if ($('bqPa') && $('bqPa').classList.contains('open')) { if (k === 'escape') paClose(); return; }
     if ($('bqXs') && $('bqXs').classList.contains('open')) { if (k === 'escape') xSheetClose(); return; }
@@ -1877,11 +2886,17 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   .bqx .mdt th { color: var(--muted); font-weight: 600; } .bqx .mdt .num { text-align: right; font-variant-numeric: tabular-nums; } .bqx .mdt td:first-child { font-weight: 600; }
   .bqx .nw { white-space: nowrap; } .bqx details ul { margin: 4px 0; padding-left: 18px; } .bqx a { color: var(--accent); }
   .bqx .status.run { margin: 6px 0; } .bqx .row { margin-top: 8px; flex-wrap: wrap; } .bqx .row > * { flex: 1 1 auto; }
+  .bqfold .bqfoldbar { width: 100%; margin-top: 8px; } .bqfold.shut .bqfoldin { display: none; }
+  .bqx .bqask textarea { width: 100%; box-sizing: border-box; margin-top: 8px; font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
+  .bqx .bqans { margin-top: 10px; padding-top: 6px; border-top: 1px solid var(--line); }
+  .bqx .bqsw { flex-wrap: nowrap; gap: 0; } .bqx .bqsw button { flex: 1 1 0; min-width: 0; white-space: normal; } .bqx .bqsw button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .bqx .bqqp { margin-top: 10px; padding: 6px 8px; border: 1px dashed var(--line); border-radius: 8px; } .bqx .bqqpgame { margin-top: 10px; padding-top: 6px; border-top: 1px solid var(--line); }
   .bqodbox textarea#bqXsText { font: 12px/1.35 ui-monospace, monospace; height: 40vh; }
   .bqpa p { margin: 6px 0; } .bqpa .bqpaf { display: flex; flex-direction: column; gap: 3px; margin: 10px 0; font-size: 14px; }
   .bqpa input { font: inherit; font-size: 16px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); width: 7em; box-sizing: border-box; }
   .bqpa .bqpan { display: flex; align-items: center; gap: 6px; } .bqpa .row { margin-top: 10px; } .bqpa .status.run { margin: 8px 0; min-height: 1.3em; }
   .bqparun { z-index: 29; background: rgba(0,0,0,.55); }
+  .bqodbox.bqmq { width: min(760px, 100%); } .bqmq .bqx { margin-top: 6px; } .bqmq .row { margin-top: 10px; flex-wrap: wrap; }
   .bqpa fieldset.bqpaon { border: 0; padding: 0; margin: 10px 0; min-width: 0; } .bqpa fieldset.bqpaon legend { padding: 0; margin-bottom: 3px; }
   .bqpa label.bqpaon1 { display: flex; align-items: flex-start; gap: 8px; margin: 2px 0; min-height: 32px; font-size: 14px; cursor: pointer; } .bqpa label.bqpaon1 input { width: auto; margin: 3px 0 0; padding: 0; flex: 0 0 auto; }
 `;
@@ -1893,12 +2908,17 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     if (TARGET !== 'tile') return;
     fetch('quiz-reviews.json').then((r) => (r.ok ? r.json() : null)).then((x) => { if (x && Array.isArray(x.list)) { Q.static = x.list; refresh(); } }).catch(() => {});
   }
-  window.BQ = { init, setDb, refresh, restarted, open, exit, next, newRound, moveDone, check, cube, retry, reveal, skip, pick, focus, focusClose, toggle, set, side, key,
+  window.BQ = { init, setDb, refresh, restarted, open, exit, next, newRound, moveDone, check, cube, retry, reveal, skip, pick, xShowPlays, focus, focusClose, toggle, set, side, key,
     xFlaw, xFlawCopy, _flawNote: (v) => { if (Q.cur) Q.cur.flawNote = v; },
     // (SPEC C2) the working copy changed: a page that stepped down runs its once-a-visit check again if it comes back
     sole: () => { if (window.PG && PG.second && PG.second()) PA.checked = false; paint(); }, runElsewhere: () => { const o = paSecond() ? paOther() : null; return !!(o && o.dev === paDev()); },
     paOpen, paInput, paClose, paStart, paStop, paEndOpen, paEndSave, paEndSkip, paEndClose, tick, devs, paRqShow, paRqHide, paRqWait, paRqCancel, paRqStop, paRqLost, paRqHere, _paRqState: () => paRqState(), _paWhy: () => paWhy(), _paTyped: (v) => { if (PA.end) PA.end.typed = v; }, _PA: PA, _paCal: paCal, _paTodo: paTodo, _xHigh: xHigh,
-    realGame, reviewGame, odOpen, odClose, odFind, odUse, odOff, odRecent, explain, xCancel, xRetry, xLevel, xCopy, xSheetCopy, xSheetSelect, xSheetClose, keepFromReview, keptForReview,
+    realGame, reviewGame, odOpen, odClose, odFind, odUse, odOff, odRecent, explain, xCancel, xRetry, xLevel, xCopy, xFold, xAsk, xAskOpen, _askDraft: xAskDraft, xQuizPlay, xSwitch, _xQp: () => xQp(Q.cur), _xid: (id, cmp) => xid({ id }, cmp), _xView: () => (Q.cur && Q.cur.q ? xViewOf(Q.cur) : null), _boardOf: boardOf, xSheetCopy, xSheetSelect, xSheetClose, keepFromReview, keptForReview,
     _stampLines: stampLines, _stampHtml: stampHtml, _stampEngine: stampEngine, _xStamp: xStamp,     // (2026-12-02) tests/regen
+    mqOpen, mqClose, mqStart, mqLeave, _MQ: MQ, _mqPlan: mqPlan, _mqTheme: mqTheme, _mqWindow: mqWindow, _mqNext: mqNext, _mqDue: mqDue, _mqState: () => mqState(), _mqPrompt: (p) => mqPrompt(p),
+    h1Cancel, h1Review, _H1: () => H1, _H1R: () => H1R, _h1Fits: (id, cmp) => { const q = questions().find((x) => x.id === id); return q ? h1Fits(q, cmp || '') : null; },     // (step 8, H1) tests/h1
+    _h1Want: (id, cmp, ask) => { const q = questions().find((x) => x.id === id); return q ? h1Want(q, cmp || '', ask || '') : null; }, _h3: () => PA.h3 || 0, _paint: () => paint(),
+    _hiOne: (id, on) => { const q = questions().find((x) => x.id === id); return q ? hiOne(q, { tq: Date.now() }, { paint: () => {}, ...(on || {}) }) : Promise.resolve('no'); },
+    _MH: MH, _mhCur: (id) => { const q = questions().find((x) => x.id === id); return q ? mhCur(q) : null; }, _mhStale: (id) => { const q = questions().find((x) => x.id === id); return q ? mhStale(q) : null; }, _mhGo: (h) => mhGo(h), _mhChip: () => mhChip(MQ.doc),     // (U5+) tests/morning
     get on() { return Q.open; }, _Q: Q, _show: (id) => { const q = questions().find((x) => x.id === id); if (q) show(q); }, _questions: questions, _pool: pool, _themeOf: themeOf, _payNowFits: payNowFits, _parseX: parseX, _setup: setup, _odCheck: odCheck, _odCompute: odCompute, _shots: shots, _xOf: xOf, _revOf: revOf, _xkey: xkey, _gkey: gkey, _XR: XR };
 })();

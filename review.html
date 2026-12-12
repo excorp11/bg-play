@@ -24,7 +24,7 @@
       --accent: #6fa3d8; --accent-ink: #0d1b28; --good: #6cc392; --warn: #e3a25f; --bad: #e07a7a;
       --c-blue: #5b8fc4; --c-blue-edge: #9cc0e6; --c-white: #efece4; --c-white-edge: #8f8b80;
       --felt: #3a352b; --frame: #22201b; --pt1: #7a6243; --pt2: #575043; --sel: #22303d; }
-  /* Swap colours: the bottom side (on roll) plays White, the top side Blue. */
+  /* Swap colours: the side on roll plays White, the other side Blue. */
   body.swapc { --me: var(--c-white); --me-edge: var(--c-white-edge); --me-ink: var(--c-white-ink); --opp: var(--c-blue); --opp-edge: var(--c-blue-edge); --opp-ink: var(--c-blue-ink); }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
@@ -33,6 +33,10 @@
     padding: max(4px, env(safe-area-inset-top)) max(4px, env(safe-area-inset-right)) max(4px, env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left)); }
   #boardWrap { flex: 1; min-width: 0; position: relative; }
   #board { width: 100%; height: 100%; display: block; touch-action: none; user-select: none; }
+  /* Swap sides (U4, 2026-12-10): the board drawn turned top to bottom (S.flipView: the side on roll at the top), a picture
+     only; each text on it turned back upright in its own place. Taps are mirrored back in onDown/onMove. */
+  svg#board.flipv { transform: scaleY(-1); }
+  svg#board.flipv text { transform-box: fill-box; transform-origin: center; transform: scaleY(-1); }
   #side { width: clamp(210px, 30vw, 300px); display: flex; flex-direction: column; gap: 5px; min-height: 0; }
   #side > * { flex-shrink: 0; }
   body:not(.results):not(.explain) #side { overflow-y: auto; overscroll-behavior: contain; }
@@ -49,6 +53,22 @@
   .xfoldbar { min-height: 30px; width: 100%; padding: 0 8px; font-size: 12.5px; color: var(--muted); }
   .xfold.shut .xfoldin { display: none; }
   .xfoldin { display: flex; flex-direction: column; gap: 5px; }
+  /* the plays while reading (step 8, U1): a strip above the explanation; More opens the top plays */
+  .pvs { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+  .pvline { display: flex; gap: 4px; align-items: center; min-width: 0; }   /* one line: the plays' names shorten first */
+  .pvline button { min-height: 28px; padding: 0 8px; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; }
+  .pvline .pvmore, .pvline .pvback { flex-shrink: 0; }
+  .pvline .pvc .pvl { color: var(--muted); font-weight: 600; }
+  .pvline .pvc.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .pvline .pvmore, .pvline .pvback { color: var(--muted); }
+  .pvback { display: none; } .pvs.moved .pvback { display: inline-block; }
+  .pvlist { display: none; max-height: 150px; overflow-y: auto; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); }
+  .pvs.open .pvlist { display: block; } body.desk .pvlist { max-height: 34vh; }
+  .pvlist table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  .pvlist td { padding: 0 6px; height: 28px; border-bottom: 1px solid var(--line); white-space: nowrap; cursor: pointer; }
+  .pvlist td.n { color: var(--muted); width: 14px; } .pvlist td.mv { font-weight: 600; width: 100%; }
+  .pvlist td.err { text-align: right; color: var(--bad); } .pvlist td.err.best { color: var(--good); } .pvlist td.err.error { color: var(--yel); } .pvlist td.err.close { color: var(--muted); }
+  .pvlist tr.on td { background: var(--sel); }
   .xfoot.ok { color: var(--good, #2e7d4f); } .xfoot ul { margin: 4px 0; padding-left: 16px; color: var(--ink, #222); } .xfoot summary { cursor: pointer; }
   .xbody.checking { opacity: .55; }
   .nw { white-space: nowrap; }
@@ -65,7 +85,6 @@
   .deepform textarea { width: 100%; font: inherit; font-size: 14px; border: 1px solid var(--line); border-radius: 8px; padding: 6px; background: var(--panel); color: inherit; resize: vertical; }
   .impbox { display: block; background: var(--panel); border: 1px solid var(--accent); border-radius: 9px; padding: 6px; }
   body:not(.results) #side { overflow-y: auto; }
-  .impbox img { width: 46px; height: 46px; object-fit: cover; border-radius: 6px; flex: none; cursor: zoom-in; }
   .impbox .row button { min-height: 30px; padding: 0 4px; font-size: 12px; }
   .md h1 { font-size: 16px; margin: 4px 0 8px; } .md h2 { font-size: 14px; margin: 12px 0 4px; } .md p, .md li { font-size: 12.5px; line-height: 1.4; } .md ul { padding-left: 18px; margin: 4px 0; }
   .bar-top { display: flex; align-items: center; gap: 6px; }
@@ -105,6 +124,19 @@
     #side .tile { padding-top: 2px; padding-bottom: 2px; }
   }
   .onroll .chip { width: 12px; height: 12px; vertical-align: -2px; } .onroll .warnt { color: var(--warn); }
+  /* a phone held upright with the app's bar shown (about 360x660): the setup screen fits without scrolling, as it does sideways (the user, 2026-12-10) */
+  @media (orientation: portrait) and (max-height: 760px) {
+    body:not(.results):not(.explain):not(.check) #side { gap: 3px; }
+    body:not(.results):not(.explain):not(.check) #side button { min-height: 30px; }
+    body:not(.results):not(.explain):not(.check) #side .seg button { min-height: 28px; }
+    body:not(.results):not(.explain):not(.check) #side button.go { min-height: 36px; }
+    body:not(.results):not(.explain):not(.check) #side .tile { padding-top: 2px; padding-bottom: 2px; }
+    body:not(.results):not(.explain):not(.check) #side button.onroll { padding-top: 2px; padding-bottom: 2px; }
+    body:not(.results):not(.explain):not(.check) #boardWrap { height: min(calc(80vw + 48px), 56vh); }   /* about 5% smaller than on a taller screen */
+  }
+  /* the on-roll line is a button (U4): it changes who is on roll; it looks like the other buttons (the user, 2026-12-10), above Analyze */
+  #side button.onroll { display: block; width: 100%; padding: 4px 10px; white-space: normal; }
+  .onroll .hint { color: inherit; font-size: inherit; font-weight: 700; white-space: nowrap; }   /* as the colour's name beside it (the user, 2026-12-10) */
   /* results */
   
   .depths { display: flex; gap: 3px; margin-top: 1px; }
@@ -211,6 +243,20 @@
   .btnlink.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 650; }
   .toast { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 7px 12px; border-radius: 8px; font-size: 12px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 30; }
   .toast.show { opacity: .92; }
+  /* The import's check step (U6, 2026-12-10): the board as read beside the image it was read from (side by side when the
+     screen is wide, the image under the board when it is tall). The image keeps its own proportions; a screenshot whose bar
+     runs left to right is shown a quarter turn round, as it was read, so its rows run as the board's. */
+  body.check #side { width: clamp(280px, 50vw, 640px); }
+  body.desk.check #side { width: min(50vw, 760px); }
+  .impimg { flex: 1 1 0 !important; min-height: 90px; position: relative; container-type: size; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); overflow: hidden; }
+  .impimg img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: contain; }
+  .impimg img.qturn { left: 50%; top: 50%; width: 100cqh; height: 100cqw; transform: translate(-50%, -50%) rotate(-90deg); }
+  .impctl { display: flex; flex-direction: column; gap: 5px; }
+  body.check .placing button { min-height: 32px; }
+  @media (orientation: portrait) {
+    body.check #boardWrap { height: min(calc(70vw + 48px), 44vh); }
+    body.check #side, body.desk.check #side { width: 100%; }
+  }
 
   /* BG Play review: the bar that steps through the game's positions */
   .rvbar { display: flex; align-items: center; gap: 4px; flex: none; }
@@ -240,8 +286,8 @@
 </div>
 
 
-<input type="file" id="impFile" accept="image/*" style="display:none" onchange="if(this.files[0]) importImage(this.files[0]); this.value=''">
-<input type="file" id="impCam" accept="image/*" capture="environment" style="display:none" onchange="if(this.files[0]) importImage(this.files[0]); this.value=''">
+<input type="file" id="impFile" accept="image/*" style="display:none" onchange="if(this.files[0]) importImage(this.files[0], 'gallery'); this.value=''">
+<input type="file" id="impCam" accept="image/*" capture="environment" style="display:none" onchange="if(this.files[0]) importImage(this.files[0], 'camera'); this.value=''">
 <div class="ov" id="ovImport"><div class="sheet" id="impSheet" style="width:min(520px,94vw)"></div></div>
 <div class="ov" id="ovDice"><div class="sheet" style="width:min(460px,94vw)">
   <h3 id="diceTitle">Tap the first die</h3>

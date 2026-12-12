@@ -10,6 +10,7 @@ const S = {
   mode: 'setup', board: START.slice(), placing: 1, dice: null, decision: 'checker', roPreset: 'standard',
   cube: { value: 1, owner: 0 }, game: { type: 'money', jacoby: true, beaver: true, len: 7, me: 0, opp: 0, crawford: false },
   workers: DESKTOP ? Math.min(8, Math.max(2, (navigator.hardwareConcurrency || 4) - 2)) : Math.max(2, Math.min(6, navigator.hardwareConcurrency || 6)), res: null, sel: 0, preview: null,
+  flipView: false,   // display only (U4): the board drawn turned top to bottom, the side on roll at the top; read by no prompt
 };
 if (DESKTOP) document.body.classList.add('desk');
 const $ = (id) => document.getElementById(id);
@@ -28,10 +29,10 @@ function pips(b) {
 function flip(b) { const r = new Array(26).fill(0); r[0] = b[25]; r[25] = b[0]; for (let p = 1; p <= 24; p++) r[p] = -b[25 - p]; return r; }
 function problems() {
   const c = counts(S.board), out = [];
-  if (c.me > 15) out.push(`You have ${c.me} checkers (15 max)`);
-  if (c.opp > 15) out.push(`Opponent has ${c.opp} checkers (15 max)`);
-  if (c.me === 0) out.push('Place your checkers');
-  else if (c.opp === 0) out.push("Place the opponent's checkers");
+  if (c.me > 15) out.push(`${meName()} has ${c.me} checkers (15 max)`);           // by colour (the user, 2026-12-10): the position may not be the user's game
+  if (c.opp > 15) out.push(`${oppName()} has ${c.opp} checkers (15 max)`);
+  if (c.me === 0) out.push(`Place ${meName()}'s checkers`);
+  else if (c.opp === 0) out.push(`Place ${oppName()}'s checkers`);
   if (!out.length && S.decision === 'checker' && !S.dice) out.push('Set the dice');
   return out;
 }
@@ -276,12 +277,12 @@ let drag = null;
 function setPoint(p, n, sign) { S.board[p] = n * sign; }
 function maybeAutoSwitch(before) {
   const c = counts(S.board);
-  if (S.placing === 1 && before.me < 15 && c.me === 15 && c.opp < 15) { S.placing = -1; toast('You have 15 · now placing opponent'); }
-  else if (S.placing === -1 && before.opp < 15 && c.opp === 15 && c.me < 15) { S.placing = 1; toast('Opponent has 15 · now placing yours'); }
+  if (S.placing === 1 && before.me < 15 && c.me === 15 && c.opp < 15) { S.placing = -1; toast(`${meName()} has 15 · now placing ${oppName()}`); }
+  else if (S.placing === -1 && before.opp < 15 && c.opp === 15 && c.me < 15) { S.placing = 1; toast(`${oppName()} has 15 · now placing ${meName()}`); }
 }
 function onDown(ev) {
-  if (S.mode !== 'setup') return;
-  const R = $('board').getBoundingClientRect(), h = hit(ev.clientX - R.left, ev.clientY - R.top);
+  if (S.mode !== 'setup' && S.mode !== 'check') return;     // the import's check step (U6) edits the board too
+  const R = $('board').getBoundingClientRect(), y = ev.clientY - R.top, h = hit(ev.clientX - R.left, S.flipView ? R.height - y : y);   // flipped picture: the tap mirrored back
   if (!h) return;
   ev.preventDefault();
   const before = counts(S.board);
@@ -300,7 +301,7 @@ function onDown(ev) {
 }
 function onMove(ev) {
   if (!drag || ev.pointerId !== drag.id) return;
-  const R = $('board').getBoundingClientRect(), h = hit(ev.clientX - R.left, ev.clientY - R.top);
+  const R = $('board').getBoundingClientRect(), y = ev.clientY - R.top, h = hit(ev.clientX - R.left, S.flipView ? R.height - y : y);
   if (!h || h.kind !== 'point') return;
   const before = counts(S.board);
   if (h.p === drag.p && h.zone !== drag.zone && (S.board[h.p] * S.placing) <= 5) { drag.zone = h.zone; drag.n = h.zone; setPoint(h.p, h.zone, S.placing); }
@@ -327,10 +328,7 @@ function sideSetup() {
   const gameTxt = S.game.type === 'money' ? `Money${S.game.jacoby ? ' · Jacoby' : ''}` : `${S.game.len}-pt match ${S.game.me}–${S.game.opp}${S.game.crawford ? ' C' : ''}`;
   $('side').innerHTML = `
     <div class="bar-top"><div class="title">Setup <span class="muted small">· ${gameTxt}</span></div>${fsBtn()}<button class="icon" onclick="openMenu()" aria-label="More">⋯</button></div>
-    <div class="seg placing">
-      <button class="${S.placing === 1 ? 'on' : ''}" onclick="S.placing=1;render()"><span class="chip me"></span>You <span class="cnt">${c.me}${c.me === 15 ? ' ✓' : '/15'}</span></button>
-      <button class="${S.placing === -1 ? 'on' : ''}" onclick="S.placing=-1;render()"><span class="chip opp"></span>Opp <span class="cnt">${c.opp}${c.opp === 15 ? ' ✓' : '/15'}</span></button>
-    </div>
+    ${placingSeg(c)}
     <div class="seg">
       ${[['checker', 'Checker play'], ['cube', 'Cube decision']].map(([k, l]) => `<button class="${S.decision === k ? 'on' : ''}" onclick="S.decision='${k}';render()">${l}</button>`).join('')}
     </div>
@@ -341,24 +339,39 @@ function sideSetup() {
     </div>
     <div class="small muted" style="text-align:center;white-space:nowrap">Borne off: you ${Math.max(0, 15 - c.me)} · opp ${Math.max(0, 15 - c.opp)}</div>
     <div class="row"><button onclick="clearBtn()">${isEmpty() ? 'Starting position' : 'Clear'}</button><button onclick="swapBtn()">Swap sides</button></div>
-    ${IMP ? impBanner() : `<div class="row"><button class="${S.colorSwap ? 'on' : ''}" onclick="swapColour()">Swap colours</button><button class="${S.mirror ? 'on' : ''}" onclick="swapDirection()">Home board on the left</button></div>`}
+    ${IMP ? impBanner() : `<div class="row"><button class="${S.colorSwap ? 'on' : ''}" onclick="swapColour()">Swap colours</button><button onclick="swapDirection()" title="Tap to move the home board to the other side">Home board on the ${S.mirror ? 'left' : 'right'}</button></div>`}
     ${S.offerLast ? `<div class="row"><button id="offerLast" onclick="restoreLast()">↺ Last position analysed</button></div>` : ''}
     <div class="spacer"></div>
     ${DESKTOP ? '<div class="keys"><kbd>1</kbd>-<kbd>6</kbd> twice: dice · <kbd>C</kbd> cube decision · <kbd>Enter</kbd> analyze · <kbd>Ctrl</kbd>+<kbd>V</kbd> paste a screenshot · drop a photo on the board · results: <kbd>↑</kbd><kbd>↓</kbd> plays, <kbd>E</kbd> explain, <kbd>D</kbd> go deeper, <kbd>R</kbd> roll out, <kbd>Esc</kbd> back</div>' : ''}
-    <div class="setfoot"><div class="onroll"><span class="chip me"></span> <b>${esc(meName())}</b> on roll${probs[0] || engineState !== 'ready' ? ` · <span class="warnt">${probs[0] || engineErr || 'Engine loading…'}</span>`
-      : S.decision === 'cube' ? ' · cube decision' : ` · to play ${S.dice[0]}-${S.dice[1]}`}</div>
+    <div class="setfoot"><button class="onroll" onclick="rollBtn()" title="Change who is on roll (the board stays as it is)"><span class="chip me"></span> <b>${esc(meName())}</b> on roll${probs[0] || engineState !== 'ready' ? ` · <span class="warnt">${probs[0] || engineErr || 'Engine loading…'}</span>`
+      : S.decision === 'cube' ? ' · cube decision' : ` · to play ${S.dice[0]}-${S.dice[1]}`} <span class="hint">tap to change</span></button>
     ${engineState === 'error' ? `<button class="primary go" onclick="${weightsBuf ? 'restartPool()' : 'location.reload()'}">Retry</button>` : `<button class="primary go" ${probs.length || engineState !== 'ready' ? 'disabled' : ''} onclick="analyze()">Analyze</button>`}</div>`;
+}
+// Which colour a tap places (the setup screen and the import's check step): each button names its colour (the user, 2026-12-10).
+function placingSeg(c) {
+  return `<div class="seg placing">
+      <button class="${S.placing === 1 ? 'on' : ''}" onclick="S.placing=1;render()"><span class="chip me"></span>${esc(meName())} <span class="cnt">${c.me}${c.me === 15 ? ' ✓' : '/15'}</span></button>
+      <button class="${S.placing === -1 ? 'on' : ''}" onclick="S.placing=-1;render()"><span class="chip opp"></span>${esc(oppName())} <span class="cnt">${c.opp}${c.opp === 15 ? ' ✓' : '/15'}</span></button>
+    </div>`;
 }
 const isEmpty = () => S.board.every((v) => v === 0);
 function clearBtn() { S.board = isEmpty() ? START.slice() : new Array(26).fill(0); S.placing = 1; render(); }
-function swapBtn() {
+// Swap sides (U4, 2026-12-10): the picture only. The board is drawn turned top to bottom (S.flipView); the position, the
+// cube, the score, who is on roll and everything sent to Claude stay as they are (also during an import).
+function swapBtn() { S.flipView = !S.flipView; saveView(); render(); toast(`Board turned over: ${meName()} still on roll`); }
+// The on-roll line (U4): the other side is on roll. The data is turned over (the cube's owner and the match score with it,
+// the colours swapped so each checker keeps its colour) and so is the picture, so the board on screen stays as it was.
+function rollBtn() {
   S.board = flip(S.board);
   S.cube.owner = S.cube.owner === 1 ? 2 : S.cube.owner === 2 ? 1 : 0;
   [S.game.me, S.game.opp] = [S.game.opp, S.game.me];
   S.colorSwap = !S.colorSwap; applyLook();          // the checkers keep their colours: only the side on roll changes
-  if (IMP) { IMP.roll = other(IMP.roll); IMP.homeYou = vNeighbour(IMP.homeYou); [IMP.youName, IMP.themName] = [IMP.themName, IMP.youName]; }
-  saveState(); render(); toast(`${meName()} is now on roll (at the bottom)`);
+  S.flipView = !S.flipView; saveView();             // and the board keeps its place on screen
+  if (IMP) { IMP.roll = other(IMP.roll); IMP.homeYou = vNeighbour(IMP.homeYou); [IMP.youName, IMP.themName] = [IMP.themName, IMP.youName]; impDice(); }
+  saveState(); render(); toast(`${meName()} is now on roll`);
 }
+// Saved apart from saveState() (whose body BG Play's review build replaces whole): {flipView}.
+function saveView() { try { localStorage.setItem('bgpa-view', JSON.stringify({ flipView: !!S.flipView })); } catch (e) {} }
 
 // Display only: the position and the analysis don't change. Explanations name each side by the colour it shows.
 // S.palette (from an imported photo) replaces the two colours: dark = the Blue slot, light = the White slot.
@@ -372,7 +385,7 @@ function applyLook() {
     } else ['', '-edge', '-ink'].forEach((x) => st.removeProperty(`--c-${slot}${x}`));
   }
 }
-function swapColour() { S.colorSwap = !S.colorSwap; applyLook(); saveState(); render(); toast(`You (bottom, on roll) now play ${meName()}`); }
+function swapColour() { S.colorSwap = !S.colorSwap; applyLook(); saveState(); render(); toast(`You (on roll) now play ${meName()}`); }
 function resetColours() { S.palette = null; applyLook(); saveState(); render(); openMenu(); toast('Checkers are Blue and White again'); }
 // --- colours: names, values, the shade of the rim, the ink on a checker
 const hexRgb = (h) => (/^#?[0-9a-f]{6}$/i.test(h || '') ? [0, 2, 4].map((i) => parseInt(h.replace('#', '').slice(i, i + 2), 16)) : null);
@@ -425,7 +438,7 @@ function rgbWord(c) {
   if (h < 70) return l < 0.45 ? 'Brown' : 'Yellow';
   return h < 165 ? 'Green' : h < 200 ? 'Teal' : h < 255 ? 'Blue' : h < 290 ? 'Purple' : 'Pink';
 }
-function swapDirection() { S.mirror = !S.mirror; saveState(); render(); toast(`Your home board is now on the ${S.mirror ? 'left' : 'right'}`); }
+function swapDirection() { S.mirror = !S.mirror; saveState(); render(); toast(`${meName()}'s home board is now on the ${S.mirror ? 'left' : 'right'}`); }   // the button says where it is (the user, 2026-12-10)
 // Colour names in the text sent to Claude follow the colours on screen (also inside data keys like blue_wins).
 // A play's error band (the user's rule, 2026-11-27, XG's thresholds): 'blunder' 0.080 or more, 'error' 0.020 to 0.080,
 // 'close' below, on the error as shown (rounded to 0.001).
@@ -490,6 +503,7 @@ function openMenu() {
     <h4>Import a position</h4>
     <div class="row">${DESKTOP ? '' : `<button onclick="closeOv();$('impCam').click()">📷 Take a photo</button>`}<button onclick="closeOv();$('impFile').click()">${DESKTOP ? 'From a file (photo)' : '🖼 From gallery'}</button><button onclick="closeOv();importClipboard()">From clipboard</button></div>
     <div class="field"><span>Reading</span><div class="seg" style="width:220px"><button class="${S.impMode !== 'careful' ? 'on' : ''}" onclick="S.impMode='fast';saveState();openMenu()">Fast</button><button class="${S.impMode === 'careful' ? 'on' : ''}" onclick="S.impMode='careful';saveState();openMenu()">Careful (slower)</button></div></div>
+    <div class="field small muted"><span>Import test</span><input type="text" id="impTest" value="${esc(impTestRaw())}" oninput="impTestSet(this.value)" autocomplete="off" spellcheck="false" style="width:220px;padding:4px 6px"></div>
     ${P ? `<h4>Checker colours</h4>
     <div class="field"><span><span class="chip" style="background:${P.dark.fill};border:1.5px solid ${edgeOf(hexRgb(P.dark.fill))}"></span> ${esc(P.dark.name)} &nbsp;<span class="chip" style="background:${P.light.fill};border:1.5px solid ${edgeOf(hexRgb(P.light.fill))}"></span> ${esc(P.light.name)} <span class="muted">(from the photo)</span></span><button onclick="resetColours()">Blue &amp; White</button></div>` : ''}
     <h4>Share</h4>
@@ -802,6 +816,7 @@ async function analyze() {
   if (engineState !== 'ready') return;
   if (pool.busy()) { await restartPool(); if (engineState !== 'ready') return; }
   const my = ++gen, g = gameG(), t0 = performance.now();
+  impAnalyzed();                                      // an import's record, when still open (U6)
   S.mode = 'results'; S.sel = 0; S.explain = null; S.preview = null;
   S.pos = { board: S.board.slice(), dice: S.decision === 'checker' && S.dice ? S.dice.slice() : null, cube: { ...S.cube }, game: { ...S.game }, g };
   S.res = { kind: S.decision === 'checker' ? 'checker' : 'cube', depth: 0, t: [], plays: [], levels: {}, rollout: null };
@@ -1086,7 +1101,7 @@ function factSheet(b) {
 }
 // The board's game tag: CASH, or the match score (the side on roll first) and its length, C in the Crawford game.
 function gameTag() {
-  const g = (S.mode !== 'setup' && S.pos ? S.pos.game : S.game) || S.game;
+  const g = (S.mode === 'results' && S.pos ? S.pos.game : S.game) || S.game;
   if (!g || g.type === 'money') return ['CASH'];
   return [`${g.me}–${g.opp}`, `to ${g.len}${g.crawford ? ' C' : ''}`];
 }
@@ -2424,6 +2439,9 @@ function deepAsk() { const x = S.explain; if (!x) return; x.asking = true; rende
 async function runDeeper(retryOf, level) {
   const x = S.explain; if (!x || !x.prompt) return;
   const q = retryOf ? retryOf.q : String(($('deepQ') && $('deepQ').value) || x.qDraft || '').trim();
+  if (x.h1Asking) return;
+  const h1Local = !!x.h1Local; x.h1Local = false;
+  if (!retryOf && !q && !h1Local && await rvH1(x, level)) return;      // (step 8, H1-B) sent to a computer
   if (retryOf) x.deep.splice(x.deep.indexOf(retryOf), 1);
   const d = { q, level: levelOf(retryOf ? retryOf.level : level), text: '', state: 'run', step: 'Deep pass on the phone…', check: null, t0: Date.now() };
   const fresh = !x.deepData, T = [], tid = timingId();
@@ -2605,7 +2623,7 @@ function retryDeep(i) { const x = S.explain; if (x && x.deep[i]) runDeeper(x.dee
 function scrollDeep() { const el = document.querySelector('#xtext .deep:last-child'); if (el) el.scrollIntoView({ block: 'start', behavior: 'smooth' }); }
 function deepHtml() {
   const x = S.explain; if (!x || !x.deep || !x.deep.length) return '';
-  return x.deep.map((d, i) => d.kept ? rvKeptHtml(d) : `<div class="deep"><div class="dq">${d.level && XLEVELS[d.level] ? XLEVELS[d.level].name : 'Deeper'}${d.q ? `: <i>${esc(d.q)}</i>` : ''}${d.tag ? ` <span class="muted" style="font-weight:400">· ${esc(d.tag)}</span>` : ''}</div>${md(d.text || '') || `<p class="muted">${d.step}</p>`}
+  return x.deep.map((d, i) => d.kept ? rvKeptHtml(d) : d.h1 ? rvH1Html(d) : `<div class="deep"><div class="dq">${d.level && XLEVELS[d.level] ? XLEVELS[d.level].name : 'Deeper'}${d.q ? `: <i>${esc(d.q)}</i>` : ''}${d.tag ? ` <span class="muted" style="font-weight:400">· ${esc(d.tag)}</span>` : ''}</div>${md(d.text || '') || `<p class="muted">${d.step}</p>`}
     ${d.state === 'err' ? `<div class="xfoot close">${esc(d.err)} <button style="min-height:28px;margin-left:4px" onclick="retryDeep(${i})">Try again</button></div>`
       : d.state === 'run' ? `<div class="xfoot"><span class="status"><span class="run">${d.step}</span></span></div>`
       : stampHtml(deepStamp(d), `retryDeep(${i})`) + timingFoot(d.timing, d.secs, d.toolSecs)}</div>`).join('');
@@ -2640,16 +2658,61 @@ function xFold() {   // no render(): the text keeps its scroll position
   el.classList.toggle('shut', x.fold);
   const b = el.querySelector('.xfoldbar'); b.textContent = xFoldLabel(x.fold); b.setAttribute('aria-expanded', String(!x.fold));
 }
+// The plays while reading (step 8, U1; the user, 3 December 2026: "keep the interactive move display available in the
+// 'explain' page to allow the board position to be changed while reading"). A strip above the text: the two plays
+// explained, then More ▾ with the top plays (open on the desktop page in a landscape window). A tap shows a play on the board: it sets only
+// S.preview and redraws the board, as hoverPlay does. No render() (the text keeps its scroll) and never S.sel
+// (explainTarget() reads it; BG Play's review page keeps a finished High by it). The choice lives in S.explain, so a
+// render() during a run keeps it: x.pv the play shown (its name; null: the explanation's own diagram, x.pv0, the board
+// as Explain opened it), x.pvOpen the list open or shut. A running quick, Medium or High goes on.
+const XPV_N = 8;
+const xPvLabel = (p, i) => (i === 0 ? 'Best' : S.rvPlayed && p && p.b && sameB(p.b, S.rvPlayed) ? (S.rvItem && S.rvItem.who === 'me' ? 'Yours' : 'Played') : `#${i + 1}`);
+function xStripHtml(x) {
+  if (!S.res || S.res.kind !== 'checker' || !x.t || !x.t.best) return '';
+  const list = ranked(), at = (p) => (p ? list.findIndex((q) => q.name === p.name) : -1), ib = at(x.t.best), io = at(x.t.other);
+  const on = (p) => (x.pv != null && p && p.name === x.pv ? ' on' : '');
+  const chip = (i) => (i < 0 ? '' : `<button class="pvc${on(list[i])}" data-pv="${esc(list[i].name)}" onclick="xPreview(this.dataset.pv)"><span class="pvl">${xPvLabel(list[i], i)}</span> ${esc(list[i].name)}</button>`);
+  const open = x.pvOpen != null ? x.pvOpen : DESKTOP && !matchMedia('(orientation: portrait)').matches;   // open on a computer's wide window
+  const rows = list.slice(0, XPV_N).map((p, i) => `<tr class="${on(p).trim()}" data-pv="${esc(p.name)}" onclick="xPreview(this.dataset.pv)"><td class="n">${i + 1}</td><td class="mv">${esc(p.name)}</td><td class="err ${i ? errBand(p.err) : 'best'}">${i ? '−' + Math.max(0, p.err).toFixed(3) : 'best'}</td></tr>`).join('');
+  return `<div class="pvs${open ? ' open' : ''}${x.pv != null ? ' moved' : ''}" id="xpvs"><div class="pvline">${chip(ib)}${io !== ib ? chip(io) : ''}<button class="pvmore" onclick="xPvMore()" aria-expanded="${open}">${open ? 'Less ▴' : 'More ▾'}</button><button class="pvback" onclick="xPvBack()">↺ The explained plays</button></div><div class="pvlist"><table>${rows}</table></div></div>`;
+}
+function xPvMark() {     // the tapped play marked in place
+  const x = S.explain, el = $('xpvs'); if (!x || !el) return;
+  el.classList.toggle('moved', x.pv != null);
+  el.querySelectorAll('[data-pv]').forEach((e) => e.classList.toggle('on', x.pv != null && e.dataset.pv === x.pv));
+}
+function xPreview(k) {   // k: a play's name, or its index in the ranking
+  const x = S.explain; if (!x || !S.res || S.res.kind !== 'checker') return;
+  const list = ranked(), r = typeof k === 'number' ? list[k] : list.find((p) => p.name === k); if (!r) return;
+  if (!('pv0' in x)) x.pv0 = S.preview;
+  x.pv = r.name; S.preview = { after: r.b, name: r.name }; drawBoard(); xPvMark();
+}
+function xPvBack() {     // the explanation's own diagram again
+  const x = S.explain; if (!x) return;
+  if ('pv0' in x) S.preview = x.pv0;
+  x.pv = null; drawBoard(); xPvMark();
+}
+function xPvMore() {
+  const x = S.explain, el = $('xpvs'); if (!x || !el) return;
+  x.pvOpen = !el.classList.contains('open'); el.classList.toggle('open', x.pvOpen);
+  const b = el.querySelector('.pvmore'); b.textContent = x.pvOpen ? 'Less ▴' : 'More ▾'; b.setAttribute('aria-expanded', String(x.pvOpen));
+}
+function xLeave() {      // back to the results: the board shows the selected play again, as before the strip
+  const x = S.explain; if (x && 'pv0' in x) S.preview = x.pv0;
+  closeExplain();
+}
 function sideExplain() {
   const x = S.explain, t = x.t;
+  if (!('pv0' in x)) x.pv0 = S.preview;
+  if (x.pv != null) { const r = S.res.kind === 'checker' ? ranked().find((p) => p.name === x.pv) : null; if (r) S.preview = { after: r.b, name: r.name }; }
   let foot;
   if (S.res.kind === 'checker') foot = t.close
     ? `<div class="xfoot close">Close call (${t.cost.toFixed(3)}${t.changed ? '; the order changed between 3- and 4-ply' : ''}): a rollout could change the order. <button style="min-height:28px;margin-left:4px" onclick="S.explain=null;startRollout()">Roll out</button></div>`
     : `<div class="xfoot">Clear-cut at 4-ply (${t.cost.toFixed(3)}); a rollout is unlikely to change the order.</div>`;
   else foot = `<div class="xfoot">${S.res.rollout && S.res.rollout.done ? 'Rollout verdict.' : '4-ply verdict. A rollout would firm up the size of the error, rarely the action.'}</div>`;
   const warn = S.res.kind === 'checker' && t.close;   // a close call's line is a warning: never folded
-  $('side').innerHTML = `<div class="bar-top"><button onclick="closeExplain()">← Results</button><div class="title">${t.title}</div>${fsBtn()}</div>
-    <div class="xbody${x.checking ? ' checking' : ''}" id="xtext"></div>
+  $('side').innerHTML = `<div class="bar-top"><button onclick="xLeave()">← Results</button><div class="title">${t.title}</div>${fsBtn()}</div>
+    ${xStripHtml(x)}<div class="xbody${x.checking ? ' checking' : ''}" id="xtext"></div>
     ${x.state === 'err' ? `<div class="xfoot close">${x.err} <button style="min-height:28px;margin-left:4px" onclick="retryExplain()">Try again</button> ${maxBtn('Copy data for Max effort')}</div>`
       : x.state === 'run' && x.slow ? `<div class="xfoot close">No reply from Claude yet. If a permission prompt is open, answer it. <button style="min-height:28px;margin-left:4px" onclick="retryExplain()">Try again</button></div>`
       : x.state === 'run' ? `<div class="xfoot"><span class="status"><span class="run">${x.step}</span></span></div>` : (warn ? foot : '') + xFoldHtml(x, (x.check ? checkFoot(x.check) : '') + (warn ? '' : foot) + deepFoot())}`;
@@ -2717,7 +2780,8 @@ If vertical: row1 = the top row, left to right; row2 = the bottom row, left to r
 If horizontal: row1 = the right-hand column, top to bottom; row2 = the left-hand column, top to bottom.
 ${IMP_FORMAT}`;
 
-let IMP = null;   // the current import: {read, url, K (colour A's home corner), roll ('A'|'B'), warn}
+let IMP = null;   // the current import: {read, edit (the reading as the user edited it, kept by Rotate), rect, img (the image sent), url (its address, for the check step), K (colour A's home corner), roll ('A'|'B'), secs, job (its record)}
+let IMP_OPEN = null;   // after the check step's Done: what Analyze needs for the record, {job, read, K, roll}
 const other = (x) => (x === 'A' ? 'B' : 'A');
 const CORNERS = ['BR', 'BL', 'TL', 'TR'];                 // in the canonical frame (vertical bar, rows as reported)
 const vNeighbour = (K) => ({ BR: 'TR', TR: 'BR', BL: 'TL', TL: 'BL' })[K];
@@ -2774,57 +2838,162 @@ function photoCorner(K, dir) {
   if (dir !== 'horizontal') return words[K];
   return words[{ TL: 'TR', TR: 'BR', BR: 'BL', BL: 'TL' }[K]];
 }
-function impApply(toast_) {
-  const rd = IMP.read, b = impBoard(rd, IMP.K, IMP.roll), you = IMP.roll, them = other(you);
-  S.board = b; S.mode = 'setup'; S.res = null; S.explain = null; S.preview = null; S.placing = 1;
+// The reading applied under the corner and side on roll chosen: Claude's reading, or the user's edited one (IMP.edit, kept by
+// Rotate). keep: the cube and the dice stay as they are (Rotate: the side on roll does not change).
+function impApply(toast_, keep) {
+  const rd = IMP.edit || IMP.read, b = impBoard(rd, IMP.K, IMP.roll), you = IMP.roll, them = other(you);
+  S.board = b; if (S.mode !== 'check') S.mode = 'setup'; S.res = null; S.explain = null; S.preview = null; S.placing = 1;
   const homeYou = you === 'A' ? IMP.K : vNeighbour(IMP.K);
-  S.colorSwap = you === 'A';                                   // the bottom side shows the lighter colour when it's the lighter one
+  S.colorSwap = you === 'A';                                   // the side on roll shows the lighter colour when it's the lighter one
   S.mirror = homeYou[1] === 'L';
+  S.flipView = homeYou[0] === 'T'; saveView();                 // the board lies as the image does: the side on roll's home in its row
   S.palette = impPalette(rd);                                  // the photo's checker colours (Blue and White when it shows none)
   applyLook();
   // cube and dice, when the image shows them
   const cu = rd.cube;
-  if (cu && cu.value) {
+  if (keep) {} else if (cu && cu.value) {
     const v = +cu.value === 64 ? 1 : +cu.value || 1, w = String(cu.where || 'middle');
     S.cube = /A side/.test(w) ? { value: v, owner: you === 'A' ? 1 : 2 } : /B side/.test(w) ? { value: v, owner: you === 'B' ? 1 : 2 } : { value: 1, owner: 0 };
   } else S.cube = { value: 1, owner: 0 };
-  if (rd.dice && Array.isArray(rd.dice.values) && rd.dice.values.length === 2 && (!rd.dice.color || rd.dice.color === you)) {
-    const [d1, d2] = rd.dice.values.map(Number); if (d1 >= 1 && d1 <= 6 && d2 >= 1 && d2 <= 6) { S.dice = [Math.max(d1, d2), Math.min(d1, d2)]; S.decision = 'checker'; }
-  }
+  if (!keep) impDice();
   saveState();
   IMP.homeYou = homeYou; IMP.youName = meName(); IMP.themName = oppName();
   render(); if (toast_) toast(toast_);
 }
-function impRotate() { IMP.K = CORNERS[(CORNERS.indexOf(IMP.K) + 1) % 4]; IMP.why = 'chosen by you'; impApply(`${IMP.youName}'s home moved`); }
-function impSwapRoll() { IMP.roll = other(IMP.roll); impApply(); toast(`${meName()} is now on roll`); }
-function impDone() { if (IMP && IMP.url) URL.revokeObjectURL(IMP.url); IMP = null; render(); }
+// The image's dice, when they belong to the side on roll (also after the on-roll button: Claude may have picked the wrong side)
+function impDice() {
+  const rd = IMP.read, you = IMP.roll;
+  if (rd.dice && Array.isArray(rd.dice.values) && rd.dice.values.length === 2 && (!rd.dice.color || rd.dice.color === you)) {
+    const [d1, d2] = rd.dice.values.map(Number); if (d1 >= 1 && d1 <= 6 && d2 >= 1 && d2 <= 6) { S.dice = [Math.max(d1, d2), Math.min(d1, d2)]; S.decision = 'checker'; }
+  }
+}
+// The reading back from a board (impBoard turned round): the board as it is now, in the image's own frame (rows, colours
+// A and B), everything else as Claude read it; impBoard(impUnboard(b, K, roll), K, roll) is b.
+function impUnboard(board, K, roll) {
+  const b = roll === 'A' ? board : flip(board), cell = (row, c) => { const v = b[numFor(K, row, c)]; return v > 0 ? [v, 'A'] : v < 0 ? [-v, 'B'] : [0, '']; };
+  const rows = (row) => [...Array(12).keys()].map((c) => cell(row, c));
+  return { ...IMP.read, row1: rows('t'), row2: rows('b'), bar: { A: b[25], B: b[0] } };
+}
+// Rotate (the user, 2026-12-10): the user's edits are kept and move with the corner.
+function impRotate() { IMP.edit = impUnboard(S.board, IMP.K, IMP.roll); IMP.K = CORNERS[(CORNERS.indexOf(IMP.K) + 1) % 4]; IMP.why = 'chosen by you'; impApply(`${IMP.youName}'s home moved`, true); }
+function impSwapRoll() { rollBtn(); }                       // as the on-roll line: the other side on roll, the board stays put
+function impDone() { impFree(); IMP = null; render(); }
+// The URL of the image sent, kept for the check step and Read again: freed when the check step ends.
+function impFree() { if (IMP && IMP.url) URL.revokeObjectURL(IMP.url); if (IMP) { IMP.url = null; IMP.img = null; } }
+// Who answered the read (U6): the tier, in the words Go deeper uses; a model's name only when the test line named one.
+function impWho(j) {
+  const tier = esc(whoAnswered({ modelTierApplied: j.tierApplied }, {}));
+  return j.test.model ? (j.modelApplied ? esc(j.modelApplied) : `${tier} (${esc(j.test.model)} not used)`) : tier;
+}
+// The import's line: who is on roll and where their home is, the time and who read it, a test that is on, the warnings.
+// The home is named as a place on the image shown (the user, 2026-12-10): the straightened image is the canonical frame,
+// and after Skip a screenshot whose bar runs left to right is shown a quarter turn round, as read, so the canonical
+// corner is the corner on screen either way. The checker-count warning follows the board as it is now (edits included).
+function impInfo(check) {
+  const j = IMP.job, c = counts(S.board), unsure = (IMP.read.unsure || []).length, tt = impTestText(j.test);
+  const bad = [[meName(), c.me], [oppName(), c.opp]].filter((x) => x[1] > 15);
+  const warn = bad.length ? `<div class="why" style="text-align:left">${bad.map(([n, k]) => `${esc(n)} has ${k} checkers`).join('; ')}: fix the board.</div>`
+    : !check ? '' : unsure ? `<div class="muted" title="${esc(IMP.read.notes || '')}">Unsure of ${unsure} point${unsure > 1 ? 's' : ''}: compare with the image.</div>` : '<div class="muted">Compare with the image. Tap the board to fix it.</div>';
+  return `<div class="small"><b>On roll: ${esc(IMP.youName)}</b>, home at the ${photoCorner(IMP.homeYou, 'vertical')} of the image <span class="muted">· Read in ${IMP.secs.toFixed(1)} s · ${impWho(j)}</span>${tt ? `<div class="muted">Import test on: ${esc(tt)}</div>` : ''}${warn}</div>`;
+}
 function impBanner() {
   if (!IMP) return '';
-  const t = impTotals(IMP.read), bad = ['A', 'B'].filter((x) => t[x] > 15), unsure = (IMP.read.unsure || []).length;
-  const warn = bad.length ? `<div class="why" style="text-align:left">${bad.map((x) => `${esc(S.palette ? (x === 'A' ? S.palette.light.name : S.palette.dark.name) : (IMP.read.colors && IMP.read.colors[x]) || x)} has ${t[x]} checkers`).join('; ')}: fix the board.</div>`
-    : unsure ? `<div class="muted" title="${esc(IMP.read.notes || '')}">Unsure of ${unsure} point${unsure > 1 ? 's' : ''}: compare with the photo.</div>` : '<div class="muted">Compare with the photo; tap points to fix.</div>';
-  return `<div class="impbox">
-    <div style="display:flex;gap:6px;align-items:flex-start"><img src="${IMP.url}" onclick="impShowPhoto()" alt="photo">
-      <div class="small" style="flex:1;min-width:0"><b>On roll: ${esc(IMP.youName)}</b>, home ${IMP.rect ? { BR: 'at your corner 1', BL: 'at your corner 2', TL: 'at your corner 3', TR: 'at your corner 4' }[IMP.homeYou] : photoCorner(IMP.homeYou, IMP.read.bar_direction) + ' in the photo'} <span class="muted">· ${IMP.secs.toFixed(1)} s</span>${warn}</div></div>
+  return `<div class="impbox">${impInfo(false)}
     <div class="row" style="margin-top:4px"><button onclick="impRotate()">⟳ Rotate</button><button onclick="impSwapRoll()">Swap roll</button><button onclick="impDone()">✓ Done</button></div>
   </div>`;
 }
-function impShowPhoto() {
-  $('impSheet').innerHTML = `<img src="${IMP.url}" style="max-width:100%;max-height:75vh;border-radius:8px;display:block;margin:auto"><div class="row" style="margin-top:8px"><button onclick="closeOv()">Close</button></div>`;
-  $('ovImport').classList.add('open');
+// The check step (U6): the board as read, editable, beside or under the image it was read from. The image stays in place
+// while the board is edited (only the controls under it are redrawn).
+function sideCheck() {
+  if (!IMP || !IMP.url) { S.mode = 'setup'; return sideSetup(); }
+  let im = $('impImg');
+  if (!im || im.getAttribute('src') !== IMP.url) {
+    $('side').innerHTML = `<div class="impimg"><img id="impImg" src="${IMP.url}" alt="The image read"></div><div class="impctl" id="impCtl"></div>`; im = $('impImg');
+  }
+  im.className = !IMP.rect && IMP.read.bar_direction === 'horizontal' ? 'qturn' : '';    // read a quarter turn round: shown so
+  $('impCtl').innerHTML = `${placingSeg(counts(S.board))}
+    <div class="impbox">${impInfo(true)}
+      <div class="row" style="margin-top:4px"><button onclick="impRotate()">⟳ Rotate</button><button onclick="impSwapRoll()">Swap roll</button><button onclick="impReadAgain()">Read again</button><button class="primary" onclick="impChecked()">✓ Done</button></div>
+    </div>`;
+}
+// The check step's Done ends the import (the user, 2026-12-10): the record notes it, the setup screen follows with no
+// import line; what Analyze needs for the record is kept apart (IMP_OPEN).
+function impChecked() {
+  if (!IMP) return;
+  impLog(IMP.job, 'checked');
+  IMP_OPEN = IMP.job && IMP.job.shown && !IMP.job.closed ? { job: IMP.job, read: IMP.read, K: IMP.K, roll: IMP.roll } : null;
+  impFree(); IMP = null;
+  S.mode = 'setup'; render();
+}
+// --- the hidden test line (U6): ⋯ menu, Import, "Import test": space-separated key=value, saved in its own key.
+// size=840 (the straightened image's width, its height width/1.4; after Skip the long side), q=0.7 (JPEG quality),
+// model=… (names a model, with effort=), effort=low (on the tier when no model names one), tier=fast|careful.
+// Empty: the usual read. It reaches the call, it is shown in the import's line, and every record carries it.
+function impTestRaw() { try { return localStorage.getItem('bgpa-imptest') || ''; } catch (e) { return ''; } }
+function impTestSet(v) { try { v = String(v || '').trim(); if (v) localStorage.setItem('bgpa-imptest', v); else localStorage.removeItem('bgpa-imptest'); } catch (e) {} }
+function impTest() {
+  const o = {};
+  impTestRaw().split(/\s+/).forEach((kv) => {
+    const m = kv.match(/^(size|q|model|effort|tier)=(\S+)$/i); if (!m) return;
+    const k = m[1].toLowerCase(), v = m[2];
+    if (k === 'size' && +v >= 100 && +v <= 4000) o.size = Math.round(+v);
+    else if (k === 'q' && +v > 0 && +v <= 1) o.q = +v;
+    else if (k === 'model') o.model = v;
+    else if (k === 'effort' && /^(low|medium|high|max)$/i.test(v)) o.effort = v.toLowerCase();
+    else if (k === 'tier' && /^(fast|careful)$/i.test(v)) o.tier = v.toLowerCase();
+  });
+  return o;
+}
+const impTestText = (T) => Object.keys(T || {}).map((k) => `${k}=${T[k]}`).join(' ');
+// --- the import's record (U6): one doc per read in the tile's `timing` collection (kind 'import'), written when the
+// reading is shown ('read') and again, with the same id, at the check step's Done ('checked'), at Analyze ('analyzed'),
+// or when the read is cancelled or fails. Never awaited: it is never in the way of the import.
+function impJob(via, file, prev) {
+  const T = prev ? prev.test : impTest(), mode = prev ? prev.mode : T.tier || (S.impMode === 'careful' ? 'careful' : 'fast');
+  return { id: timingId(), via: prev ? prev.via : via || 'other', mode, tier: mode === 'careful' ? 'complex' : 'default', test: T, ms: {}, n: prev ? prev.n + 1 : 1, first: prev ? prev.first || prev.id : null,
+    file: prev ? prev.file : { bytes: (file && file.size) || 0, type: (file && file.type) || '' }, rect: prev ? prev.rect : null, img: prev ? prev.img : null };
+}
+// The points (and bars) the user changed, against Claude's reading under the corner and roll now chosen (so Rotate and Swap
+// roll count nothing). After the check step's Done (o = IMP_OPEN) the on-roll button may have turned the data over: the
+// smaller count, against the reading or the reading turned over.
+function impChanged(o = IMP) {
+  if (!o) return null;
+  const ref = impBoard(o.read, o.K, o.roll), diff = (r) => S.board.reduce((n, v, i) => n + (v !== r[i] ? 1 : 0), 0);
+  return o === IMP ? diff(ref) : Math.min(diff(ref), diff(flip(ref)));
+}
+function impDoc(j, state) {
+  const ms = {}, c = navigator.connection; Object.keys(j.ms).forEach((k) => { ms[k] = j.ms[k] == null ? null : Math.round(j.ms[k]); });
+  return { v: 1, kind: 'import', state, tile: timingTile(), at: new Date().toISOString(), first: j.first, n: j.n, via: j.via, mode: j.mode, tier: j.tier,
+    modelTierApplied: j.tierApplied || null, modelApplied: j.modelApplied || null, truncated: !!j.truncated, rect: j.rect == null ? null : j.rect ? 'corners' : 'skip',
+    file: j.file, img: j.img ? { w: j.img.w, h: j.img.h, bytes: j.img.blob.size } : null, prompt: j.prompt || 0, reply: j.reply || 0, ms, recount: j.recount || null,
+    totals: j.totals || null, miss: j.miss || [], unsure: j.unsure == null ? null : j.unsure, changed: j.changed == null ? null : j.changed, error: j.error || '', errorText: j.errorText || '',
+    test: j.test, device: String(navigator.userAgent || '').slice(0, 160), cores: navigator.hardwareConcurrency || 0, net: (c && c.effectiveType) || '' };
+}
+function impLog(j, state, err) {
+  if (!j || j.closed) return;
+  const now = performance.now();
+  const o = IMP && IMP.job === j ? IMP : IMP_OPEN && IMP_OPEN.job === j ? IMP_OPEN : null;
+  if ((state === 'checked' || state === 'analyzed') && o) { j.changed = impChanged(o); if (j.tShown != null) j.ms[state === 'checked' ? 'check' : 'analyze'] = now - j.tShown; }
+  if (err) { j.error = String(err.code || err.name || err).slice(0, 40); j.errorText = String(err.message || '').slice(0, 160); }
+  if (state === 'analyzed' || state === 'cancelled' || state === 'failed') j.closed = true;
+  try { timingDb(impDoc(j, state), j.id); } catch (e) { /* never in the way of the import */ }
+}
+function impAnalyzed() {
+  if (IMP && IMP.job && IMP.job.shown) impLog(IMP.job, 'analyzed');
+  else if (IMP_OPEN) { impLog(IMP_OPEN.job, 'analyzed'); IMP_OPEN = null; }
 }
 let impCtrl = null;
 function impProgress(msg, cancel) {
   $('impSheet').innerHTML = `<h3>Import</h3><div class="status" style="white-space:normal"><span class="run">${msg}</span></div>${cancel ? '<div class="row" style="margin-top:10px"><button onclick="impCancel()">Cancel</button></div>' : '<div class="row" style="margin-top:10px"><button onclick="closeOv()">Close</button></div>'}`;
   $('ovImport').classList.add('open');
 }
-function impCancel() { try { impCtrl && impCtrl.abort(); } catch (e) {} impCtrl = null; closeOv(); }
-async function shrinkImage(blob) {
-  // EXIF rotation applied; long side at most 1568 px (what Claude reads at full detail); JPEG.
-  let bmp; try { bmp = await createImageBitmap(blob, { imageOrientation: 'from-image' }); } catch (e) { bmp = await createImageBitmap(blob); }
-  const k = Math.min(1, 1568 / Math.max(bmp.width, bmp.height)), w = Math.round(bmp.width * k), h = Math.round(bmp.height * k);
+function impCancel() { const j = impCtrl && impCtrl.job; try { impCtrl && impCtrl.abort(); } catch (e) {} impCtrl = null; closeOv(); if (j) impLog(j, 'cancelled', { code: 'cancelled' }); }
+async function shrinkImage(bmp, T = {}) {
+  // The image as decoded (EXIF rotation applied); long side at most 1568 px (what Claude reads at full detail), or the
+  // test line's size; JPEG. Gives the image and its size.
+  const k = Math.min(1, (T.size || 1568) / Math.max(bmp.width, bmp.height)), w = Math.round(bmp.width * k), h = Math.round(bmp.height * k);
   const cv = document.createElement('canvas'); cv.width = w; cv.height = h; cv.getContext('2d').drawImage(bmp, 0, 0, w, h);
-  return await new Promise((res) => cv.toBlob(res, 'image/jpeg', 0.88));
+  return { blob: await new Promise((res) => cv.toBlob(res, 'image/jpeg', T.q || 0.88)), w, h };
 }
 function parseRead(text) {
   const lines = {}; String(text || '').split(/\n/).forEach((l) => { const m = l.match(/^\s*[*-]?\s*([a-z0-9]+)\s*:\s*(.*)$/i); if (m) lines[m[1].toLowerCase()] = m[2].trim(); });
@@ -2868,20 +3037,21 @@ function homography(dst, src) {   // maps dst (x, y) -> src (u, v)
   }
   return solve8(A, b);
 }
-const RW = 1120, RH = 800;   // the straightened board
-async function warpBoard(bmp, pts) {
+const RW = 1120, RH = 800;   // the straightened board (the test line's size: that width, the height width/1.4)
+async function warpBoard(bmp, pts, T = {}) {
+  const W = T.size || RW, H = T.size ? Math.round(T.size / 1.4) : RH;
   const k = Math.min(1, 1800 / Math.max(bmp.width, bmp.height)), sw = Math.round(bmp.width * k), sh = Math.round(bmp.height * k);
   const sc = document.createElement('canvas'); sc.width = sw; sc.height = sh; const sx = sc.getContext('2d'); sx.drawImage(bmp, 0, 0, sw, sh);
   const src = sx.getImageData(0, 0, sw, sh).data;
-  const h = homography([[RW, RH], [0, RH], [0, 0], [RW, 0]], pts.map(([x, y]) => [x * k, y * k]));
-  const dc = document.createElement('canvas'); dc.width = RW; dc.height = RH; const dx = dc.getContext('2d'), out = dx.createImageData(RW, RH), o = out.data;
-  for (let y = 0; y < RH; y++) for (let x = 0; x < RW; x++) {
-    const w = h[6] * x + h[7] * y + 1, u = Math.round((h[0] * x + h[1] * y + h[2]) / w), v = Math.round((h[3] * x + h[4] * y + h[5]) / w), di = (y * RW + x) * 4;
+  const h = homography([[W, H], [0, H], [0, 0], [W, 0]], pts.map(([x, y]) => [x * k, y * k]));
+  const dc = document.createElement('canvas'); dc.width = W; dc.height = H; const dx = dc.getContext('2d'), out = dx.createImageData(W, H), o = out.data;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const w = h[6] * x + h[7] * y + 1, u = Math.round((h[0] * x + h[1] * y + h[2]) / w), v = Math.round((h[3] * x + h[4] * y + h[5]) / w), di = (y * W + x) * 4;
     if (u < 0 || v < 0 || u >= sw || v >= sh) { o[di + 3] = 255; continue; }
     const si = (v * sw + u) * 4; o[di] = src[si]; o[di + 1] = src[si + 1]; o[di + 2] = src[si + 2]; o[di + 3] = 255;
   }
   dx.putImageData(out, 0, 0);
-  return await new Promise((res) => dc.toBlob(res, 'image/jpeg', 0.85));
+  return { blob: await new Promise((res) => dc.toBlob(res, 'image/jpeg', T.q || 0.85)), w: W, h: H };
 }
 // The two checker colours for the screen and for the names in explanations: the colour word in the reading, else the
 // family of a colour value Claude gave. Always shown as clean shades: the photo's own pixels are darker and greyer than
@@ -2938,53 +3108,91 @@ function impDefaultsRect(rd) {
   const tot = (K) => { const [a, b] = pips(impBoard(rd, K, 'A')); return a + b; };
   return tot('BR') <= tot('TR') ? { K: 'BR', roll: 'A', why: 'from your corners' } : { K: 'TR', roll: 'B', why: 'from your corners' };
 }
-const impTier = () => (S.impMode === 'careful' ? 'complex' : 'default');
-async function importImage(file) {
-  if (!sampleFn) { toast('Import needs Claude: open the analyzer in the Claude app and allow it to ask Claude'); return; }
-  try { if (sampleFn.limits && !(await sampleFn.limits()).images) { toast('Claude can\'t read images in this view'); return; } } catch (e) {}
-  let bmp; try { bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch (e) { try { bmp = await createImageBitmap(file); } catch (e2) { toast('That file isn\'t an image'); return; } }
-  const pts = await pickCorners(bmp);
-  if (!pts) return;
-  const rect = pts !== 'skip';
-  impCtrl = new AbortController();
+// One read of the prepared image (U6: no cached answer, each call timed for the record). Careful mode only: if a colour
+// doesn't come to 15, a recount with the first reading in hand.
+async function impRead(j, my) {
+  const T = j.test, opts = (c) => ({ images: [j.img.blob], modelTier: j.tier, signal: my.signal, cache: false, ...(T.model ? { model: T.model } : {}), ...(T.effort ? { effort: T.effort } : {}),
+    onText: () => { const t = performance.now(); if (c.first == null) c.first = t; c.last = t; } });
+  const prompt = j.rect ? IMP_PROMPT_RECT : IMP_PROMPT_RAW, c1 = { t0: performance.now() };
+  j.prompt = prompt.length;
+  const r = await sampleFn(prompt, opts(c1));
+  j.ms.call = performance.now() - c1.t0; j.ms.first = c1.first == null ? null : c1.first - c1.t0; j.ms.last = c1.last == null ? null : c1.last - c1.t0;
+  j.tierApplied = r.modelTierApplied; j.modelApplied = r.modelApplied; j.truncated = !!r.truncated; j.reply = String(r.text || '').length;
+  let rd = parseRead(r.text);
+  if (my !== impCtrl) return null;
+  const tot = (x) => { const t = impTotals(x); return { A: t.A + (+x.trays.A || 0), B: t.B + (+x.trays.B || 0), onA: t.A, onB: t.B }; };
+  const t = tot(rd);
+  if (j.mode === 'careful' && (t.A !== 15 || t.B !== 15)) {
+    j.say = j.msg('Recounting (the totals didn\'t come to 15)');
+    const again = `${prompt}\n\nA first reading of this image was:\n${r.text}\nIts totals (points + bar + trays): A ${t.A}, B ${t.B}; each should be 15 (spare checkers can lie in a tray). Look again point by point, recount the tall and overlapping stacks, and answer in the same format.`;
+    const c2 = { t0: performance.now() }; j.recount = { kept: false, prompt: again.length };
+    try {
+      const r2 = await sampleFn(again, opts(c2)), rd2 = parseRead(r2.text), t2 = tot(rd2); j.recount.reply = String(r2.text || '').length;
+      if (Math.abs(t2.onA - 15) + Math.abs(t2.onB - 15) <= Math.abs(t.onA - 15) + Math.abs(t.onB - 15) || (t2.A === 15 && t2.B === 15)) { rd = rd2; j.recount.kept = true; }
+    } catch (e) { if (my.signal.aborted || (e && (e.name === 'AbortError' || e.code === 'cancelled'))) throw e; j.recount.error = String((e && (e.code || e.name)) || 'error').slice(0, 40); }
+    j.ms.recount = performance.now() - c2.t0;
+  }
+  const tf = tot(rd); j.totals = { A: tf.A, B: tf.B }; j.miss = ['A', 'B'].filter((x) => tf[x] !== 15); j.unsure = (rd.unsure || []).length;
+  return rd;
+}
+// A read and the check step: the first read of an image (importImage) and Read again (impReadAgain).
+async function impReadShow(j) {
+  impCtrl = new AbortController(); impCtrl.job = j;
   const my = impCtrl, t0 = performance.now();
-  let tick = 0;
-  const msgT = (m) => () => { if (my === impCtrl) impProgress(`${m} · ${((performance.now() - t0) / 1000).toFixed(0)} s`, true); };
+  j.msg = (m) => () => { if (my === impCtrl) impProgress(`${m} · ${((performance.now() - t0) / 1000).toFixed(0)} s`, true); };
+  j.say = j.msg(`Claude is reading the board${j.mode === 'careful' ? ' (careful)' : ''}`); j.say();
+  const tick = setInterval(() => j.say(), 1000);
   try {
-    const img = rect ? await warpBoard(bmp, pts) : await shrinkImage(file);
-    let say = msgT(`Claude is reading the board${S.impMode === 'careful' ? ' (careful)' : ''}`); say(); tick = setInterval(() => say(), 1000);
-    const opts = () => ({ images: [img], modelTier: impTier(), signal: my.signal });
-    const prompt = rect ? IMP_PROMPT_RECT : IMP_PROMPT_RAW;
-    let r = await sampleFn(prompt, opts()), rd = parseRead(r.text);
-    if (my !== impCtrl) return;
-    // Careful mode only: if a colour doesn't come to 15, ask for a recount with the first reading in hand.
-    const tot = (x) => { const t = impTotals(x); return { A: t.A + (+x.trays.A || 0), B: t.B + (+x.trays.B || 0), onA: t.A, onB: t.B }; };
-    const t = tot(rd);
-    if (S.impMode === 'careful' && (t.A !== 15 || t.B !== 15)) {
-      say = msgT('Recounting (the totals didn\'t come to 15)');
-      const again = `${prompt}\n\nA first reading of this image was:\n${r.text}\nIts totals (points + bar + trays): A ${t.A}, B ${t.B}; each should be 15 (spare checkers can lie in a tray). Look again point by point, recount the tall and overlapping stacks, and answer in the same format.`;
-      try { const r2 = await sampleFn(again, opts()), rd2 = parseRead(r2.text), t2 = tot(rd2); if (Math.abs(t2.onA - 15) + Math.abs(t2.onB - 15) <= Math.abs(t.onA - 15) + Math.abs(t.onB - 15) || (t2.A === 15 && t2.B === 15)) rd = rd2; } catch (e) { if (e && e.name === 'AbortError') throw e; }
-    }
+    const rd = await impRead(j, my);
     clearInterval(tick);
-    if (my !== impCtrl) return;
-    if (IMP && IMP.url) URL.revokeObjectURL(IMP.url);
-    const d = rect ? impDefaultsRect(rd) : impDefaults(rd);
-    IMP = { read: rd, rect, url: URL.createObjectURL(file), K: d.K, roll: d.roll, why: d.why, secs: (performance.now() - t0) / 1000 };
-    closeOv(); if (S.mode !== 'setup') backToSetup();
+    if (my !== impCtrl || (j.n > 1 && !IMP)) { impLog(j, 'cancelled', { code: 'cancelled' }); impCtrl = null; return; }
+    const d = j.rect ? impDefaultsRect(rd) : impDefaults(rd), secs = (performance.now() - t0) / 1000;
+    closeOv(); if (S.mode !== 'setup' && S.mode !== 'check') backToSetup();
+    if (j.n === 1) { impFree(); IMP = { rect: j.rect, img: j.img, url: URL.createObjectURL(j.img.blob) }; }
+    if (j.n === 1) IMP_OPEN = null;                  // a new import: the last one's record is no longer waiting for Analyze
+    Object.assign(IMP, { read: rd, edit: null, K: d.K, roll: d.roll, why: d.why, secs, job: j });
     S.dice = null;                                   // a new position: its dice come from the photo or from you
-    impApply(`Read in ${IMP.secs.toFixed(1)} s: check it against the photo`);
+    S.mode = 'check';
+    const ta = performance.now();
+    impApply(`Read in ${secs.toFixed(1)} s: check it against the image`);
+    j.ms.apply = performance.now() - ta; j.tShown = performance.now(); j.shown = true;
+    impLog(j, 'read');
   } catch (e) {
     clearInterval(tick);
+    const cancelled = my.signal.aborted || (e && (e.name === 'AbortError' || e.code === 'cancelled'));
+    impLog(j, cancelled ? 'cancelled' : 'failed', e || { code: 'error' });
     if (my !== impCtrl) return;
     impProgress(e && e.code === 'not_granted' ? 'Permission to ask Claude was not given.' : e && e.code === 'rate_limited' ? 'Claude is busy; try again in a minute.'
-      : e && e.name === 'AbortError' ? 'Cancelled.' : 'Couldn\'t read a board in that image: ' + esc((e && e.message) || String(e)), false);
+      : cancelled ? 'Cancelled.' : 'Couldn\'t read a board in that image: ' + esc((e && e.message) || String(e)), false);
   }
   impCtrl = null;
+}
+// `via`: where the image came from (camera, gallery, clipboard, paste, drop), for the record.
+async function importImage(file, via) {
+  if (!sampleFn) { toast('Import needs Claude: open the analyzer in the Claude app and allow it to ask Claude'); return; }
+  try { if (sampleFn.limits && !(await sampleFn.limits()).images) { toast('Claude can\'t read images in this view'); return; } } catch (e) {}
+  const j = impJob(via, file);
+  let t = performance.now(), bmp;
+  try { bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch (e) { try { bmp = await createImageBitmap(file); } catch (e2) { toast('That file isn\'t an image'); return; } }
+  j.ms.decode = performance.now() - t; t = performance.now();
+  const pts = await pickCorners(bmp);
+  j.ms.corners = performance.now() - t;                          // the user's own time
+  if (!pts) { impLog(j, 'cancelled', { code: 'corners' }); return; }
+  j.rect = pts !== 'skip';
+  t = performance.now();
+  try { j.img = j.rect ? await warpBoard(bmp, pts, j.test) : await shrinkImage(bmp, j.test); } catch (e) { impLog(j, 'failed', e); toast('Couldn\'t prepare that image'); return; }
+  j.ms.prep = performance.now() - t;
+  await impReadShow(j);
+}
+// Read again (the check step): the same prepared image, sent again; a record of its own (the first read's id in it).
+function impReadAgain() {
+  if (!IMP || !IMP.img || !IMP.job || impCtrl) return;
+  impReadShow(impJob(null, null, IMP.job));
 }
 async function importClipboard() {
   try {
     const items = await navigator.clipboard.read();
-    for (const it of items) { const ty = it.types.find((x) => x.startsWith('image/')); if (ty) { importImage(await it.getType(ty)); return; } }
+    for (const it of items) { const ty = it.types.find((x) => x.startsWith('image/')); if (ty) { importImage(await it.getType(ty), 'clipboard'); return; } }
     toast('No image on the clipboard: copy a screenshot first');
   } catch (e) {
     // Reading the clipboard may be blocked here: fall back to a paste box.
@@ -2993,7 +3201,7 @@ async function importClipboard() {
     const box = $('pasteBox');
     box.addEventListener('paste', (ev) => {
       const f = [...(ev.clipboardData && ev.clipboardData.files || [])].find((x) => x.type.startsWith('image/'));
-      ev.preventDefault(); if (f) { closeOv(); importImage(f); } else toast('That wasn\'t an image');
+      ev.preventDefault(); if (f) { closeOv(); importImage(f, 'paste'); } else toast('That wasn\'t an image');
     });
     box.focus();
   }
@@ -3030,6 +3238,7 @@ function loadState() {
   if (r && r.roPreset) S.roPreset = r.roPreset;
   S.offerLast = false; applyLook(); return;
   let s = null; try { s = JSON.parse(localStorage.getItem('bgpa-state') || 'null'); } catch (e) {}
+  try { const v = JSON.parse(localStorage.getItem('bgpa-view') || 'null'); S.flipView = !!(v && v.flipView); } catch (e) {}
   if (s) { if (s.game) S.game = s.game; if (s.workers && s.workersSet) { S.workers = s.workers; S.workersSet = true; }   /* an older saved number was only the old default */ if (s.roPreset) S.roPreset = s.roPreset; S.colorSwap = !!s.colorSwap; S.mirror = !!s.mirror; S.impMode = s.impMode || 'fast'; S.palette = fixPalette(s.palette); }
   applyLook();
   const last = savedState();
@@ -3059,7 +3268,7 @@ document.addEventListener('keydown', (ev) => {
   const t = ev.target, typing = t && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT' || t.isContentEditable);
   if (typing) { if (ev.key === 'Escape') t.blur(); return; }
   const open = document.querySelector('.ov.open'), k = ev.key.toLowerCase();
-  if (k === 'escape') { if (open) closeOv(); else if (S.explain) closeExplain(); else if (S.mode === 'results') backToSetup(); keyDie = null; ev.preventDefault(); return; }
+  if (k === 'escape') { if (open) closeOv(); else if (S.explain) xLeave(); else if (S.mode === 'results') backToSetup(); keyDie = null; ev.preventDefault(); return; }
   if (open) return;
   if (S.mode === 'setup') {
     if (/^[1-6]$/.test(k)) {
@@ -3083,7 +3292,7 @@ document.addEventListener('paste', (ev) => {
   if (REVIEW) return;
   const t = ev.target; if (t && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT' || t.id === 'pasteBox')) return;
   const f = [...((ev.clipboardData && ev.clipboardData.files) || [])].find((x) => x.type.startsWith('image/'));
-  if (f) { ev.preventDefault(); importImage(f); }
+  if (f) { ev.preventDefault(); importImage(f, 'paste'); }
 });
 document.addEventListener('dragover', (ev) => { if ([...(ev.dataTransfer && ev.dataTransfer.types || [])].includes('Files')) { ev.preventDefault(); document.body.classList.add('dragging'); } });
 document.addEventListener('dragleave', (ev) => { if (!ev.relatedTarget) document.body.classList.remove('dragging'); });
@@ -3091,12 +3300,13 @@ document.addEventListener('drop', (ev) => {
   if (REVIEW) return;
   document.body.classList.remove('dragging');
   const f = [...((ev.dataTransfer && ev.dataTransfer.files) || [])].find((x) => x.type.startsWith('image/'));
-  if (f) { ev.preventDefault(); importImage(f); }
+  if (f) { ev.preventDefault(); importImage(f, 'drop'); }
 });
 
 function render() {
-  document.body.classList.toggle('results', S.mode === 'results'); document.body.classList.toggle('explain', !!S.explain);
-  if (S.mode === 'setup') sideSetup(); else if (S.explain) sideExplain(); else sideResults();
+  $('board').classList.toggle('flipv', !!S.flipView);
+  document.body.classList.toggle('results', S.mode === 'results'); document.body.classList.toggle('explain', !!S.explain); document.body.classList.toggle('check', S.mode === 'check');
+  if (S.mode === 'setup') sideSetup(); else if (S.mode === 'check') sideCheck(); else if (S.explain) sideExplain(); else sideResults();
   drawBoard();
 }
 const svg = $('board');
@@ -3415,6 +3625,64 @@ function rvLevelNote(x) {
   const e = rvShown(x), times = `Medium: ${levelTime('medium')}. High: ${levelTime('high')}.`;
   if (e) return `${stampNewNote(rvWas(e), 'leaving before it finishes keeps it')} ${times} A question gets its own answer.`;
   return `Medium and High: the standard analysis (rollout, 3-ply why, Opus 5.5 writer and fact verifier) at that effort. ${times}`;
+}
+// ------------------------------------------------------------- sent to a computer (step 8, H1-B; the user, 12 December 2026)
+// On a phone, a Medium or High of the game's own decision on a pay-now position is written by a computer that is ready:
+// BG Play is asked first (RVX.h1; only BG Play's review page opened from Progress has it). On 'sent' an entry stands in
+// x.deep with where it is (it does no work here: no engine pass, no Claude): "Sent to <name>: …", the seconds, Cancel; on
+// 'done' the kept analysis is shown in its place, as rvKeep replaces an old kept entry; on 'fell' (refused there, not
+// taken in time, gone silent) it is run here as before. Any other answer: run here at once. A typed question, another
+// play from the list and a cube decision are never sent. Leaving the review does not cancel it.
+async function rvH1(x, level) {
+  try {
+    const it = S.rvItem;
+    if (!RVX || typeof RVX.h1 !== 'function' || RV.qx || !it || !x || !S.res || S.res.kind !== 'checker' || !it.dice || rvCubeView()) return false;
+    const t = explainTarget();
+    if (!S.rvPlayed || !t.sel || !t.best || !sameB(t.sel.b, S.rvPlayed)) return false;
+    const lv = levelOf(level), renew = !!x.renew, arr = x.deep, key = x.t && x.t.key;
+    const d = { q: '', level: lv, text: '', state: 'run', step: '', h1: { ph: 'wait', name: '', secs: 0 }, t0: Date.now() };
+    const live = () => !!(S.explain && S.explain.deep === arr && arr.includes(d));
+    const state = (s0) => {
+      try {
+        const s = JSON.parse(JSON.stringify(s0 || {}));
+        if (s.ph === 'can') return live() && !arr.some((e) => e !== d && e.state === 'run');
+        if (s.ph === 'wait' || s.ph === 'run') { d.h1 = s; if (live()) rvH1Paint(d); return true; }
+        const was = live(); if (arr.includes(d)) arr.splice(arr.indexOf(d), 1);
+        if (s.ph === 'done') {
+          if (!was) { if (key) delete xcache[key]; return true; }          // (opened again later: the kept analysis is looked up then)
+          rvKept(explainTarget()).then((k) => {
+            if (S.explain && S.explain.deep === arr && k) { for (const e of arr.filter((e) => e.kept || e.tag === 'kept')) arr.splice(arr.indexOf(e), 1); rvKeptShow(S.explain, k); } else render();
+          });
+          return true;
+        }
+        if (s.ph === 'fell' && was) { if (s.why) toast(`${s.why} Written on this phone instead.`, 3500); S.explain.renew = renew; S.explain.h1Local = true; runDeeper(null, lv); return true; }
+        if (was) render();
+        return s.ph !== 'fell';
+      } catch (e) { return false; }
+    };
+    x.h1Asking = true;
+    let r = '';
+    try { r = await Promise.race([Promise.resolve(RVX.h1({ item: it.id, kind: 'checker', playedB: S.rvPlayed.slice(), bestB: t.best.b.slice(), level: lv, replace: renew }, { state })), new Promise((res) => setTimeout(() => res('no answer'), 5000))]); }
+    finally { x.h1Asking = false; }
+    if (r !== 'sent') return false;
+    if (S.explain !== x) return true;
+    x.renew = false; arr.push(d); x.asking = false; render(); scrollDeep();
+    return true;
+  } catch (e) { x.h1Asking = false; return false; }
+}
+function rvH1Line(d) {
+  const s = d.h1 || {}, nm = esc(s.name || 'the computer'), n = Math.max(0, Math.round(+s.secs || 0));
+  return s.ph === 'run' ? `Writing on ${nm} (${n} s) · this phone can be closed: ${nm} carries on` : `Sent to ${nm}: waiting for it to start (${n} s)`;
+}
+function rvH1Html(d) {
+  return `<div class="deep" id="rvH1"><div class="dq">${XLEVELS[d.level].name} <span class="muted" style="font-weight:400">· sent to ${esc((d.h1 && d.h1.name) || 'a computer')}</span></div>
+    <div class="xfoot"><span class="status"><span class="run" id="rvH1s">${rvH1Line(d)}</span></span> <button style="min-height:28px;margin-left:4px" onclick="rvH1Cancel()">Cancel</button></div></div>`;
+}
+function rvH1Paint(d) { const el = $('rvH1s'); if (el) el.innerHTML = rvH1Line(d); }
+function rvH1Cancel() {
+  const x = S.explain, d = x && x.deep.find((e) => e.h1); if (!d) return;
+  x.deep.splice(x.deep.indexOf(d), 1); render();
+  try { Promise.resolve(RVX.h1({ op: 'cancel', item: S.rvItem ? S.rvItem.id : '' }, {})).catch(() => {}); } catch (e) { /* the host is gone */ }
 }
 // ------------------------------------------------------------- the Blunder Quiz's Explain (BG Play, 2026-11-28)
 // BG Play opens this page hidden for one quiz position (RVX.qx) and reuses its explanation code: mode 'deeper' runs Go
