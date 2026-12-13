@@ -728,7 +728,7 @@
     const loc = { ...doc }; delete loc.copy; if (unsaved) loc.unsaved = true;
     if (loc.kind === 'deeper' || unsaved) Q.xl[id] = loc;
     const ids = Object.keys(Q.xl).sort((a, b) => String(Q.xl[b].at || '').localeCompare(String(Q.xl[a].at || '')));
-    for (const x of ids.slice(30)) delete Q.xl[x];
+    for (const x of ids.slice(30)) if (!Q.xl[x].unsaved) delete Q.xl[x];     // (bg-anywhere, K36: one not yet in the database is never dropped)
     jset(KX, Q.xl);
   }
   function xPut(id, doc) {
@@ -926,7 +926,8 @@
     const prior = X.kind === 'review' && mode === 'copy' ? `From the full game review ${revName(X.rev)} (model ${X.rev.model || 'unknown'}, effort ${X.rev.effort || 'unknown'}):\n${X.h}\n\n${X.md}`
       : X.kind === 'deeper' && mode === 'copy' ? `Deeper analysis:\n${X.md}` : '';     // (2026-12-02) a Medium or High's copy is kept with it: not the text it replaces
     // the frame goes once its call back here has returned (onDone and onError run inside its script); only this run's frame
-    const close = () => { if ($('rvFrame') && window.BGP_RV && BGP_RV.qx === job.qx) closeReview(!!on.stay); };
+    // (bg-anywhere, 12 December 2026) on.bg: the background page (a run of hiOne), else the user's page
+    const close = () => closeReviewOf(job.qx, !!on.stay);
     job.p = new Promise((resolve) => {
       const fin = (v) => { if (job.done) return; job.done = true; unlater(job.timer); later(() => { close(); resolve(v); }, 0); };     // the next run's page never meets this one
       job.cancel = () => {
@@ -940,7 +941,7 @@
         onDone: (r0) => fin({ ok: true, r: JSON.parse(JSON.stringify(r0 || {})) }),
         onError: (m, copy) => fin({ ok: false, msg: String(m || 'It stopped'), copy: String(copy || '') }) };
       if (on.timeout) job.timer = later(() => { try { if (job.qx.abort) job.qx.abort(); } catch (e) { /* gone */ } fin({ ok: false, msg: 'It took too long', copy: '' }); }, on.timeout);
-      Promise.resolve().then(() => showReview([xItem(q, P, cmp)], 'Blunder Quiz: explanation', null, xOpp(q), job.qx)).then(() => { if (job.done) close(); })   // cancelled while it loaded
+      Promise.resolve().then(() => showReview([xItem(q, P, cmp)], 'Blunder Quiz: explanation', null, xOpp(q), job.qx, undefined, !!on.bg)).then(() => { if (job.done) close(); })   // cancelled while it loaded
         .catch((e) => fin({ ok: false, msg: 'The review page didn\'t load: ' + ((e && e.message) || e), copy: '' }));
     });
     return job;
@@ -965,8 +966,9 @@
   async function xRun(mode, level, o = {}) {
     const C = Q.cur; if (!C || !C.q || C.xrun) return;
     if (mode === 'deeper' && (h1Of(C.q) || H1go)) return;           // (step 8, H1) sent to a computer: its state is on the card
-    if (PA.run) return toast('One moment: the Proactive Analysis is running');
-    if ($('rvFrame')) return toast('One moment: a review is open');
+    // (bg-anywhere, 12 December 2026) on a device that never holds, a run on the background page leaves this one alone
+    if (PA.run && !bgAny()) return toast('One moment: the Proactive Analysis is running');
+    if (rvBlock(false)) return toast('One moment: a review is open');
     // (step 8, H1) on a phone, a pay-now position's Medium or High (not a typed question) goes to a computer that is ready;
     // o.local: its fall-back, run here
     if (mode === 'deeper' && !o.local && !o.ask) {
@@ -1014,7 +1016,7 @@
   function xCancel() {
     const C = Q.cur, run = C && C.xrun; if (!run) return;
     clearInterval(run.tick); C.xrun = null; if (run.job) run.job.cancel();
-    if ($('rvFrame') && !PA.run) closeReview();
+    if ($('rvFrame') && window.BGP_RV && BGP_RV.qx && BGP_RV.qx === run.qx) closeReview();     // (bg-anywhere: this run's page only)
     if (run.ask) xAskOf(run.id).err = { q: run.ask, level: run.level, msg: 'Stopped.' };     // a question's run: noted with the question
     else if (run.mode !== 'copy') C.xerr = { mode: run.mode, level: run.level, msg: 'Stopped.', copy: '', ...(run.cmp ? { cmp: run.cmp, id: run.id } : {}) };
     paint();
@@ -1645,12 +1647,20 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     const { w0, al, n, per, on } = D.v, list = paTodo().slice(0, n);
     if (on && (H1 || H1go)) return toast('One moment: an analysis sent to a computer is still going');     // (step 8, H1: one request at a time)
     if (on) { paClose(); return paSend(list, { w0, al, per }, on); }      // (2026-12-01, evening) another device does the work
-    if (MH.run) return toast('One moment: the morning quiz\'s Highs are being written');      // (U5+)
-    if (Q.cur && Q.cur.xrun) return toast('One moment: an explanation is being written');
-    if ($('rvFrame')) return toast('One moment: a review is open');
+    if (!paHere()) return;
     if (!ENG.weights || typeof showReview !== 'function') return toast('The engine is still loading');
     paClose();
     return paRun(list, { w0, al, per });
+  }
+  // (bg-anywhere, 12 December 2026) whether a Proactive Analysis can start here now (it runs on the background page): on a
+  // device that never holds, unless an H1 for another device is being written (the morning Highs give way, in paRun);
+  // elsewhere as before (U5+: not during the morning Highs, an explanation or a review). Says why not.
+  function paHere() {
+    if (bgAny()) { if (H1R) { toast('One moment: an analysis for another device is being written'); return false; } return true; }
+    if (MH.run) { toast('One moment: the morning quiz\'s Highs are being written'); return false; }
+    if (Q.cur && Q.cur.xrun) { toast('One moment: an explanation is being written'); return false; }
+    if (rvBlock(true)) { toast('One moment: a review is open'); return false; }
+    return true;
   }
   // One High as Proactive Analysis writes it (and the morning quiz's 5, U5+): the High button's run of the review page
   // (xExec), kept by xKeepDeeper when it came back with its check. R: the run (job, step, tq: when the position began,
@@ -1661,7 +1671,9 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   // Highs pass neither: a High of the game's play under q.id, as before.
   async function hiOne(q, R, on) {
     const level = XLV[on.level] ? on.level : 'high', cmp = q.k === 'M' ? String(on.cmp || '') : '', id = xid(q, cmp);
-    const job = R.job = xExec(q, 'deeper', level, { stay: true, timeout: PA_TIMEOUT, step: (m) => { R.step = m; on.paint(); } }, cmp ? { cmp } : undefined);
+    // (bg-anywhere, 12 December 2026) on the background page, on every device: the morning Highs, a Proactive Analysis
+    // (by hand too: the simpler code) and an H1 taken from a phone
+    const job = R.job = xExec(q, 'deeper', level, { stay: true, bg: true, timeout: PA_TIMEOUT, step: (m) => { R.step = m; on.paint(); } }, cmp ? { cmp } : undefined);
     const v = await job.p; R.job = null;
     if (on.after) await on.after(v);
     if (v.stopped || R.stop || R.quiet) return 'stopped';
@@ -1673,9 +1685,12 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
       xKeepDeeper(q, r, level, Math.round((Date.now() - R.tq) / 1000), { ...(on.extra || {}), ...(cmp ? { qid: q.id, cmp, cmpKey: b ? pkey(b) : '' } : {}), copy: '' }, id);
       return 'done';
     }
-    R.lastErr = v.ok ? (r.md ? 'the check did not return' : 'no text') : v.msg;
+    R.lastErr = xWhyShort(v.ok ? (r.md ? 'the check did not return' : 'no text') : v.msg);
     return 'failed';
   }
+  // (bg-anywhere, 13 December 2026) what the user has in front here: a game or the quiz's board (not covered by the focus
+  // panel or the morning overlay), an explanation asked for, a review page
+  function userAt() { return !!((typeof gameActive === 'function' && gameActive() && !(Q.open && (MQ.open || ($('bqOv') && $('bqOv').classList.contains('open'))))) || (Q.cur && Q.cur.xrun) || $('rvFrame')); }
   // One run, one position after another (the dialog's, Run it here's, or a request taken from another device: o.rq).
   // (2026-12-01, evening) a request's run reads the request and the state before each position (a hidden copy's listeners
   // are late) and the position's kept document (a High made elsewhere is skipped); it stops at the requester's Stop,
@@ -1687,8 +1702,11 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     if (rq) { const me = PG.dev(); Object.assign(rec, { req: rq.id, for: rq.from, forName: rq.fromName || '', devId: me.id, devName: me.name || '', skip: 0 }); }
     rec.upd = rec.at; st.runs.push(rec); st.cur = id; paSave();
     const R = PA.run = { rec, list, i: 0, skipped: 0, q: null, step: '', t0: Date.now(), job: null, stop: false, rq, chkAt: Date.now() };
+    mhPause();                    // (bg-anywhere: a High of the morning quiz in hand gives way, and is written again afterwards)
     if (rq) { PG.setBusy(true); paX(R); }
-    paPub(); paLock(); paOv(); R.tick = setInterval(paOvPaint, 1000);
+    // (bg-anywhere, 13 December 2026) a run taken from another device, on a device that never holds, with the user at
+    // something here (userAt): no running panel over it (the run is in the background; the requester's panel shows it)
+    paPub(); paLock(); if (!(rq && bgAny() && userAt())) paOv(); R.tick = setInterval(paOvPaint, 1000);
     let fails = 0;
     try {
       if (rq && await paCheck(R)) list = [];
@@ -1701,7 +1719,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
         const res = await hiOne(q, R, { paint: paOvPaint, after: (v) => (!v.stopped && !R.stop && rq ? paCheck(R) : null), extra: { batch: id } });
         if (res === 'stopped') break;                                     // Stop: nothing kept for the position in hand
         if (res === 'done') { rec.done++; fails = 0; } else {   // no answer, no check, a timeout: counted, and the run goes on
-          rec.failed++; fails++;
+          rec.failed++; fails++; rec.lastErr = R.lastErr || 'failed';      // (bg-anywhere: why, short)
           if (fails >= 2) { rec.stopped = 'failures'; break; }
         }
         R.i++; rec.secs = Math.round((Date.now() - R.t0) / 1000); paSave(); paX(R); paint();
@@ -1717,8 +1735,8 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
       }
       PA.run = null; PA.end = rq ? null : { rec };        // a request's run: no end question here (nobody may be there)
       if (rq) { PG.setBusy(false); PG.setX('pa', null); const el = $('bqPaRun'); if (el) el.classList.remove('open'); }
-      if ($('rvFrame') && window.BGP_RV && BGP_RV.qx) closeReview(true);
-      restartPool();                                           // BG Play's engine, stopped since the first position
+      if (!R.quiet && !R.stop && rec.failed && !rec.done) pxVeto('failed');      // (bg-anywhere: every position failed here)
+      rvRunEnd();                                              // BG Play's engine, if it was stopped since the first position
       paOvPaint(); paint(); paPub();
     }
   }
@@ -1813,17 +1831,34 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   function paWhy() {
     if (TARGET !== 'tile' || !paCan() || !paLoaded()) return 'data';
     if (!paSole()) return 'busy';                      // (2026-12-02: not the working copy: never offered from here)
-    if (PA.run || MH.run || H1R || (Q.cur && Q.cur.xrun) || $('rvFrame') || (typeof gameActive === 'function' && gameActive()) || !ENG.weights) return 'busy';
+    if (PA.run || MH.run || H1R || !ENG.weights) return 'busy';
+    // (bg-anywhere, 12 December 2026) a device that never holds takes it whatever is on screen; any other as before
+    if (!bgAny() && ((Q.cur && Q.cur.xrun) || rvAnyOpen() || (typeof gameActive === 'function' && gameActive()))) return 'busy';
     if (window.PG && PG.dev && PG.dev().mob) return 'busy';
-    if (!(+xSecs().high > 0)) return 'claude';
+    if (!paClaude()) return 'claude';
     return '';
   }
+  // (bg-anywhere, 12 December 2026) "Claude works here" kept current: a High finished here before (xSecs().high: used
+  // before), unless vetoed in the last 30 minutes: claude.use('sample') gave nothing ('sample'), a call was refused
+  // ('refused'), or a background run here ended with every position failed ('failed'). The veto withdraws px and the
+  // status record's x.pxWhy says why; kept in the browser so a reload keeps it.
+  const PX_VETO = window.BGP_PX_VETO != null ? +window.BGP_PX_VETO : 30 * 60000;
+  const pxVetoOf = () => { try { const v = JSON.parse(localStorage.getItem('bgp-px-veto') || 'null'); return v && Date.now() < +v.until ? v : null; } catch (e) { return null; } };
+  function pxVeto(why) {
+    if (TARGET !== 'tile' || !(PX_VETO > 0)) return;
+    try { localStorage.setItem('bgp-px-veto', JSON.stringify({ why: String(why || 'failed').slice(0, 12), until: Date.now() + PX_VETO })); } catch (e) { /* storage off */ }
+    paPub();
+  }
+  const paClaude = () => +xSecs().high > 0 && !pxVetoOf();
+  // a failure's reason, short, for the records (qexp/_morning hiWhy, a Proactive run's lastErr)
+  const xWhyShort = (t) => String(t || 'failed').replace(/\s+/g, ' ').trim().slice(0, 80);
   // the extras this copy publishes (its status record's x): px, hi; written only when they change
   function paPub() {
     if (TARGET !== 'tile' || !window.PG || !PG.setX || !paSole()) return;
     const px = paWhy() ? null : 1, hi = +xSecs().high > 0 ? Math.round(+xSecs().high) : null;
     if (px !== PA.px) { PA.px = px; PG.setX('px', px); }
     if (hi !== PA.hi) { PA.hi = hi; PG.setX('hi', hi); }
+    const pv = pxVetoOf(), pw = pv ? pv.why : null; if (pw !== PA.pxWhy) { PA.pxWhy = pw; PG.setX('pxWhy', pw); }     // (bg-anywhere)
     if (PA.no && Date.now() >= PA.no.until && !PA.run) { PA.no = null; PG.setX('pa', null); }        // a refusal says so for 5 minutes
   }
   const paX = (R) => { if (R.rq) PG.setX('pa', { run: R.rq.id, i: R.i, n: R.list.length }); };
@@ -1856,7 +1891,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
         if (rq.state !== 'open' || !(Date.now() - (Date.parse(rq.at) || 0) < PA_REQ_AGE)) return fin();
         if (pd && Array.isArray(pd.runs) && pd.runs.some((r) => r && r.req === id)) return fin();       // taken already
         let why = paWhy();
-        if (!why) { const ok = await Promise.resolve().then(() => window.claude && window.claude.use && window.claude.use('sample')).then((x) => !!x, () => false); if (!ok) why = 'claude'; }
+        if (!why) { const ok = await Promise.resolve().then(() => window.claude && window.claude.use && window.claude.use('sample')).then((x) => !!x, () => false); if (!ok) { why = 'claude'; pxVeto('sample'); } }
         if (!why) why = paWhy();                                         // (anything started meanwhile)
         if (why) { PA.no = { id, why, until: Date.now() + PA_NO }; PA.seen.set(id, PA.no.until); PG.setX('pa', { no: id, why }); return; }
         fin();
@@ -1979,9 +2014,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     const rq = s.rq; rq.state = 'cancelled'; paReqPut(rq); paRqHide(); PA.rq = null; paRqStep(); paint();
     const ok = await Promise.resolve().then(() => window.claude && window.claude.use && window.claude.use('sample')).then((x) => !!x, () => false);
     if (!ok) return toast('Claude can\'t be reached from here: the request is cancelled', 4000);
-    if (PA.run) return;
-    if (Q.cur && Q.cur.xrun) return toast('One moment: an explanation is being written');
-    if ($('rvFrame')) return toast('One moment: a review is open');
+    if (PA.run || !paHere()) return;
     if (!ENG.weights || typeof showReview !== 'function') return toast('The engine is still loading');
     const m = new Map(questions().map((q) => [q.id, q])), list = (rq.ids || []).map((x) => m.get(x)).filter(Boolean);
     return paRun(list, { w0: +rq.w0 || 0, al: +rq.allow || 0, per: +rq.per || 0 });
@@ -2123,7 +2156,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   // where a fall-back can run now: the card of the position, free; or the review page that asked, if it still shows it
   function h1Host(S1) {
     const C = Q.cur;
-    if (h1Card(S1) && ['right', 'shown'].includes(C.state) && !C.xrun && !PA.run && !$('rvFrame') && ENG.weights) return 'card';
+    if (h1Card(S1) && ['right', 'shown'].includes(C.state) && !C.xrun && !PA.run && !rvBlock(false) && ENG.weights) return 'card';
     if (h1Call(S1, { ph: 'can' })) return 'frame';
     return '';
   }
@@ -2249,8 +2282,8 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
       H1R = null; PG.setBusy(false); PG.setX('pa', null);
       let d = null; try { d = await paGet('_pa-req'); } catch (e) { d = null; }
       if (d && d.id === c.id && (d.state === 'open' || d.state === 'stop')) { d.state = 'done'; d.res = res; if (res !== 'done') d.err = String(R.lastErr || 'it stopped'); paReqPut(d); }
-      if ($('rvFrame') && window.BGP_RV && BGP_RV.qx) closeReview(true);
-      restartPool();                                            // BG Play's engine, stopped for the run
+      if (res === 'failed' && !R.stop) pxVeto('failed');        // (bg-anywhere: its one position failed here)
+      rvRunEnd();                                               // BG Play's engine, if it was stopped for the run
       paint(); paPub();
     }
   }
@@ -2298,6 +2331,9 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   const MQ_PICKS = 5, MQ_TOP = 4, MQ_POS = 20, MQ_FRESH = 5 * 60000, MQ_HIST = 5, MQ_TZ = 'America/Chicago', MQ_HOUR = 22, MQ_NONE = 30 * 60000;
   const MQ_MODEL = { model: 'claude-opus-5-5', effort: 'high', modelTier: 'complex' };          // review.js DEEP_MODEL, at high effort
   const MQ = { doc: undefined, run: null, msg: '', busy: false, open: false, rules: '', advice: null, loading: null, ticking: false, noneAt: 0 };
+  const MQ_RETRY = +window.BGP_MQ_RETRY || 5 * 60000;     // (bg-anywhere: a failed sample or sources load on the clock, tried again)
+  // (bg-anywhere) the status record's x.mq: written only when it changes (PG.setX writes only a change)
+  function mqX(why) { const w = why || null; if (w === (MQ.mqX || null)) return; MQ.mqX = w; try { PG.setX('mq', w); } catch (e) { /* no record */ } }
   const mqNow = () => (typeof window.BGP_MQ_NOW === 'function' ? +window.BGP_MQ_NOW() : Date.now());     // (tests: the clock)
   // 10 pm in Chicago, daylight saving included, from the platform's time zones (Intl), not a fixed offset
   const mqFmt = (() => { try { return new Intl.DateTimeFormat('en-US', { timeZone: MQ_TZ, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }); } catch (e) { return null; } })();
@@ -2483,13 +2519,16 @@ Rules:
   async function mqMake(src, prev) {
     if (MQ.run) return;
     MQ.msg = '';
+    // (bg-anywhere, 12 December 2026) a failure says so in the status record (x.mq) and, on the clock, is tried again no
+    // sooner than MQ_RETRY (it was every 15 s, with no record)
+    const no = (why, msg) => { MQ.msg = msg; mqX(why); if (src === 'overnight') { MQ.failAt = Date.now() + MQ_RETRY; MQ.failWhy = why; } return mqPaint(); };
     let sample = null; try { sample = window.claude && (await window.claude.use('sample')); } catch (e) { sample = null; }
-    if (!sample) { MQ.msg = 'Claude can\'t be reached from here.'; return mqPaint(); }
-    if (!(await mqLoad())) { MQ.msg = 'The lesson\'s sources (the themes\' lines and the advice) could not be loaded: try again.'; return mqPaint(); }
+    if (!sample) { pxVeto('sample'); return no('sample', 'Claude can\'t be reached from here.'); }
+    if (!(await mqLoad())) return no('sources', 'The lesson\'s sources (the themes\' lines and the advice) could not be loaded: try again.');
     if (MQ.run) return;
     const hist = prev && Array.isArray(prev.hist) ? prev.hist.slice(0, MQ_HIST) : [], P = mqPlan(hist);
     if (!P.picks.length) {
-      MQ.noneAt = Date.now();
+      MQ.noneAt = Date.now(); mqX('none');
       MQ.msg = P.ids.length ? `Nothing to quiz: every error and blunder in your last ${P.window.n} decisions is mastered or was answered right today.` : `Nothing to quiz: no errors or blunders in your last ${P.window.n} decisions.`;
       return mqPaint();
     }
@@ -2497,10 +2536,10 @@ Rules:
     const base = { v: 1, kind: 'morning', at: t0, upd: t0, by: { id: String(me.id || ''), name: String(me.name || '') }, src, window: P.window, theme: P.theme, fill: P.fill,
       sums: r3s, md: '', picks: P.picks, opened: 0, ans: {}, reviewed: 0, hist };
     const prompt = mqPrompt(P);
-    MQ.run = { at: t0, t0: Date.now(), src };
+    MQ.run = { at: t0, t0: Date.now(), src }; MQ.failAt = 0; mqX(null);
     mqPut({ ...base, state: 'making' });
     let r = null, why = '';
-    try { r = await sample(prompt, { ...MQ_MODEL }); if (!r || !String(r.text || '').trim()) why = 'Claude returned no text'; } catch (e) { why = e && e.code === 'not_granted' ? 'Claude isn\'t allowed here' : String((e && e.message) || e || 'It stopped'); }
+    try { r = await sample(prompt, { ...MQ_MODEL }); if (!r || !String(r.text || '').trim()) why = 'Claude returned no text'; } catch (e) { why = e && e.code === 'not_granted' ? 'Claude isn\'t allowed here' : String((e && e.message) || e || 'It stopped'); if (e && e.code === 'not_granted') pxVeto('refused'); }
     const secs = Math.round((Date.now() - MQ.run.t0) / 1000); MQ.run = null;
     if (why) { await mqPut({ ...base, state: 'failed', why, secs, upd: mqNow() }); return; }
     const qk = new Map(questions().map((q) => [q.id, q.k])), cube = P.picks.some((id) => qk.get(id) !== 'M');
@@ -2558,13 +2597,24 @@ Rules:
   // The computer's open tile, on the clock (every 15 s, hidden too): a new one when it is due, if this copy is a
   // computer, the working copy, idle, and Claude has been used here before (paWhy's test).
   // (U5+) By the same tests, the Highs of a morning quiz left missing or stale (a tile closed midway) are resumed.
+  // (bg-anywhere, 12 December 2026) On a device that never holds, whatever is on screen (no PG.quiet()); elsewhere as before.
+  // While one is due and this copy doesn't make it, its status record's x.mq names the blocker: lock (not the working copy),
+  // claude (never used here, or vetoed), sample, sources (mqMake), none (nothing to quiz), making (another device is),
+  // phone; busy: a device that holds, not quiet (not in the spec's list). Cleared when it is made or not due.
   function mqTick() {
     if (TARGET !== 'tile' || !Q.db || !Q.xAll || !Q.loaded || MQ.run || MQ.ticking || !window.PG || !PG.dev) return;
-    const d = MQ.doc; if (!d || d.state !== 'done') return;
+    const d = MQ.doc;
+    if (d && d.state === 'making' && mqNow() - (+d.upd || 0) < MQ_FRESH) { if (!d.by || d.by.id !== paMe()) mqX('making'); return; }
+    if (!d || d.state !== 'done') return mqX(null);
     const due = !!d.reviewed && mqNow() >= mqDue(d), res = !due && mhWant(d);
+    if (!due) mqX(null);
     if (!due && !res) return;
-    if (PG.dev().mob || !paSole() || !(PG.quiet && PG.quiet()) || !(+xSecs().high > 0) || !(PG._state && PG._state.loaded)) return;
-    if (due && MQ.noneAt && Date.now() - MQ.noneAt < MQ_NONE) return;
+    if (!(PG._state && PG._state.loaded)) return;
+    // (a veto for nothing from use('sample') doesn't hold the essay: its own retry, MQ_RETRY after a failed sample, does)
+    const vw = (pxVetoOf() || {}).why, cl = +xSecs().high > 0 && !(vw && vw !== 'sample');
+    const why = PG.dev().mob ? 'phone' : !paSole() ? 'lock' : !bgAny() && !(PG.quiet && PG.quiet()) ? 'busy' : !cl ? 'claude'
+      : due && MQ.noneAt && Date.now() - MQ.noneAt < MQ_NONE ? 'none' : due && MQ.failAt && Date.now() < MQ.failAt ? MQ.failWhy || 'sample' : '';
+    if (why) { if (due) mqX(why); return; }
     MQ.ticking = true;
     paGet('_morning').then((f) => { mqFromDb(f); const x = MQ.doc; if (x && x.state === 'done' && x.reviewed && mqNow() >= mqDue(x) && !MQ.run) return mqMake('overnight', x); if (res) mhGo('tick'); }, () => {})
       .finally(() => { MQ.ticking = false; });
@@ -2623,7 +2673,7 @@ Rules:
   async function mhCan() {
     if (!ENG.weights || typeof showReview !== 'function') return false;
     const ok = await Promise.resolve().then(() => window.claude && window.claude.use && window.claude.use('sample')).then((x) => !!x, () => false);
-    if (!ok) MH.wait = Date.now() + MQ_HI_WAIT;
+    if (!ok) { MH.wait = Date.now() + MQ_HI_WAIT; pxVeto('sample'); }
     return ok && !MH.run && !PA.run;
   }
   // another Proactive Analysis request waits in qexp/_pa-req (one document): not overwritten
@@ -2654,7 +2704,7 @@ Rules:
   function mhStart(list, o) { if (!MH.run && !PA.run && paSole()) return mhRun(list, o); }
   async function mhRun(list, o) {
     const me = PG.dev(), myId = String(me.id || ''), rq = o.rq || null, claim = o.claim || (rq && rq.id) || '';
-    const R = MH.run = { at: o.at, list, i: 0, q: null, step: '', job: null, stop: false, pause: false, idle: false, rq, t0: Date.now(), tq: 0, hi: {} };
+    const R = MH.run = { at: o.at, list, i: 0, q: null, step: '', job: null, stop: false, pause: false, idle: false, rq, t0: Date.now(), tq: 0, hi: {}, why: {} };
     const ok = await mhPatch(o.at, (x) => {
       const r = x.hiRun;
       if (mhOther(x) && !(claim && r.rq === claim && (r.wait || r.id === myId))) return false;
@@ -2683,7 +2733,8 @@ Rules:
         if (R.stop || res === 'stopped') break;
         R.i++;                                                  // one failure does not stop the others
         R.hi[q.id] = res;          // (every result of this run is written again each time: a write from a stale read can't lose one)
-        await mhPatch(R.at, (x) => { x.hi = { ...(x.hi || {}), ...R.hi }; if (x.hiRun && x.hiRun.id === myId) x.hiRun.upd = Date.now(); });
+        if (res === 'failed') R.why[q.id] = R.lastErr || 'failed'; else delete R.why[q.id];     // (bg-anywhere: hiWhy, why each failed)
+        await mhPatch(R.at, (x) => { x.hi = { ...(x.hi || {}), ...R.hi }; mhWhy(x, R); if (x.hiRun && x.hiRun.id === myId) x.hiRun.upd = Date.now(); });
         MH.beat = Date.now(); mqPaint(); paint();
       }
     } catch (e) { R.err = String((e && e.message) || e); }
@@ -2693,29 +2744,42 @@ Rules:
         const mine = !!(x.hiRun && x.hiRun.id === myId), miss = Object.keys(R.hi).filter((id) => !(x.hi && x.hi[id]));
         if (!mine && !miss.length) return false;
         x.hi = { ...(x.hi || {}) }; for (const id of mine ? Object.keys(R.hi) : miss) x.hi[id] = R.hi[id];
+        mhWhy(x, R);
         if (mine) delete x.hiRun;
       });
+      const rs = Object.values(R.hi); if (!R.stop && rs.length && rs.every((v) => v === 'failed')) pxVeto('failed');     // (bg-anywhere)
       if (rq) {
         PG.setBusy(false);
         paGet('_pa-req').then((c) => { if (c && c.id === rq.id && c.state === 'open') { c.state = 'done'; paReqPut(c); } }, () => {});
       }
-      if ($('rvFrame') && window.BGP_RV && BGP_RV.qx) closeReview(true);
-      restartPool();                                            // BG Play's engine, stopped since the first High
+      rvRunEnd();                                               // BG Play's engine, if it was stopped since the first High
       mqPaint(); paint(); paPub();
     }
   }
+  // (bg-anywhere, 12 December 2026) qexp/_morning's hiWhy {id: text} beside hi: why each failed High failed; a High done
+  // or kept since takes its id out
+  function mhWhy(x, R) {
+    const w = { ...(x.hiWhy || {}) };
+    for (const [id, v] of Object.entries(R.hi)) { if (v === 'failed') w[id] = xWhyShort(R.why[id]); else delete w[id]; }
+    if (Object.keys(w).length) x.hiWhy = w; else delete x.hiWhy;
+  }
   // the user first: the quiz's board in front (not covered by the morning overlay or the focus panel), a game, a review
   // opened, an explanation asked for, a Proactive Analysis
-  const mhUser = () => !!((typeof gameActive === 'function' && gameActive()) || (Q.open && !MQ.open && !($('bqOv') && $('bqOv').classList.contains('open')))
-    || PA.run || H1R || (Q.cur && Q.cur.xrun) || ($('rvFrame') && !(MH.run && MH.run.job)));     // (step 8, H1: a phone's Medium or High written here is the user's)
+  // (bg-anywhere, 12 December 2026) on a device that never holds the Highs no longer give way (they run on the background
+  // page): only the other background runs (a Proactive Analysis, an H1 for a phone) come first
+  const mhUser = () => (bgAny() ? !!(PA.run || H1R) : mhUserHold());
+  const mhUserHold = () => !!((typeof gameActive === 'function' && gameActive()) || (Q.open && !MQ.open && !($('bqOv') && $('bqOv').classList.contains('open')))
+    || PA.run || H1R || (Q.cur && Q.cur.xrun) || !!$('rvFrame'));     // (step 8, H1: a phone's Medium or High written here is the user's; bg-anywhere: the Highs' own page is #rvFrameBg)
   async function mhIdle(R) {
     while (!R.stop && mhUser()) { if (!R.idle) { R.idle = true; mqPaint(); paint(); } await new Promise((res) => later(res, 1000)); }
     if (R.idle) { R.idle = false; mqPaint(); paint(); }
   }
   // the High in hand stopped when the user comes first (the engine back for the quiz at once)
-  function mhYield() {
-    const R = MH.run; if (!R || !R.job || R.pause || !mhUser()) return;
-    R.pause = true; R.step = 'Waiting while the quiz or a game is open'; R.job.cancel(); restartPool(); mqPaint();
+  function mhYield() { if (mhUser()) mhPause(); }
+  // (bg-anywhere) the same stop, asked for by a Proactive Analysis starting here (paRun)
+  function mhPause() {
+    const R = MH.run; if (!R || !R.job || R.pause) return;
+    R.pause = true; R.step = 'Waiting while the quiz or a game is open'; R.job.cancel(); poolBack(false); mqPaint();
   }
   // ---- a phone hands them to a computer that is ready
   // (the record's mark first: the computer that takes the request finds it there, and its own start is never overwritten)
@@ -2916,6 +2980,7 @@ Rules:
     realGame, reviewGame, odOpen, odClose, odFind, odUse, odOff, odRecent, explain, xCancel, xRetry, xLevel, xCopy, xFold, xAsk, xAskOpen, _askDraft: xAskDraft, xQuizPlay, xSwitch, _xQp: () => xQp(Q.cur), _xid: (id, cmp) => xid({ id }, cmp), _xView: () => (Q.cur && Q.cur.q ? xViewOf(Q.cur) : null), _boardOf: boardOf, xSheetCopy, xSheetSelect, xSheetClose, keepFromReview, keptForReview,
     _stampLines: stampLines, _stampHtml: stampHtml, _stampEngine: stampEngine, _xStamp: xStamp,     // (2026-12-02) tests/regen
     mqOpen, mqClose, mqStart, mqLeave, _MQ: MQ, _mqPlan: mqPlan, _mqTheme: mqTheme, _mqWindow: mqWindow, _mqNext: mqNext, _mqDue: mqDue, _mqState: () => mqState(), _mqPrompt: (p) => mqPrompt(p),
+    pxVeto, _pxVeto: () => pxVetoOf(),     // (bg-anywhere, 12 December 2026: app.js rvClaude, and tests)
     h1Cancel, h1Review, _H1: () => H1, _H1R: () => H1R, _h1Fits: (id, cmp) => { const q = questions().find((x) => x.id === id); return q ? h1Fits(q, cmp || '') : null; },     // (step 8, H1) tests/h1
     _h1Want: (id, cmp, ask) => { const q = questions().find((x) => x.id === id); return q ? h1Want(q, cmp || '', ask || '') : null; }, _h3: () => PA.h3 || 0, _paint: () => paint(),
     _hiOne: (id, on) => { const q = questions().find((x) => x.id === id); return q ? hiOne(q, { tq: Date.now() }, { paint: () => {}, ...(on || {}) }) : Promise.resolve('no'); },

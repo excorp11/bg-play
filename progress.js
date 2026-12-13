@@ -858,7 +858,9 @@
     // could have lost the turn) never again while a pass or a game's scoring runs: the test would time the engine
     // against its own work. Put off and tried again every 30 s (watch); the first measurement of a visit is not put off.
     if (!sole()) return;                                // (2026-12-02: the working copy's alone)
-    if (again && DV.per && (RO.busy || TR.busy)) { DS.benchAt = Date.now() + BENCH_RETRY; DS.benchVis = visible(); return; }
+    // (bg-anywhere, 12 December 2026) the engine now stays up under a review page on a computer: never against a review
+    // page's work either (the user's page or the background page), put off the same way
+    if (again && DV.per && (RO.busy || TR.busy || $('rvFrame') || $('rvFrameBg'))) { DS.benchAt = Date.now() + BENCH_RETRY; DS.benchVis = visible(); return; }
     if ((DV.per && !again) || DV.bench || (!DV.room && !DS.db) || ENG.state !== 'ready' || !ENG.pool) return;   // (with no room, for the record)
     const P = ENG.pool, k = Math.max(1, Math.min(3, P.n - 1)), n = +window.BGP_BENCH_N || 18, vis = visible(), t0 = performance.now();
     DV.bench = Promise.all(Array.from({ length: k }, () => P.run({ cmd: 'rollPlay', post: BENCH, preset: RO.preset, n, seed: 7, g: BENCH_G }, 'lo')))
@@ -1208,14 +1210,16 @@
     const go = () => { try { (RELOAD || (() => location.reload()))(why); } catch (e) { /* stays */ } };
     Promise.race([dsWrite(true), sleep(3000)]).then(go, go);
   }
+  // (bg-anywhere, 12 December 2026: nor while a background run has its review page open)
   function dvIdle(now) {
     const BQx = window.BQ;
-    return !gameActive() && !$('rvFrame') && !(BQx && (BQx.on || (BQx._PA && BQx._PA.run))) && !RO.busy && !TR.busy && !TR.q.length && !TR.out.length
+    return !gameActive() && !$('rvFrame') && !$('rvFrameBg') && !(BQx && (BQx.on || (BQx._PA && BQx._PA.run))) && !RO.busy && !TR.busy && !TR.q.length && !TR.out.length
       && !S.saved.some((x) => ['queued', 'sending', 'error'].includes(x.status)) && (!visible() || now - DV.touch >= UNTOUCHED);
   }
   // Nothing else has the engine (for the speed test's repeat on screen, 2026-12-02): no game, review, Blunder Quiz or
   // Proactive Analysis, no rollout, no game being scored or waiting to be.
-  const dvQuiet = () => { const B = window.BQ; return !gameActive() && !$('rvFrame') && !(B && (B.on || (B._PA && B._PA.run))) && !RO.busy && !TR.busy && !TR.q.length; };
+  // (bg-anywhere, 12 December 2026: nor a background run's review page)
+  const dvQuiet = () => { const B = window.BQ; return !gameActive() && !$('rvFrame') && !$('rvFrameBg') && !(B && (B.on || (B._PA && B._PA.run))) && !RO.busy && !TR.busy && !TR.q.length; };
 
   // ------------------------------------------------------------- the database
   async function store(rec) {

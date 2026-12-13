@@ -176,6 +176,14 @@ function holdDev() {
   return HOLD_DEV;
 }
 const holdWork = () => holdDev() && gameActive();
+// (bg-anywhere, 12 December 2026) The user: "a computer should never worry about running this task in the background";
+// "being open in a review or any other screen on bg play shouldn't prevent the computer from being used for rollouts, the
+// morning quiz, or any other handoff." A device that never holds (not a phone or tablet, 8 cores or more) does its
+// background work whatever is on screen: Progress's scoring and rollouts (the engine stays up under a review), the
+// morning essay on the clock, the morning quiz's Highs, a Proactive Analysis or an H1 taken from another device. Every
+// other device keeps its gates as they were. (In the tests every page has BGP_HOLD = 0: a test phone still counts as a
+// phone through mob.)
+function bgAny() { return !holdDev() && !(window.PG && PG.dev && PG.dev().mob); }
 // Checked twice a second and at each save: when the hold starts Progress tells the other copies; when it ends the
 // waiting jobs go to the workers and Progress carries on.
 let HOLD_ON = false;
@@ -188,6 +196,11 @@ function holdTick() {
 // is never reloaded to recover (PG) while one is.
 function gameActive() { const gm = S.game; return !!(gm && (gm.quiz || (gm.phase !== 'over' && !atHome()))); }
 const ENG = { pool: null, state: 'loading', msg: 'Loading the engine…', weights: null, manifest: null };
+// (bg-anywhere, 12 December 2026) What ENG.state === 'review' meant is now two things. The pool is up: ENG.state 'ready'
+// with ENG.pool (what Progress needs; on a device that never holds the pool stays up under a review page). A review page
+// is in front: rvFront() (what the screens need: the game underneath doesn't move and the start buttons stay off).
+const rvFront = () => { const f = $('rvFrame'); return !!(f && !f.classList.contains('qx')); };
+const engFree = () => ENG.state === 'ready' && !rvFront();
 async function loadEngine() {
   try {
     ENG.manifest = await (await fetch('manifest.json')).json();
@@ -461,7 +474,7 @@ function addDec(d) {
 }
 function drive() {
   const gm = S.game; renderAll();
-  if (!gm || gm.quiz || ENG.state !== 'ready' || busy) return;      // the quiz's positions wait for you
+  if (!gm || gm.quiz || !engFree() || busy) return;      // the quiz's positions wait for you (and the game under a review page)
   const token = ++driveToken;
   if (gm.phase === 'over') { finishER(); return; }
   if (gm.phase === 'opening') return openingRoll(token);
@@ -1180,7 +1193,7 @@ function renderSide() {
   const gm = atHome() ? null : S.game, v = S.ui.view;
   let h = `<div class="bar-top"><div class="title">BG Play <span class="muted">vs Open Sage ${gm ? gm.ply : S.set.ply}-ply</span></div>${gm && gm.phase !== 'over' && !S.ui.view ? autoRollSwitch(gm) : ''}${btn('⋯', 'openMenu()', 'icon', false, 'Menu')}</div>`;
   h += `<div class="score">${esc(scoreLine())}</div>`;
-  if (ENG.state !== 'ready') {
+  if (!engFree()) {
     h += `<div class="card"><div class="${ENG.state === 'error' ? 'bad' : 'muted'}">${esc(ENG.msg || 'Loading…')}</div>${ENG.state === 'error' ? btn('Retry', ENG.weights ? 'restartPool()' : 'location.reload()') : ''}</div>`;
   }
   if (v && v.panel) { el.innerHTML = h + v.panel; return; }
@@ -1190,7 +1203,7 @@ function renderSide() {
 }
 // The start screen: the first thing shown, and Home from the end of a game.
 function startScreen() {
-  const dis = ENG.state !== 'ready', M = S.match, open = !!(M && !M.over), last = atHome() ? S.game : null;
+  const dis = !engFree(), M = S.match, open = !!(M && !M.over), last = atHome() ? S.game : null;
   let h = '<div class="card">';
   h += last ? `<p>Last game: ${esc(resultText(last))}${last.er ? ` · ER ${last.er.er.toFixed(2)}` : ''}.</p>` : '<p>Play Open Sage on this device: no connection needed.</p>';
   if (open) h += `<div class="row big">${btn(`Continue the ${M.length}-point match (${M.score.me}–${M.score.bot})`, 'continueMatch()', 'primary', dis)}</div>`;
@@ -1446,7 +1459,7 @@ const costMap = (list) => { const m = {}; for (const x of list) m[decKey(x.g, x.
 let RVJOB = null;
 // src: 'current' (the game just played) or a saved game's id; at: the item to open on.
 async function openReview(src, at) {
-  if ($('rvFrame') || RVJOB) return;
+  if (rvBlock(false) || RVJOB) return;
   if (!ENG.weights || !ENG.pool) return toast('The engine is still loading');
   let games, costs, title, recs = null;      // recs: a game's number in this review -> its Progress record (for what the quiz keeps)
   try {
@@ -1488,6 +1501,16 @@ async function scoreSaved(e, games) {
 }
 function cancelScoring() { closeMenu(); }
 let RVW = [];   // the review's engine workers (made here, see showReview)
+// (bg-anywhere, 12 December 2026) Two review pages. The user's (#rvFrame: a review, or the quiz's Explain hidden) and the
+// background page (#rvFrameBg, always hidden: the morning quiz's Highs, a Proactive Analysis, an H1 taken from a phone),
+// each with its own settings object, its own workers and its own close. review.js reads window.parent.BGP_RV once, as it
+// loads, and stays as it is (the opening tiles share it): window.BGP_RV is the background page's object only while its
+// document is written, and the user's page's otherwise; each page keeps its own object by reference.
+let RVWB = [], RV_BG = null;     // the background page's workers and settings object
+// What stops a page of one kind from opening: on a device that never holds, only a page of the same kind; on any other
+// device either page (its two pages are never open together, as when there was one).
+function rvBlock(bg) { return bgAny() ? !!$(bg ? 'rvFrameBg' : 'rvFrame') : !!($('rvFrame') || $('rvFrameBg')); }
+const rvAnyOpen = () => !!($('rvFrame') || $('rvFrameBg'));
 // The review runs six engine workers (the user's choice, 2026-11-25; fewer on a device with fewer cores): a rollout covers
 // the top four plays plus your move, and with four workers the fifth waited for the others, doubling the time. A number
 // chosen in the review's own menu wins. BG Play's engine is stopped while the review is open, so the two never add up.
@@ -1502,7 +1525,10 @@ function rvClaude() {
   const plain = (x) => (x == null ? x : JSON.parse(JSON.stringify(x)));
   const sample = async (input, opts) => {
     const f = await get();
-    if (!f) throw Object.assign(new Error('Claude is not available to this tile'), { code: 'not_granted' });
+    // (bg-anywhere, 12 December 2026) "Claude works here" kept current: nothing from use('sample'), or a refused call,
+    // withdraws this copy's offer to write for other devices for a while (quiz.js pxVeto)
+    const veto = (w) => { try { if (window.BQ && BQ.pxVeto) BQ.pxVeto(w); } catch (e) { /* none */ } };
+    if (!f) { veto('sample'); throw Object.assign(new Error('Claude is not available to this tile'), { code: 'not_granted' }); }
     const o = {};
     for (const k of Object.keys(opts || {})) {
       const v = opts[k];
@@ -1519,7 +1545,7 @@ function rvClaude() {
       else if (v === null || ['string', 'number', 'boolean'].includes(typeof v)) o[k] = v;
       else o[k] = plain(v);
     }
-    return f(typeof input === 'string' ? input : plain(input), o);
+    return Promise.resolve(f(typeof input === 'string' ? input : plain(input), o)).catch((e) => { if (e && e.code === 'not_granted') veto('refused'); throw e; });
   };
   sample.limits = async () => { const f = await get(); return f && f.limits ? plain(await f.limits()) : { images: false }; };
   return { use: async (name) => (name === 'sample' && (await get()) ? sample : null) };
@@ -1570,7 +1596,8 @@ function hiddenTimers(win) {
 // hidden, else the page's. BGP_later.clear(id) clears either.
 window.BGP_later = (fn, ms) => { const id = document.hidden ? htSet(fn, ms, false, window) : 0; return id || setTimeout(fn, ms); };
 window.BGP_later.clear = (id) => { if (typeof id === 'number' && id < 0) htClear(id); else clearTimeout(id); };
-async function showReview(items, title, at, opp, qx, recs) {
+async function showReview(items, title, at, opp, qx, recs, bg) {
+  if (bg && !qx) return;
   if (!qx && $('rvFrame') && $('rvFrame').classList.contains('qx') && window.BQ) BQ.xCancel();     // a review stops the quiz's explanation
   // The review's script goes into the frame inline, and its engine workers are made by this page (BGP_RV.worker): a frame
   // written with document.write isn't served by the offline app's service worker, so anything it fetched itself (its
@@ -1583,11 +1610,17 @@ async function showReview(items, title, at, opp, qx, recs) {
     html = h.replace(tag, () => '<script>' + j.replace(/<\/(script)/gi, '<\\/$1') + '</script>');
   } catch (err) { if (qx) throw err; toast('The review page didn\'t load: ' + (err.message || err), 4000); return; }
   if (!qx) closeMenu();
-  driveToken++; poolGen++;
-  const pool = ENG.pool; ENG.pool = null; ENG.state = 'review'; ENG.msg = qx ? 'The engine is working on the explanation' : ''; if (pool) pool.terminate();
-  window.BGP_RV = { items, title, at: at || null, target: TARGET, explain: TARGET === 'tile', claude: TARGET === 'tile' ? rvClaude() : null,
+  // (bg-anywhere, 12 December 2026) on a device that never holds, BG Play's engine stays up (Progress goes on), and the
+  // background page leaves the game alone; elsewhere the engine stops while a page is open, as before
+  const any = bgAny();
+  if (!(bg && any)) driveToken++;
+  if (!any) {
+    poolGen++;
+    const pool = ENG.pool; ENG.pool = null; ENG.state = 'review'; ENG.msg = qx ? 'The engine is working on the explanation' : ''; if (pool) pool.terminate();
+  }
+  const rv = { items, title, at: at || null, target: TARGET, explain: TARGET === 'tile', claude: TARGET === 'tile' ? rvClaude() : null,
     weights: ENG.weights, manifest: ENG.manifest, book: BOOK, workers: RV_WORKERS, opts: { swapColour: !!S.set.swapColour, mirror: !!S.set.mirror },
-    botName: opp || 'Open Sage', close: closeReview, worker: () => { const w = new Worker('pa-worker.js'); RVW.push(w); return w; },
+    botName: opp || 'Open Sage', close: bg ? closeReviewBg : closeReview, worker: () => { const w = new Worker('pa-worker.js'); (bg ? RVWB : RVW).push(w); return w; },
     qx: qx || null, testRO: window.BGP_TEST_RO || 0,
     // A Medium or High finished on the review page is kept for the Blunder Quiz (quiz.js keepFromReview; the user's
     // request, 2026-11-29). recs maps a game's number in this review to its Progress record, which names the quiz's question.
@@ -1626,11 +1659,16 @@ async function showReview(items, title, at, opp, qx, recs) {
         rvTimingChain[key] = (rvTimingChain[key] || Promise.resolve()).then(() => CAP.db.doc(`timing/${key}`).set(copy)).catch(() => {});
       } catch (e) { /* no database here */ }
     } };
-  const f = document.createElement('iframe'); f.id = 'rvFrame'; f.title = title; f.setAttribute('allow', 'clipboard-write');
+  if (bg) { if ($('rvFrameBg')) closeReviewBg(); RV_BG = rv; } else window.BGP_RV = rv;
+  const f = document.createElement('iframe'); f.id = bg ? 'rvFrameBg' : 'rvFrame'; f.title = title; f.setAttribute('allow', 'clipboard-write');
   if (qx) { f.className = 'qx'; f.setAttribute('aria-hidden', 'true'); f.tabIndex = -1; }     // hidden: the quiz shows the result
+  // (the background page is styled here, as #rvFrame.qx is in the page's style: the page's source stays as it is)
+  if (bg) f.style.cssText = 'position:fixed;left:-10000px;top:0;width:900px;height:600px;border:0;visibility:hidden;pointer-events:none;z-index:-1';
   document.body.appendChild(f);
   hiddenTimers(f.contentWindow);          // before its document is written (its first timers run as it loads), and checked after
-  const d = f.contentDocument; d.open(); d.write(html); d.close();
+  const d = f.contentDocument, user = window.BGP_RV;
+  window.BGP_RV = rv;                     // what review.js reads as it loads (the background page's for that moment only)
+  try { d.open(); d.write(html); d.close(); } finally { if (bg) window.BGP_RV = user; }
   hiddenTimers(f.contentWindow);
   const th = document.documentElement.getAttribute('data-theme'); if (th) d.documentElement.setAttribute('data-theme', th);
 }
@@ -1641,8 +1679,30 @@ function closeReview(stay) {
   for (const w of RVW) { try { w.terminate(); } catch (e) {} }
   RVW = [];
   window.BGP_RV = null;
-  if (stay !== true) restartPool();
+  if (stay !== true) poolBack(true);
 }
+// (bg-anywhere, 12 December 2026) the background page's own close: its frame, its workers, its object
+function closeReviewBg() {
+  const f = $('rvFrameBg'); if (f) { if (f.contentWindow) htDrop(f.contentWindow); f.remove(); }
+  for (const w of RVWB) { try { w.terminate(); } catch (e) {} }
+  RVWB = []; RV_BG = null;
+}
+// The page that runs this qx (the quiz's Explain, or a background run's High), closed; stay: BG Play's engine left stopped
+function closeReviewOf(qx, stay) {
+  if (RV_BG && RV_BG.qx === qx) return closeReviewBg();
+  if ($('rvFrame') && window.BGP_RV && BGP_RV.qx === qx) closeReview(stay);
+}
+// (bg-anywhere, 12 December 2026) BG Play's engine back after a page closed or a run ended: started again only where a
+// page stopped it (a device that holds, once neither page is open) or it failed; a pool that was never stopped is left
+// alone, and when the user's page closed (user) what startPool's tail did is done here: the game goes on and Progress
+// is kicked.
+function poolBack(user) {
+  if (ENG.state === 'review') { if (!rvAnyOpen()) restartPool(); return; }
+  if (ENG.state === 'error') return restartPool();
+  if (user && ENG.state === 'ready' && ENG.pool) { drive(); if (window.PG) PG.kick(); }
+}
+// the end of a background run: its page closed if it is still there, then the engine as poolBack says
+function rvRunEnd() { closeReviewBg(); poolBack(false); }
 function restartPool() { if (ENG.weights) startPool().catch((err) => { ENG.state = 'error'; ENG.msg = 'The engine failed to restart: ' + (err.message || err); renderSide(); }); }
 
 // ------------------------------------------------------------- the menu
@@ -1670,14 +1730,14 @@ function renderMenu() {
     h += `<div class="field">Match length <span class="stepper">${btn('−', `setOpt('length', Math.max(1, S.set.length - 2))`)}<b>${S.set.length}</b>${btn('+', `setOpt('length', Math.min(25, S.set.length + 2))`)}</span></div>`;
     h += `<h4>Open Sage plays at</h4>${seg('ply', [[1, '1-ply'], [2, '2-ply'], [3, '3-ply'], [4, '4-ply']])}`;
     h += `<p class="muted small">Crawford rule on. The depth is fixed for the whole match.${inGame ? ' The game in progress is abandoned (not scored).' : ''}</p>`;
-    h += `<div class="row">${btn('Cancel', 'closeMenu()')}${btn(`Start a ${S.set.length}-point match`, 'closeMenu(); startMatch()', 'primary', ENG.state !== 'ready')}</div>`;
+    h += `<div class="row">${btn('Cancel', 'closeMenu()')}${btn(`Start a ${S.set.length}-point match`, 'closeMenu(); startMatch()', 'primary', !engFree())}</div>`;
     $('menu').innerHTML = h; return;
   }
   h += '<div class="mgrid"><section>';
   h += `<h4>Game</h4>${seg('type', [['cash', 'Cash'], ['match', 'Match']])}`;
   if (S.set.type === 'cash') h += `<div class="tograw">${tog('jacoby', 'Jacoby rule')}${tog('beavers', 'Beavers')}</div>`;
   else h += `<div class="field">Match length <span class="stepper">${btn('−', `setOpt('length', Math.max(1, S.set.length - 2))`)}<b>${S.set.length}</b>${btn('+', `setOpt('length', Math.min(25, S.set.length + 2))`)}</span></div>`;
-  h += `<div class="row">${S.set.type === 'cash' ? btn(S.sess ? 'New game' : 'Start', 'closeMenu(); startCash(false)', '', ENG.state !== 'ready') + btn('New session', 'closeMenu(); startCash(true)', '', ENG.state !== 'ready') : btn('New match', 'closeMenu(); startMatch()', '', ENG.state !== 'ready')}</div>`;
+  h += `<div class="row">${S.set.type === 'cash' ? btn(S.sess ? 'New game' : 'Start', 'closeMenu(); startCash(false)', '', !engFree()) + btn('New session', 'closeMenu(); startCash(true)', '', !engFree()) : btn('New match', 'closeMenu(); startMatch()', '', !engFree())}</div>`;
   if (inGame) h += `<p class="muted small">Starting a new game abandons the one in progress; it isn't scored.</p>`;
   h += `<h4>Open Sage plays at</h4>${seg('ply', [[1, '1-ply'], [2, '2-ply'], [3, '3-ply'], [4, '4-ply']])}`;
   h += `<p class="muted small">From the next ${S.set.type === 'match' ? 'match' : 'game'}. Your ER is always ${ER_PLY}-ply.</p>${tog('showBot', 'Show the plays Open Sage compared')}`;
