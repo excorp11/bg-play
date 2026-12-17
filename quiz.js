@@ -596,7 +596,7 @@
   // `time` "21:09"), where, link (a review's), secs, by (the writer as recorded: "Opus 5.5, effort high"), effort (a
   // review's), check (the verifier's record), checks / tier / old (an engine explanation's), method, rules, engine (what
   // the analysis was built on), replaced ({ kind, at, method, rules }) }. Returns the lines: [{ k, t }], k names the line.
-  const TILE_RULES = '2026-12-10.1', TILE_RULES_LABEL = 'pay now or pay later, the next-turn table, sets before rolls', TILE_RULES_AT = '2026-12-10T04:52:01Z';
+  const TILE_RULES = '2026-12-16.6', TILE_RULES_LABEL = 'step 7: the rules from the flaw reports (the structure table, tempo hits and blitzes, back games and a back game in prospect, too good, double now or wait, ace-point bear-offs, the gammon trade), source links, quiz Highs with no fixed question', TILE_RULES_AT = '2026-12-16T21:30:00Z';
   const STAMP_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const STAMP_KIND = { high: 'High', medium: 'Medium', quick: 'Quick explanation', review: 'Full game review', engine: 'Engine explanation', study: 'Reply study' };
   const STAMP_WAS = { high: 'the High', medium: 'the Medium', review: 'the full game review\'s section', engine: 'the engine explanation' };
@@ -843,6 +843,10 @@
   }
   const xScroll = () => setTimeout(() => { const el = $('bqX'); if (el) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, 60);
   const xOpp = (q) => (q.opp && !/^OpenSage-/.test(q.opp) ? q.opp : 'Open Sage');
+  // (step 7.4c, Difference 1 (b), the user's pick of 12 December) xExec no longer sends xQuestion or xQuestionMine: a quiz
+  // High is asked as the review page asks it (no fixed question; a question typed on the card still goes first; the
+  // quiz-play path keeps xContext, which names both plays). Both stay here as the wording the published BG Play sends,
+  // which the screen's before side copies (tests/screen: check 7 compares them word for word, mkcases.js reads them).
   const xQuestion = (q) => (q.k === 'M'
     ? `This position is from my Blunder Quiz: in the game I played ${q.p}, an error. Explain why the best play is better, and what I should look for at the table.`
     : `This position is from my Blunder Quiz: my cube action in the game (${q.p}) was an error. Explain the right action and why.`);
@@ -916,8 +920,8 @@
   // (2026-12-01, evening) a run's steps and its timeout on timers that keep time in a hidden window (app.js BGP_later): a
   // Proactive Analysis handed to a minimized PC must not wait a minute on each slowed page timer
   const later = (fn, ms) => (window.BGP_later ? BGP_later(fn, ms) : setTimeout(fn, ms)), unlater = (id) => (window.BGP_later ? BGP_later.clear(id) : clearTimeout(id));
-  // xo (step 8): { ask: a question typed on the card, sent in place of the quiz's own question (U2); cmp: the quiz play,
-  // explained in place of the game's (flaw report 8: the item's play, qx.context and its own question) }
+  // xo (step 8): { ask: a question typed on the card, the run's only question (U2; since step 7.4c no fixed question
+  // otherwise); cmp: the quiz play, explained in place of the game's (flaw report 8: the item's play and qx.context) }
   function xExec(q, mode, level, on = {}, xo = {}) {
     const ask = String((xo && xo.ask) || ''), cmp = q.k === 'M' ? String((xo && xo.cmp) || '') : '';
     const P = setup(q), X = xOf(q, xid(q, cmp)), job = { done: false, qx: null };
@@ -935,7 +939,7 @@
         try { if (job.qx.abort) job.qx.abort(); } catch (e) { /* the page is going anyway */ }
         close(); resolve({ stopped: true });
       };
-      job.qx = { mode, level, quick: cmp ? '' : (Q.xq[q.id] || {}).md || '', q: ask || (cmp ? xQuestionMine(q, cmp) : xQuestion(q)), prior, rollout: !!(q.ro && q.k !== 'M'), note: XNOTE, ...(cmp ? { context: xContext(q, cmp) } : {}),
+      job.qx = { mode, level, quick: cmp ? '' : (Q.xq[q.id] || {}).md || '', q: ask || '', prior, rollout: !!(q.ro && q.k !== 'M'), note: XNOTE, ...(cmp ? { context: xContext(q, cmp) } : {}),
         onStep: (m) => { if (!job.done && on.step) on.step(String(m || '')); },
         onText: (t) => { if (!job.done && on.text) on.text(String(t || '')); },
         onDone: (r0) => fin({ ok: true, r: JSON.parse(JSON.stringify(r0 || {})) }),
@@ -1266,14 +1270,63 @@
   // 4-3 never break across lines. Its text is escaped first: it's Claude's or a review's, never markup.
   function md(t) {
     const e = (x) => x.replace(/&/g, '&amp;').replace(/</g, '&lt;');
-    const inl = (x) => e(x).replace(/(^|[^\d])([1-6]-[1-6])(?!\d)/g, '$1<span class="nw">$2</span>').replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/(^|\s)\*(\S[^*]*?)\*(?=\s|$|[.,;:])/g, '$1<i>$2</i>');
+    const inl0 = (x) => e(x).replace(/(^|[^\d])([1-6]-[1-6])(?!\d)/g, '$1<span class="nw">$2</span>').replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/(^|\s)\*(\S[^*]*?)\*(?=\s|$|[.,;:])/g, '$1<i>$2</i>');
+    // (step 7.4c, part 3; as the analyzer page's md, step 7.3c, D) a markdown link [text](https://...) opens in a new tab:
+    // https only, its text and address escaped; a bare address, a javascript: or an http: link stays text
+    const inl = (x) => { const L = []; return inl0(x.replace(/\[([^[\]\n]+)\]\((https:\/\/[^\s()<>"']+)\)/g, (m, t, u) => `\u0002${L.push([t, u]) - 1}\u0002`))
+      .replace(/\u0002(\d+)\u0002/g, (m, k) => `<a href="${L[k][1].replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')}" target="_blank" rel="noopener">${inl0(L[k][0])}</a>`); };
     const cells = (line) => { let x = line.trim(); if (x.startsWith('|')) x = x.slice(1); if (x.endsWith('|') && !x.endsWith('\\|')) x = x.slice(0, -1); return x.split('|').map((c) => c.trim()); };
     const isSep = (line) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(line) && line.includes('-');
     const isRow = (line) => line.includes('|') && cells(line).length >= 2;
+    // (step 7.4c, part 3; a copy of the analyzer page's md, step 7.3d, rule 4: tests/build/test_md.js checks both draw the
+    // same grid) a ```rollgrid block kept in the text draws as the roll grid: the 1,296 sequences, the doubler's roll
+    // as the rows and the reply as the columns, one colour and letter for each group, and its legend with each block's count,
+    // counted from the cells. A block that doesn't parse, or doesn't add up to 36 by 36, stays a code block.
+    const rollGrid = (src) => {
+      let G; try { G = JSON.parse(src); } catch (e) { return null; }
+      const X = (x) => String(x).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      const okN = (a) => Array.isArray(a) && a.length && a.every((r) => Array.isArray(r) && typeof r[0] === 'string' && Number.isInteger(r[1]) && r[1] > 0) && a.reduce((s, r) => s + r[1], 0) === 36;
+      if (!G || G.v !== 1 || !okN(G.rows) || !okN(G.cols) || !Array.isArray(G.groups) || !Array.isArray(G.cells) || G.cells.length !== G.rows.length) return null;
+      const ks = new Set(); for (const g of G.groups) { if (!g || !/^[A-Z]$/.test(g.k) || ks.has(g.k) || typeof g.t !== 'string' || typeof g.s !== 'number') return null; ks.add(g.k); }
+      if (!G.cells.every((r) => typeof r === 'string' && r.length === G.cols.length && [...r].every((c) => ks.has(c)))) return null;
+      const GAIN = ['#6cc070', '#8fd3c7', '#a3c4f3', '#b5e48c', '#7fb7e6', '#c3e6a1'], LOSS = ['#f4a259', '#f07167', '#e9c46a', '#d4a5e8', '#f6bd8f', '#e39aa6'];
+      const col = {}, cnt = {}; let gi = 0, li = 0;
+      for (const g of G.groups) { col[g.k] = g.x ? '#bdbdbd' : g.s > 0 ? GAIN[gi++ % 6] : g.s < 0 ? LOSS[li++ % 6] : '#d9d9d9'; cnt[g.k] = 0; }
+      G.rows.forEach((r, i) => G.cols.forEach((c, j) => { cnt[G.cells[i][j]] += r[1] * c[1]; }));
+      const cs = 7, L = 118, T = 26, W = L + 36 * cs + 4, H = T + 36 * cs + 2, sg = (s) => (s > 0 ? '+' : s < 0 ? '\u2212' : '') + Math.abs(s);
+      let svg = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W * 1.25}px;display:block" role="img" aria-label="The roll grid: 1,296 sequences of Blue's roll (rows) and White's reply (columns)" font-family="sans-serif" font-size="8" fill="currentColor">`
+        + `<text x="${L}" y="9">White's reply (columns) \u2192</text><text x="2" y="${T - 3}">Blue's roll (rows) \u2193</text>`;
+      let y = T;
+      G.rows.forEach((r, i) => {
+        const lab = `${r[1]}: ${r[0]}`;
+        svg += `<text x="${L - 3}" y="${(y + r[1] * cs / 2 + 3).toFixed(1)}" text-anchor="end"><title>${X(lab)}</title>${X(lab.length > 26 ? lab.slice(0, 25) + '\u2026' : lab)}</text>`;
+        let x = L;
+        G.cols.forEach((c, j) => {
+          const k = G.cells[i][j], w = c[1] * cs, h = r[1] * cs, fs = Math.min(11, 0.85 * Math.min(w, h));
+          svg += `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${col[k]}" stroke="#333" stroke-width="0.5"><title>${X(`${k}: ${r[1]} x ${c[1]} = ${r[1] * c[1]} sequences`)}</title></rect>`
+            + `<text x="${(x + w / 2).toFixed(1)}" y="${(y + h / 2 + fs * 0.35).toFixed(1)}" font-size="${fs.toFixed(1)}" text-anchor="middle" fill="#111">${k}</text>`;
+          x += w;
+        });
+        y += r[1] * cs;
+      });
+      let x = L; G.cols.forEach((c) => { svg += `<text x="${(x + c[1] * cs / 2).toFixed(1)}" y="${T - 3}" text-anchor="middle">${c[1]}</text>`; x += c[1] * cs; });
+      svg += '</svg>';
+      const leg = G.groups.map((g) => `<tr><td style="padding:2px 6px 2px 0;vertical-align:top"><span style="display:inline-block;min-width:18px;text-align:center;border:1px solid #333;border-radius:3px;background:${col[g.k]};color:#111;font-weight:bold">${g.k}</span></td>`
+        + `<td style="padding:2px 6px 2px 0;vertical-align:top;white-space:nowrap">${cnt[g.k].toLocaleString('en-US')} of 1,296</td><td style="padding:2px 0;vertical-align:top">${X(g.t)}${g.x ? '' : ` (${sg(g.s)} points a sequence${Array.isArray(g.range) && g.range.length === 2 ? `, ${sg(+g.range[0])} to ${sg(+g.range[1])}` : ''})`}</td></tr>`).join('');
+      return `<div class="rollgrid" style="margin:8px 0">${svg}<table class="rollgrid-legend" style="border-collapse:collapse;font-size:0.9em;margin-top:4px"><tbody>${leg}</tbody></table>`
+        + `<div style="font-size:0.85em;opacity:0.8;margin-top:2px">Rows, top to bottom: ${G.rows.map((r) => X(`${r[1]}: ${r[0]}`)).join('; ')}. Columns, left to right: ${G.cols.map((c) => X(`${c[1]}: ${c[0]}`)).join('; ')}.</div></div>`;
+    };
     const lines = String(t || '').split('\n');
     let out = '', inList = false;
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
+      if (/^```rollgrid\s*$/.test(line.trim())) {
+        let j = i + 1; const body = [];
+        for (; j < lines.length && lines[j].trim() !== '```'; j++) body.push(lines[j]);
+        if (inList) { out += '</ul>'; inList = false; }
+        out += rollGrid(body.join('\n')) || `<pre class="code" style="white-space:pre-wrap;overflow-wrap:anywhere">${e([line, ...body, ...(j < lines.length ? [lines[j]] : [])].join('\n'))}</pre>`;
+        i = j; continue;
+      }
       if (isRow(line) && i + 1 < lines.length && isSep(lines[i + 1])) {
         if (inList) { out += '</ul>'; inList = false; }
         const head = cells(line), right = cells(lines[i + 1]).map((c) => /-:$/.test(c));
@@ -1480,6 +1533,12 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   const PA = { st: null, checked: false, run: null, end: null, chain: Promise.resolve(), inflight: 0, wl: null, req: null, rq: null, seen: new Map(), px: undefined, hi: undefined, no: null };
   const canon = (x) => (Array.isArray(x) ? `[${x.map(canon).join(',')}]` : x && typeof x === 'object' ? `{${Object.keys(x).sort().map((k) => JSON.stringify(k) + ':' + canon(x[k])).join(',')}}` : JSON.stringify(x === undefined ? null : x));
   const xHigh = (q) => { const X = xOf(q); return X.kind === 'review' || (X.kind === 'deeper' && (XRANK[X.level] || 2) >= 2); };
+  // (step 7.4c, R1 with K38) one stale test, for Proactive Analysis (R1) and the morning quiz's Highs alike: a kept High of
+  // the game's play (a quiz play's document, qexp/<id>~<slug>, is never read by xOf(q)) written before the tile's current
+  // rules, by the stamp's own test (its 'before' line); never a chat's High (where exactly "in a chat": H1's where names
+  // devices). H1-written and morning documents are ordinary Highs here. mhCur: a current High (a redo's skip).
+  const mhStale = (q) => { const X = xOf(q); return X.kind === 'deeper' && (XRANK[X.level] || 2) >= 2 && X.where !== 'in a chat' && stampLines(xStamp(X)).some((l) => l.k === 'before'); };
+  const mhCur = (q) => xHigh(q) && !mhStale(q);
   // the count and the button: the tile only, with the database and Claude, once every qexp document has been read
   // (Claude is asked for when the dialog opens, as On Demand does: review 2026-11-30, no call to sample at start-up)
   const paCan = () => TARGET === 'tile' && !!Q.db && !Q.xErr;
@@ -1538,8 +1597,11 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     const D = PA_SEED.d + m.reduce((a, r) => a + (r.w1 - r.w0), 0), P = PA_SEED.n + m.reduce((a, r) => a + r.done, 0);
     return { D, P, R: 1 + m.length, per: (D + 1) / P };
   }
-  // the positions of the focus without a High: largest cost first (blunders before errors), newest first among equals
-  const paTodo = () => pool().filter((q) => !xHigh(q)).sort((a, b) => r3(b.c) - r3(a.c) || (a.at < b.at ? 1 : a.at > b.at ? -1 : b.t - a.t));
+  // the positions of the focus without a High: largest cost first (blunders before errors), newest first among equals;
+  // (step 7.4c, R1) old: then the positions whose High was written before the current rules (mhStale), in the same order
+  const paOrder = (a, b) => r3(b.c) - r3(a.c) || (a.at < b.at ? 1 : a.at > b.at ? -1 : b.t - a.t);
+  const paOld = () => pool().filter(mhStale).sort(paOrder);
+  const paTodo = (old) => pool().filter((q) => !xHigh(q)).sort(paOrder).concat(old ? paOld() : []);
   const PA_STALE = 20 * 60000, paStale = (r) => !(Date.now() - Date.parse(r.upd || r.at || 0) <= PA_STALE);
   // a run going on on another device (review 2026-11-30): its notice instead of the button, and no run started here
   const paOther = () => { const st = paSt(), r = st.cur && st.runs.find((x) => x.id === st.cur); return r && !r.stopped && !PA.run && (r.dev !== paDev() || paSecond()) && !paStale(r) ? r : null; };
@@ -1549,15 +1611,16 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     if (!paCan()) return { line: '', btn: '', note: '' };
     if (!paLoaded()) return { line: `, counting those without 'high' explanation…`, btn: '', note: '' };
     const m = all.filter((q) => !xHigh(q)).length, c = paClosed(), o = paOther(), s = paRqState(), L = paLate();
+    const k = all.filter(mhStale).length, old = k ? `, ${k} with a High written before the current rules` : '';      // (step 7.4c, R1)
     // (2026-12-01, evening) a run asked for from here: where it stands, with Show (its overlay); another's run: its device's name
     const show = ' ' + btn('Show', 'BQ.paRqShow()', 'small').replace('<button', '<button id="bqPaShow"');
     if (s && s.ph !== 'ended') {
       const nm = esc(s.rq.toName || 'the other device'), r = s.run;
-      return { line: `, ${m} without 'high' explanation`, btn: ` <span class="muted" id="bqPaOther">${r ? `Proactive Analysis is running on ${nm}: ${(r.done || 0) + (r.failed || 0) + (r.skip || 0)} of ${r.asked} done.` : `Proactive Analysis sent to ${nm}: not started yet.`}</span>${show}`, note: '' };
+      return { line: `, ${m} without 'high' explanation${old}`, btn: ` <span class="muted" id="bqPaOther">${r ? `Proactive Analysis is running on ${nm}: ${(r.done || 0) + (r.failed || 0) + (r.skip || 0)} of ${r.asked} done.` : `Proactive Analysis sent to ${nm}: not started yet.`}</span>${show}`, note: '' };
     }
-    if (o) return { line: `, ${m} without 'high' explanation`, btn: ` <span class="muted" id="bqPaOther">Proactive Analysis is running on ${o.dev === paDev() && paSecond() ? esc(PA_OTHERWIN) : o.devName ? esc(o.devName) : 'another device'}: ${o.done + o.failed + (o.skip || 0)} of ${o.asked} done.</span>`, note: '' };
+    if (o) return { line: `, ${m} without 'high' explanation${old}`, btn: ` <span class="muted" id="bqPaOther">Proactive Analysis is running on ${o.dev === paDev() && paSecond() ? esc(PA_OTHERWIN) : o.devName ? esc(o.devName) : 'another device'}: ${o.done + o.failed + (o.skip || 0)} of ${o.asked} done.</span>`, note: '' };
     const sec = paSecond() ? ' <span class="muted" id="bqPaSecond">Proactive Analysis runs in the other BG Play window open on this device.</span> ' + btn('Use this window', "PG.soleTake('user')", 'small').replace('<button', '<button id="bqPaUse"') : '';     // (2026-12-02: no Proactive Analysis button; SPEC C2: Use this window)
-    return { line: `, ${m} without 'high' explanation`, btn: m && !PA.run ? sec || ' ' + btn('Proactive Analysis', 'BQ.paOpen()', 'small').replace('<button', '<button id="bqPaBtn"') : '',
+    return { line: `, ${m} without 'high' explanation${old}`, btn: (m || k) && !PA.run ? sec || ' ' + btn('Proactive Analysis', 'BQ.paOpen()', 'small').replace('<button', '<button id="bqPaBtn"') : '',
       note: c ? `<p class="small" id="bqPaClosed">The last Proactive Analysis stopped after ${c.done + c.failed} of ${c.asked} (the tile was closed). ${btn('Add the reading', 'BQ.paEndOpen()', 'small')}</p>`
         : L ? `<p class="small" id="bqPaLateNote">The last Proactive Analysis (on ${esc(L.devName || 'another device')}) finished: ${L.done} written, ${L.failed} failed. ${btn('Add the reading', 'BQ.paEndOpen()', 'small')}</p>` : '' };
   }
@@ -1581,9 +1644,10 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   function paOpen() {
     if (paRqState()) return paRqShow();          // a request of this device's is going on: its overlay
     if (!paCan() || !paLoaded() || PA.run || paOther() || paSecond()) return;
-    const todo = paTodo(), M = todo.length, N = pool().length; if (!M) return;
+    const M0 = paTodo().length, K = paOld().length, N = pool().length; if (!M0 && !K) return;
     const c = paCal(), el = paDlg(), ons = paOns();
-    const D = PA.dlg = { M, N, S: null, can: undefined, ons, on: paBest(ons) };
+    // (step 7.4c, R1) old: the stale Highs redone after the missing ones (on by itself only when none is missing)
+    const old = !M0, D = PA.dlg = { M: M0 + (old ? K : 0), M0, K, old, N, S: null, can: undefined, ons, on: paBest(ons) };
     const mine = +xSecs().high || 0, ago = (o) => [o.hi ? `about ${o.hi} s a position` : '', o.vis === 'off' ? 'in the background' : o.vis === 'on' ? 'on screen' : ''].filter(Boolean).join(', ');
     const radio = (v, label, note) => `<label class="bqpaon1"><input type="radio" name="bqPaOn" value="${esc(v)}"${D.on === v ? ' checked' : ''} onchange="BQ.paInput('bqPaOn')"><span><b>${esc(label)}</b>${note ? ` <span class="small muted">${esc(note)}</span>` : ''}</span></label>`;
     const choice = ons.length ? `<fieldset class="bqpaon" id="bqPaOn"><legend class="small">Run it on:</legend>${ons.map((o) => radio(o.id, o.name, ago(o))).join('')}${radio('', 'This device', `about ${mine || PA_SECS} s a position`)}</fieldset>` : '';
@@ -1593,8 +1657,9 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
       <p class="small" id="bqPaIntro">${paIntro(D)}</p>
       <label class="bqpaf"><span>Weekly usage used so far (%)</span><input id="bqPaW0" type="number" inputmode="decimal" min="0" max="100" step="1" oninput="BQ.paInput(this.id)"><span class="small muted">Claude's Settings › Usage, the weekly bar</span></label>
       <label class="bqpaf"><span>Weekly usage to allow for this run (%)</span><input id="bqPaAl" type="number" inputmode="decimal" min="0" max="100" step="1" oninput="BQ.paInput(this.id)"></label>
-      ${choice}
-      <div class="bqpaf" id="bqPaSug" hidden><span>Suggested: <b id="bqPaS"></b> positions</span><span class="bqpan"><input id="bqPaN" type="number" inputmode="numeric" min="1" max="${M}" step="1" oninput="BQ.paInput(this.id)" aria-label="Positions to analyse"> of ${M}</span></div>
+      ${choice}${K ? `<div class="bqpaf" id="bqPaOldRow"><label><input type="checkbox" id="bqPaOld"${old ? ' checked' : ''}${M0 ? '' : ' disabled'} onchange="BQ.paInput(this.id)"> Also redo the ${plural(K, 'High')} written before the current rules (${M0 ? 'after the missing ones' : 'none is missing'})</label>
+        <span>${btn('Copy 10 for the screen', 'BQ.paCopy10()', 'small').replace('<button', '<button id="bqPaCopy10"')} <span class="small muted">the first ${Math.min(10, K)}, with their kept texts, for BG Before and After</span></span></div>` : ''}
+      <div class="bqpaf" id="bqPaSug" hidden><span>Suggested: <b id="bqPaS"></b> positions</span><span class="bqpan"><input id="bqPaN" type="number" inputmode="numeric" min="1" max="${D.M}" step="1" oninput="BQ.paInput(this.id)" aria-label="Positions to analyse"> of <span id="bqPaM">${D.M}</span></span></div>
       <p class="small muted" id="bqPaBasis">From ${c.P} positions in ${plural(c.R, 'measured run')}: about ${c.per.toFixed(2)} of a weekly point each, counted carefully while runs are few.</p>
       <p class="small" id="bqPaTime" hidden></p>
       <p class="small" id="bqPaKeep">${paKeep(D)}</p>
@@ -1603,12 +1668,16 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     el.classList.add('open'); setTimeout(() => { const t = $('bqPaW0'); if (t && !el.contains(document.activeElement)) t.focus(); }, 50);
   }
   const paOnOf = (D) => (D && D.on ? D.ons.find((o) => o.id === D.on) || null : null);
-  const paIntro = (D) => { const o = paOnOf(D); return `${D.M} of the ${D.N} positions in this focus have no High explanation. Claude writes them one after another, ${o ? `on ${esc(o.name)}` : 'here in the tile'}, as the High button does, and keeps each for the quiz.`; };
+  const paIntro = (D) => { const o = paOnOf(D); return `${D.M0} of the ${D.N} positions in this focus have no High explanation${D.K ? `; ${D.K} have a High written before the current rules${D.old ? ', redone after them' : ''}` : ''}. Claude writes them one after another, ${o ? `on ${esc(o.name)}` : 'here in the tile'}, as the High button does, and keeps each for the quiz.`; };
   const paKeep = (D) => { const o = paOnOf(D); return o ? `${esc(o.name)} does the work: this device can be closed. ${esc(o.name)}'s tile must stay open.` : 'Keep this window open and on screen until it finishes.'; };
   // the fields as typed: the suggestion follows the two percentages; the number stays as the user changed it until they change
   function paInput(id) {
     const D = PA.dlg; if (!D) return;
     if (id === 'bqPaOn') { const r = document.querySelector('input[name="bqPaOn"]:checked'); D.on = r ? r.value : ''; $('bqPaIntro').innerHTML = paIntro(D); $('bqPaKeep').innerHTML = paKeep(D); }
+    if (id === 'bqPaOld') {        // (step 7.4c, R1) the stale Highs in or out: the number of positions follows
+      const x = $('bqPaOld'); D.old = !!(x && x.checked) || !D.M0; D.M = D.M0 + (D.old ? D.K : 0);
+      $('bqPaN').max = D.M; $('bqPaM').textContent = D.M; $('bqPaIntro').innerHTML = paIntro(D); D.S = null;
+    }
     const on = paOnOf(D);
     const w0 = paNum('bqPaW0'), al = paNum('bqPaAl'), c = paCal();
     let msg = '';
@@ -1635,8 +1704,22 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     if (D.can === false && !on) msg = 'Claude can\'t be reached from here.';       // (only this device's run needs Claude here)
     const go = both && nOk && (on ? true : D.can === true);
     $('bqPaMsg').textContent = msg; $('bqPaGo').disabled = !go;
-    D.v = go ? { w0, al, n, per: c.per, on: on ? { id: on.id, name: on.name } : null } : null;
+    D.v = go ? { w0, al, n, per: c.per, on: on ? { id: on.id, name: on.name } : null, old: !!D.old } : null;
   }
+  // (step 7.4c, R1) "Copy 10 for the screen": the first 10 stale Highs in Proactive Analysis's order, each with its XGID,
+  // the game's play or cube action, its cost, the kept text and its stamp (stampLines: the two-device where included), as
+  // one packet for BG Before and After (it can't read BG Play's database): first line BGPLAY-R1 v1
+  function paTen() {
+    const L = paOld().slice(0, 10), out = [`BGPLAY-R1 v1`, `${L.length} kept Highs written before the tile's current rules (${TILE_RULES}), largest cost first, for BG Before and After: before = the kept text, after = a new High on the quiz path.`];
+    L.forEach((q, i) => {
+      const X = xOf(q), P = setup(q);
+      out.push('', `=== ${i + 1} of ${L.length}: ${q.id}`, `XGID=${String(q.x).replace(/^XGID=/, '')}`,
+        `${q.k === 'M' ? 'Played' : 'Cube action'}: ${q.p} (${costTxt(q.c)}), turn ${q.t}, ${P.rules.type === 'match' ? `${P.rules.length}-point match` : 'cash game'} vs ${xOpp(q)}`,
+        `Stamp: ${stampLines(xStamp(X)).map((l) => l.t).join(' | ')}`, 'Kept text:', String(X.md || ''));
+    });
+    return out.join('\n');
+  }
+  function paCopy10() { const t = paTen(); return paOld().length ? xCopyText(t) : toast('No High written before the current rules in this focus'); }
   function paClose() { const el = $('bqPa'); if (el) el.classList.remove('open'); PA.dlg = null; PA.endFor = null; paint(); }
   // a screen wake lock for the run (released by the browser when the tile is hidden: asked again when it's back)
   async function paLock() { try { if (PA.run && navigator.wakeLock && !PA.wl) { PA.wl = await navigator.wakeLock.request('screen'); PA.wl.addEventListener('release', () => { PA.wl = null; }); } } catch (e) { PA.wl = null; } }
@@ -1644,13 +1727,13 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && PA.run) paLock(); });
   async function paStart() {
     const D = PA.dlg; if (!D || !D.v || PA.run || paOther() || paRqState()) return;
-    const { w0, al, n, per, on } = D.v, list = paTodo().slice(0, n);
+    const { w0, al, n, per, on, old } = D.v, list = paTodo(old).slice(0, n), redo = list.filter(mhStale).map((q) => q.id);     // (step 7.4c, R1)
     if (on && (H1 || H1go)) return toast('One moment: an analysis sent to a computer is still going');     // (step 8, H1: one request at a time)
-    if (on) { paClose(); return paSend(list, { w0, al, per }, on); }      // (2026-12-01, evening) another device does the work
+    if (on) { paClose(); return paSend(list, { w0, al, per, redo }, on); }      // (2026-12-01, evening) another device does the work
     if (!paHere()) return;
     if (!ENG.weights || typeof showReview !== 'function') return toast('The engine is still loading');
     paClose();
-    return paRun(list, { w0, al, per });
+    return paRun(list, { w0, al, per, redo });
   }
   // (bg-anywhere, 12 December 2026) whether a Proactive Analysis can start here now (it runs on the background page): on a
   // device that never holds, unless an H1 for another device is being written (the morning Highs give way, in paRun);
@@ -1697,8 +1780,9 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   // and stops quietly, writing nothing more, when the requester has closed it (3.5: it went silent).
   async function paRun(list, o) {
     if (!paSole()) return toast('Proactive Analysis runs in the other BG Play window open on this device.', 4000);     // (2026-12-02: defence)
-    const st = paSt(), id = 'pa-' + Date.now().toString(36), rq = o.rq || null;
+    const st = paSt(), id = 'pa-' + Date.now().toString(36), rq = o.rq || null, redo = new Set(Array.isArray(o.redo) ? o.redo : []);
     const rec = { id, at: new Date().toISOString(), end: '', dev: paDev(), asked: list.length, done: 0, failed: 0, stopped: '', secs: 0, w0: o.w0, allow: o.al, w1: null, per: Math.round(o.per * 1e4) / 1e4 };
+    if (redo.size) rec.redo = redo.size;              // (step 7.4c, R1) how many of the asked were redos of stale Highs
     if (rq) { const me = PG.dev(); Object.assign(rec, { req: rq.id, for: rq.from, forName: rq.fromName || '', devId: me.id, devName: me.name || '', skip: 0 }); }
     rec.upd = rec.at; st.runs.push(rec); st.cur = id; paSave();
     const R = PA.run = { rec, list, i: 0, skipped: 0, q: null, step: '', t0: Date.now(), job: null, stop: false, rq, chkAt: Date.now() };
@@ -1714,7 +1798,8 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
         if (R.stop || R.quiet) break;
         R.q = q; R.step = 'Starting…'; R.tq = Date.now(); paOvPaint();
         if (rq) await xReread(q);
-        if (xHigh(q)) { R.skipped++; if (rq) rec.skip = R.skipped; R.i++; paSave(); paX(R); continue; }       // a High made meanwhile (by hand, or another device)
+        // a High made meanwhile (by hand, or another device); (step 7.4c, R1) a redo: only a current one (mhCur)
+        if (redo.has(q.id) ? mhCur(q) : xHigh(q)) { R.skipped++; if (rq) rec.skip = R.skipped; R.i++; paSave(); paX(R); continue; }
         // the requester's word before anything is kept
         const res = await hiOne(q, R, { paint: paOvPaint, after: (v) => (!v.stopped && !R.stop && rq ? paCheck(R) : null), extra: { batch: id } });
         if (res === 'stopped') break;                                     // Stop: nothing kept for the position in hand
@@ -1903,7 +1988,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
         const list = ids.map((x) => m.get(x)).filter(Boolean);
         if (rq.one) return h1Take(rq, list);         // (step 8, H1) one Medium or High from a phone
         if (rq.mq) return mhTake(rq, list);          // (U5+) the morning quiz's Highs: no dialog, no end question
-        paRun(list, { w0: +rq.w0 || 0, al: +rq.allow || 0, per: +rq.per || 0, rq });
+        paRun(list, { w0: +rq.w0 || 0, al: +rq.allow || 0, per: +rq.per || 0, rq, redo: Array.isArray(rq.redo) ? rq.redo : [] });
       } catch (e) { Q.err = 'Taking the Proactive Analysis: ' + ((e && (e.code || e.message)) || e); }
     })().finally(() => { PA.taking = null; }));
   }
@@ -1928,7 +2013,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   function paSend(list, o, on) {
     const me = PG.dev(), at = new Date().toISOString();
     const rq = { v: 1, kind: 'proactive-request', id: 'rq-' + Date.now().toString(36), at, upd: at, from: me.id, fromName: me.name || '', to: on.id, toName: on.name || '', ids: list.map((q) => q.id),
-      w0: o.w0, allow: o.al, per: Math.round(o.per * 1e4) / 1e4, state: 'open' };
+      w0: o.w0, allow: o.al, per: Math.round(o.per * 1e4) / 1e4, state: 'open', ...(o.redo && o.redo.length ? { redo: o.redo.slice() } : {}) };     // (step 7.4c, R1: the redo ids)
     paReqPut(rq); PG.setX('pa', { req: rq.id, to: on.id }); PA.rqX = true;
     PA.rq = { id: rq.id, show: true }; paRqShow();
   }
@@ -2017,7 +2102,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     if (PA.run || !paHere()) return;
     if (!ENG.weights || typeof showReview !== 'function') return toast('The engine is still loading');
     const m = new Map(questions().map((q) => [q.id, q])), list = (rq.ids || []).map((x) => m.get(x)).filter(Boolean);
-    return paRun(list, { w0: +rq.w0 || 0, al: +rq.allow || 0, per: +rq.per || 0 });
+    return paRun(list, { w0: +rq.w0 || 0, al: +rq.allow || 0, per: +rq.per || 0, redo: Array.isArray(rq.redo) ? rq.redo : [] });
   }
   // a run asked for from here that ended while this tile was closed, with no reading and not dismissed (the focus panel)
   const paLate = () => { const me = paMe(); if (!me || PA.run || PA.end) return null; const r = paSt().runs.filter((x) => x && x.for === me).slice(-1)[0]; return r && r.end && r.w1 == null && !r.ack ? r : null; };     // (a run closed by its own reload: paClosed's notice)
@@ -2328,8 +2413,11 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   // section 3) and its advice (morning-advice.json, the library researched on the web). One document, qexp/_morning. A
   // new one is due at the first 10 pm Central after the last was made and reviewed (its essay opened and its questions
   // answered once): the computer's open tile makes it on the clock, else the chip's first tap does.
-  const MQ_PICKS = 5, MQ_TOP = 4, MQ_POS = 20, MQ_FRESH = 5 * 60000, MQ_HIST = 5, MQ_TZ = 'America/Chicago', MQ_HOUR = 22, MQ_NONE = 30 * 60000;
+  const MQ_PICKS = 5, MQ_TOP = 4, MQ_POS = 40, MQ_FRESH = 5 * 60000, MQ_HIST = 5, MQ_TZ = 'America/Chicago', MQ_HOUR = 22, MQ_NONE = 30 * 60000;
   const MQ_MODEL = { model: 'claude-opus-5-5', effort: 'high', modelTier: 'complex' };          // review.js DEEP_MODEL, at high effort
+  // (step 7.4c, fix B) the check of the picks' theme: a cheaper tier than the essay's, review.js QUICK_MODEL's (the
+  // platform's default model); up to MQ_CAND candidates checked beside the picks
+  const MQ_CHK_MODEL = { modelTier: 'default' }, MQ_CAND = 5;
   const MQ = { doc: undefined, run: null, msg: '', busy: false, open: false, rules: '', advice: null, loading: null, ticking: false, noneAt: 0 };
   const MQ_RETRY = +window.BGP_MQ_RETRY || 5 * 60000;     // (bg-anywhere: a failed sample or sources load on the clock, tried again)
   // (bg-anywhere) the status record's x.mq: written only when it changes (PG.setX writes only a change)
@@ -2377,20 +2465,81 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     const T = mqTheme(rank, hist);
     const P = { window: { n: W.n, from: W.from, to: W.to }, lost: W.lost, ids: qs.map((q) => q.id), sums, all, rank, theme: T.theme, skip: T.skip, picks: [], fill: [], by };
     if (!T.theme) return P;
-    const day = today(), per = {}, picks = [];
-    const ok = (q) => { if (retired(q.id)) return false; const s = stOf(q.id); if (s && s.lastDay === day && s.lastOk === true) return false; return (per[q.rec] || 0) < 2; };
-    for (const th of [T.theme, ...rank.filter((t) => t !== T.theme && !(T.skip && t === 'cube'))]) {
-      if (picks.length >= MQ_PICKS) break;
-      const got = [];
-      for (const q of by[th].slice().sort((a, b) => b.c - a.c || (a.id < b.id ? -1 : 1))) {
-        if (picks.length >= MQ_PICKS) break;
-        if (!ok(q)) continue;
-        per[q.rec] = (per[q.rec] || 0) + 1; picks.push(q); got.push(q.id);
-      }
-      if (th !== T.theme && got.length) P.fill.push({ theme: th, ids: got });
-    }
-    P.picks = picks.map((q) => q.id);
+    const S = mqSelect(P, MQ_PICKS);
+    P.picks = S.picks; P.fill = S.fill;
     return P;
+  }
+  // The picks in mqPlan's order: the theme of the day's mistakes largest first, then the next themes in the ranking (the
+  // fill); not mastered, not answered right today, at most 2 from one game. n: how many; skip(q, th) (fix B): left out.
+  // Returns { picks, fill, of: id -> the theme it was taken under }.
+  const mqThemes = (P) => [P.theme, ...P.rank.filter((t) => t !== P.theme && !(P.skip && t === 'cube'))];
+  function mqSelect(P, n, skip) {
+    const day = today(), per = {}, picks = [], fill = [], of = {};
+    const ok = (q, th) => { if (skip && skip(q, th)) return false; if (retired(q.id)) return false; const s = stOf(q.id); if (s && s.lastDay === day && s.lastOk === true) return false; return (per[q.rec] || 0) < 2; };
+    for (const th of mqThemes(P)) {
+      if (picks.length >= n) break;
+      const got = [];
+      for (const q of (P.by[th] || []).slice().sort((a, b) => b.c - a.c || (a.id < b.id ? -1 : 1))) {
+        if (picks.length >= n) break;
+        if (!ok(q, th)) continue;
+        per[q.rec] = (per[q.rec] || 0) + 1; picks.push(q.id); got.push(q.id); of[q.id] = th;
+      }
+      if (th !== P.theme && got.length) fill.push({ theme: th, ids: got });
+    }
+    return { picks, fill, of };
+  }
+  // (step 7.4c, fix B; claude/morning-pick-theme-bug-2026-12-14.md) one short Claude call before the essay checks that
+  // each pick fits the theme it was taken under (a fill pick its own fill theme), with up to MQ_CAND candidates in the
+  // order mqPlan would take them next; a misfit is swapped for the next candidate that fits, and when none is left the fill
+  // from the next theme works as before (mqSelect again: the order of cost, 2 a game). Resolves to
+  // { chk, swapped, chkSecs, chkModel } and changes P (picks, fill, bad: the misfits, left out of the essay's list). A
+  // failed call, or one with no JSON: the picks stand and chk records why.
+  function mqCheckPrompt(P, ids, of) {
+    const byId = new Map(questions().map((q) => [q.id, q])), ths = [...new Set(ids.map((id) => of[id]))];
+    return `You check the picks of a backgammon player's morning quiz (the BG Play tile) before its lesson is written.
+The quiz files each mistake under a theme by a rough rule from the boards (what the best play does that the player's play didn't), which agrees with a careful reading about two times in three. For each position below, say whether the decision is really about the theme named on its line: would a lesson on that theme teach what the player got wrong here? If not, name the theme it fits.
+
+# The themes to check against, with the project's habit for each ("At the table")
+${ths.map((t) => `- ${t}: ${themeName(t)}. At the table: ${mqTable(t) || '(none)'}`).join('\n')}
+
+# The theme keys you may answer with
+${THEMES.map(([k, n]) => `${k} (${n})`).join(', ')}
+
+# The positions
+Each line: the id, the theme to check it against, then the position as BG Play's XGID (the side on roll is Blue, the player, for a checker play or a double; for a take decision White, who doubled, is on roll), the game, the turn, the roll, Blue's play, the best play and the engine's top 3.
+${ids.map((id) => `- id ${id}; check against: ${themeName(of[id])} (${of[id]}). ${mqLine(byId.get(id)).replace(/^- /, '')}`).join('\n')}
+
+# Answer
+JSON only, one entry for every id above: {"<id>": {"fits": true}, "<id>": {"fits": false, "theme": "<key>"}}`;
+  }
+  async function mqCheck(P, sample) {
+    const t0 = Date.now(), W = mqSelect(P, MQ_PICKS + MQ_CAND), ids = W.picks;       // the picks, then the candidates
+    const out = { chk: null, swapped: [], chkSecs: 0, chkModel: MQ_CHK_MODEL.modelTier };
+    let r = null, why = '';
+    try { r = await sample(mqCheckPrompt(P, ids, W.of), { ...MQ_CHK_MODEL }); } catch (e) { why = String((e && e.message) || e || 'It stopped'); }
+    out.chkSecs = Math.round((Date.now() - t0) / 1000);
+    let J = null;
+    if (!why) { const t = String((r && r.text) || ''), i = t.indexOf('{'), j = t.lastIndexOf('}'); try { J = i >= 0 && j > i ? JSON.parse(t.slice(i, j + 1)) : null; } catch (e) { J = null; } if (!J || typeof J !== 'object' || Array.isArray(J)) why = 'no JSON in the answer'; }
+    if (why) { out.chk = { failed: why }; return out; }
+    if (r && r.modelApplied) out.chkModel = String(r.modelApplied);
+    const res = {}, bad = new Set();
+    for (const id of ids) {
+      const a = J[id]; if (!a || typeof a !== 'object') continue;                  // not answered: taken as it is
+      const fits = a.fits !== false && a.fits !== 'no';
+      res[id] = fits ? { fits: true, th: W.of[id] } : { fits: false, th: W.of[id], theme: THEMES.some((t) => t[0] === a.theme) ? a.theme : 'other' };
+      if (!fits) bad.add(id);
+    }
+    out.chk = { res };
+    if (bad.size) {
+      // a misfit out; in the themes the check reached, only what it checked (the next candidate that fits); after them, the
+      // fill as before (unchecked)
+      const ths = mqThemes(P), last = Math.max(...ids.map((id) => ths.indexOf(W.of[id])));
+      const S = mqSelect(P, MQ_PICKS, (q, th) => (W.of[q.id] ? bad.has(q.id) : ths.indexOf(th) <= last));
+      out.swapped = P.picks.filter((id) => !S.picks.includes(id));
+      P.picks = S.picks; P.fill = S.fill;
+    }
+    P.bad = bad;
+    return out;
   }
   // The sources the essay is given: the themes' "At the table" lines (pa/rules.md, section 3) and the advice library.
   function mqLoad() {
@@ -2428,8 +2577,11 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     const th = P.theme, name = themeName(th), adv = mqAdvice(th), byId = new Map(questions().map((q) => [q.id, q]));
     const fillOf = new Map(); for (const f of P.fill) for (const id of f.ids) fillOf.set(id, f.theme);
     const mark = new Map(P.picks.map((id, i) => [id, fillOf.has(id) ? `Pick ${i + 1}, fill from ${themeName(fillOf.get(id))}` : `Pick ${i + 1}`]));
-    const own = (P.by[th] || []).slice().sort((a, b) => b.c - a.c).slice(0, MQ_POS);
+    // (step 7.4c) every mistake of the theme in the window, misfits found by the check left out (fix B), up to MQ_POS (change 2)
+    const all = (P.by[th] || []).filter((q) => !(P.bad && P.bad.has(q.id))).sort((a, b) => b.c - a.c), own = all.slice(0, MQ_POS);
+    const blun = (qs) => qs.filter((q) => q.c >= BLUN - 1e-9).length, nAll = P.all.reduce((a, t) => a + (P.by[t] || []).length, 0);
     const list = own.concat(P.picks.map((id) => byId.get(id)).filter((q) => q && !own.includes(q)));
+    const srcs = adv && Array.isArray(adv.sources) ? adv.sources.filter((x) => x && /^https:\/\//.test(String(x.url || ''))) : [];
     const ranks = P.all.map((t, i) => { const qs = P.by[t] || [], bl = qs.filter((q) => q.c >= BLUN - 1e-9).length; return `${i + 1}. ${themeName(t)}${t === 'other' ? ' (no theme found)' : ''}: ${plural(qs.length, 'mistake')}, ${bl} of them blunders`; });
     const fills = P.fill.map((f) => `${plural(f.ids.length, 'pick')} from ${themeName(f.theme)} (${f.ids.map((id) => mark.get(id).split(',')[0]).join(', ')})`);
     return `You write the morning lesson of a backgammon player's Blunder Quiz (the BG Play tile), in markdown.
@@ -2440,30 +2592,32 @@ Of the player's recent mistakes, this theme lost the most equity among those not
 ## "At the table" for ${name} (the project's habit for this theme)
 ${mqTable(th) || '(none)'}
 
-## Advice on ${name} (the project's library, researched on the web; for you only)
-Follow the spirit of its sources; don't quote it, and don't name or link its sources.
+## Advice on ${name} (the project's library, researched on the web)
 ${adv ? adv.text : '(none)'}
+
+## Its sources (the only ones you may name or link)
+${srcs.length ? srcs.map((x) => `- [${String(x.title).replace(/[[\]]/g, '')}](${x.url}): ${x.author}${x.year ? `, ${x.year}` : ''}`).join('\n') : '(none)'}
 
 # The player's last ${P.window.n} decisions (${String(P.window.from).slice(0, 10)} to ${String(P.window.to).slice(0, 10)}): errors and blunders by theme, ranked by the equity they lost
 ${ranks.join('\n')}
 
 # The positions
-Each line: the position as BG Play's XGID (the side on roll is Blue, the player, for a checker play or a double; for a take decision White, who doubled, is on roll), the game's date, the game, the turn, the roll, Blue's play, the best play and the engine's top 3. Marked **[Pick k]**: the ${plural(P.picks.length, 'question')} of today's quiz, which the player answers after reading this lesson. ${fills.length ? `Marked "fill": ${fills.join('; ')}, taken because ${name} had fewer than ${MQ_PICKS} questions left to give (not mastered, not answered right today, at most 2 from one game).` : ''} Unmarked: ${name}'s other mistakes in the window, for the pattern.
+Each line: the position as BG Play's XGID (the side on roll is Blue, the player, for a checker play or a double; for a take decision White, who doubled, is on roll), the game's date, the game, the turn, the roll, Blue's play, the best play and the engine's top 3. Marked **[Pick k]**: the ${plural(P.picks.length, 'question')} of today's quiz, which the player answers after reading this lesson. ${fills.length ? `Marked "fill": ${fills.join('; ')}, taken because ${name} had fewer than ${MQ_PICKS} questions left to give (not mastered, not answered right today, at most 2 from one game).` : ''} ${name}'s mistakes in the window: ${all.length} (${blun(all)} of them blunders), of the player's ${nAll} errors and blunders in the last ${P.window.n} decisions; ${all.length > own.length ? `the ${own.length} costliest are listed (the other ${all.length - own.length} are like them)` : 'all are listed'}, marked or not.
 ${list.map((q) => mqLine(q, mark.get(q.id))).join('\n')}
 
 # Write the lesson
 800 to 1,200 words of markdown, under three headings (##):
-1. **The pattern**: what goes wrong in these mistakes, with the positions as examples (named by date and turn).
-2. **How to judge it at the table**: how to judge this kind of decision during a game, as counts and checks a player can make, building on the "At the table" line.
+1. **The pattern**: the causes of these mistakes, as counts the player can follow without the boards: group ${name}'s ${all.length} mistakes by cause and write lines such as "x of your ${all.length} mistakes in this theme (z of them blunders) came from ...", then explain each cause in general terms; where it helps, set the theme against the whole window ("this theme holds ${all.length} of your ${nAll} errors and blunders in the last ${P.window.n} decisions"). Only counts you can make from the list above. No dates, turns, rolls, plays or roll counts in this section, and no single position; write "your" here as the player would ("your mistakes"), not the colours.
+2. **How to judge it at the table**: how to judge this kind of decision during a game, as counts and checks a player can make, building on the "At the table" line and the advice above. Name the teacher behind each point and link the source as a markdown link, [title](address), using as many of the sources listed above as fit; at most one short phrase quoted from a source; no source or link that is not in that list. End the section with a short "Sources" list of the ones you used, as markdown links.
 3. **Today's ${plural(P.picks.length, 'question')}**: one short line on each pick, in order, on what to look for, without giving away the best play.${fills.length ? ' Say which picks come from the fill, and from which theme.' : ''}
 Rules:
-- Counts of rolls only ("11 of Blue's 36 rolls"): no percentages, no equity or cost figures, no chances of winning or of a gammon, in figures or in words. Give only counts you can check on the boards given; never "every roll" unless it is 36 of 36.
-- Call the players by their checker colours, Blue and White; Blue is the player: add "(you)" at the first mention ("Blue (you)"), then the colour alone. Never a bare "you", "I" or "the opponent". Write rolls high die first (4-1, not 1-4).
+- Counts of rolls only in sections 2 and 3 ("11 of Blue's 36 rolls"): no percentages, no equity or cost figures, no chances of winning or of a gammon, in figures or in words. Give only counts you can check on the boards given; never "every roll" unless it is 36 of 36.
+- In sections 2 and 3, call the players by their checker colours, Blue and White; Blue is the player: add "(you)" at the first mention ("Blue (you)"), then the colour alone. Never a bare "you", "I" or "the opponent". Write rolls high die first (4-1, not 1-4).
 - Who is on roll, every time: whenever a position is brought up, say who is on roll and what is being decided, by colour: "Blue (you) on roll with 6-1"; "Blue on roll, deciding whether to double"; "White has doubled; Blue to take or pass".
 - Whose rolls, every time: every count names the side whose rolls they are and the turn they are rolled on: "White's 11 entering rolls on White's next turn"; "Blue's 27 hitting rolls this turn". Never a bare count such as "count the hitting rolls" or "11 rolls hit".
 - The colours stay as given throughout: Blue is always the player and White the other side; never "you" alone for Blue, and never a colour whose side the reader has to guess.
 - Bad: "Count the 11 rolls with a 5 that enter and hit." Good: "White has doubled and Blue must take or pass: on White's next turn, White's 11 rolls containing a 5 enter and hit."
-- If some positions look misfiled under ${name}, you may say so in one sentence.
+- If some positions still look misfiled under ${name}, you may say so in one sentence at the end of section 3, not in "The pattern".
 - Answer with the lesson only.`;
   }
   // the document: written by this page (the newest state at once), and as the listener has it
@@ -2535,12 +2689,16 @@ Rules:
     const me = PG.dev(), t0 = mqNow(), r3s = {}; for (const [k, v] of Object.entries(P.sums)) r3s[k] = r3(v);
     const base = { v: 1, kind: 'morning', at: t0, upd: t0, by: { id: String(me.id || ''), name: String(me.name || '') }, src, window: P.window, theme: P.theme, fill: P.fill,
       sums: r3s, md: '', picks: P.picks, opened: 0, ans: {}, reviewed: 0, hist };
-    const prompt = mqPrompt(P);
-    MQ.run = { at: t0, t0: Date.now(), src }; MQ.failAt = 0; mqX(null);
+    MQ.run = { at: t0, t0: Date.now(), src, step: 'check' }; MQ.failAt = 0; mqX(null);
     mqPut({ ...base, state: 'making' });
+    // (step 7.4c, fix B) the picks' theme checked, misfits swapped; the essay is told the picks after the swap
+    const K = await mqCheck(P, sample);
+    Object.assign(base, { fill: P.fill, picks: P.picks, chk: K.chk, swapped: K.swapped, chkSecs: K.chkSecs, chkModel: K.chkModel });
+    const prompt = mqPrompt(P);
+    MQ.run.step = 'essay'; MQ.run.t1 = Date.now();
     let r = null, why = '';
     try { r = await sample(prompt, { ...MQ_MODEL }); if (!r || !String(r.text || '').trim()) why = 'Claude returned no text'; } catch (e) { why = e && e.code === 'not_granted' ? 'Claude isn\'t allowed here' : String((e && e.message) || e || 'It stopped'); if (e && e.code === 'not_granted') pxVeto('refused'); }
-    const secs = Math.round((Date.now() - MQ.run.t0) / 1000); MQ.run = null;
+    const secs = Math.round((Date.now() - (MQ.run.t1 || MQ.run.t0)) / 1000); MQ.run = null;       // (the essay's own seconds; the check's are chkSecs)
     if (why) { await mqPut({ ...base, state: 'failed', why, secs, upd: mqNow() }); return; }
     const qk = new Map(questions().map((q) => [q.id, q.k])), cube = P.picks.some((id) => qk.get(id) !== 'M');
     await mqPut({ ...base, state: 'done', md: String(r.text), model: r.modelApplied || null, secs, upd: mqNow(), hist: [{ theme: P.theme, cube, at: t0 }, ...hist].slice(0, MQ_HIST) });
@@ -2574,12 +2732,20 @@ Rules:
     mhYield();
   }
   function mqLeave() { if (!Q.F) return; Q.F.mq = null; saveF(); mqPaint(); paint(); if (Q.open && !$('bqOv')?.classList.contains('open')) next(true); }
+  // (step 7.4c, change 1) the essay with its third section, "Today's questions", folded in a closed <details> (no
+  // spoilers before the questions); an essay without that heading is shown whole. Its state is kept across repaints.
+  function mqMd(d) {
+    const t = String(d.md || ''), m = /^##\s+Today['\u2019]s\b.*$/m.exec(t);
+    if (!m) return md(t);
+    if (MQ.qsAt !== d.at) { MQ.qsAt = d.at; MQ.qsOpen = false; }
+    return md(t.slice(0, m.index)) + `<details id="bqMqQs" class="bqmqqs"${MQ.qsOpen ? ' open' : ''} ontoggle="BQ._mqQs(this.open)"><summary>Show today's questions (hints)</summary>${md(t.slice(m.index))}</details>`;
+  }
   function mqPaint() {
     const el = $('bqMq'); if (!el || !el.classList.contains('open')) return;
     const d = MQ.doc, now = mqNow(), F = Q.F || DEF;
     let h = '<div class="bqodbox bqmq"><h3>Morning quiz</h3>';
     if (MQ.busy) h += '<p class="small muted">Looking for today\'s…</p>';
-    else if (MQ.run) h += `<div class="status run" id="bqMqRun">Writing your morning lesson · ${Math.round((Date.now() - MQ.run.t0) / 1000)} s</div><p class="small muted">One Claude call (Opus 5.5, high effort), usually 1 to 2 minutes. Keep this window open.</p>`;
+    else if (MQ.run) h += `<div class="status run" id="bqMqRun">Writing your morning lesson${MQ.run.step === 'check' ? ' (checking the picks\' theme)' : ''} · ${Math.round((Date.now() - MQ.run.t0) / 1000)} s</div><p class="small muted">One Claude call (Opus 5.5, high effort), usually 1 to 2 minutes. Keep this window open.</p>`;
     else if (d && d.state === 'making' && now - (+d.upd || 0) < MQ_FRESH) h += `<p class="status run" id="bqMqElse">Being written on ${esc((d.by && d.by.name) || 'another device')} · ${Math.max(0, Math.round((now - (+d.at || now)) / 1000))} s</p><p class="small muted">It appears here when it is done.</p>`;
     else if (MQ.msg) h += `<p class="small" id="bqMqMsg">${esc(MQ.msg)}</p>`;
     else if (d && d.state === 'failed') h += `<p class="small bad" id="bqMqFail">The morning lesson could not be written: ${esc(d.why || 'it stopped')}.</p>`;
@@ -2587,7 +2753,7 @@ Rules:
       const n = mqPicked(d).length, k = mqPicked(d).filter((id) => mqDone(d, id)).length, fill = (d.fill || []).map((f) => `${f.ids.length} from ${themeName(f.theme)}`);
       h += `<div class="small muted" id="bqMqHead">Theme: <b>${esc(themeName(d.theme))}</b> · ${esc(stampWhen(new Date(+d.at).toISOString()))}${d.src === 'overnight' ? ` · written overnight on ${esc((d.by && d.by.name) || 'a computer')}` : ''} · ${plural(n, 'question')}${fill.length ? ` (${esc(fill.join(', '))}: the fill)` : ''} · ${k} of ${n} answered</div>`;
       const hl = mhLine(d); if (hl) h += `<div class="small${MH.run && MH.run.at === d.at ? ' status run' : ''}" id="bqMqHi">${esc(hl)}</div>`;      // (U5+)
-      h += `<div class="bqx"><div class="md" id="bqMqMd">${md(d.md)}</div></div>`;
+      h += `<div class="bqx"><div class="md" id="bqMqMd">${mqMd(d)}</div></div>`;
       if (d.reviewed) h += `<p class="small good" id="bqMqNext">Reviewed. ${now >= mqDue(d) ? 'A new one can be made now: tap Morning quiz again.' : `The next one comes after 10 pm Central (${esc(stampWhen(new Date(mqDue(d)).toISOString()))}).`}</p>`;
     }
     const can = !MQ.busy && !MQ.run && d && d.state === 'done' && mqPicked(d).length;
@@ -2639,9 +2805,7 @@ Rules:
   const MQ_HI_FRESH = +window.BGP_MQ_HI_FRESH || MQ_FRESH, MQ_HI_BEAT = +window.BGP_MQ_HI_BEAT || 60000, MQ_HI_WAIT = 5 * 60000;
   const MH = { run: null, rq: null, going: false, wait: 0, beat: 0, chain: null, stepping: false, fell: '' };
   const mhOff = () => !!window.BGP_MQ_NOHI;        // (tests: the earlier sections of tests/bg-play/morning.py)
-  // a kept High written before the tile's current rules: the stamp's own test (its 'before' line)
-  const mhStale = (q) => { const X = xOf(q); return X.kind === 'deeper' && (XRANK[X.level] || 2) >= 2 && stampLines(xStamp(X)).some((l) => l.k === 'before'); };
-  const mhCur = (q) => xHigh(q) && !mhStale(q);
+  // a kept High written before the tile's current rules: mhStale and mhCur, beside xHigh (step 7.4c: one test with R1's)
   // The picks that need a High (need: their questions) and those that have a current one not yet marked (kept). Marked
   // done or kept: only when its High is now stale; failed: again only at an opening of the overlay.
   function mhList(d, again) {
@@ -2960,7 +3124,7 @@ Rules:
   .bqpa input { font: inherit; font-size: 16px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); width: 7em; box-sizing: border-box; }
   .bqpa .bqpan { display: flex; align-items: center; gap: 6px; } .bqpa .row { margin-top: 10px; } .bqpa .status.run { margin: 8px 0; min-height: 1.3em; }
   .bqparun { z-index: 29; background: rgba(0,0,0,.55); }
-  .bqodbox.bqmq { width: min(760px, 100%); } .bqmq .bqx { margin-top: 6px; } .bqmq .row { margin-top: 10px; flex-wrap: wrap; }
+  .bqodbox.bqmq { width: min(760px, 100%); } .bqmq .bqx { margin-top: 6px; } .bqmqqs { margin-top: 8px; } .bqmqqs > summary { cursor: pointer; font-weight: 600; } .bqmq .row { margin-top: 10px; flex-wrap: wrap; }
   .bqpa fieldset.bqpaon { border: 0; padding: 0; margin: 10px 0; min-width: 0; } .bqpa fieldset.bqpaon legend { padding: 0; margin-bottom: 3px; }
   .bqpa label.bqpaon1 { display: flex; align-items: flex-start; gap: 8px; margin: 2px 0; min-height: 32px; font-size: 14px; cursor: pointer; } .bqpa label.bqpaon1 input { width: auto; margin: 3px 0 0; padding: 0; flex: 0 0 auto; }
 `;
@@ -2976,10 +3140,10 @@ Rules:
     xFlaw, xFlawCopy, _flawNote: (v) => { if (Q.cur) Q.cur.flawNote = v; },
     // (SPEC C2) the working copy changed: a page that stepped down runs its once-a-visit check again if it comes back
     sole: () => { if (window.PG && PG.second && PG.second()) PA.checked = false; paint(); }, runElsewhere: () => { const o = paSecond() ? paOther() : null; return !!(o && o.dev === paDev()); },
-    paOpen, paInput, paClose, paStart, paStop, paEndOpen, paEndSave, paEndSkip, paEndClose, tick, devs, paRqShow, paRqHide, paRqWait, paRqCancel, paRqStop, paRqLost, paRqHere, _paRqState: () => paRqState(), _paWhy: () => paWhy(), _paTyped: (v) => { if (PA.end) PA.end.typed = v; }, _PA: PA, _paCal: paCal, _paTodo: paTodo, _xHigh: xHigh,
+    paOpen, paInput, paClose, paStart, paStop, paEndOpen, paEndSave, paEndSkip, paEndClose, tick, devs, paRqShow, paRqHide, paRqWait, paRqCancel, paRqStop, paRqLost, paRqHere, _paRqState: () => paRqState(), _paWhy: () => paWhy(), _paTyped: (v) => { if (PA.end) PA.end.typed = v; }, _PA: PA, _paCal: paCal, _paTodo: paTodo, _paOld: () => paOld(), _paTen: () => paTen(), paCopy10, _paSend: (ids, o, on) => { const m = new Map(questions().map((q) => [q.id, q])); return paSend(ids.map((id) => m.get(id)).filter(Boolean), o, on); }, _xHigh: xHigh,
     realGame, reviewGame, odOpen, odClose, odFind, odUse, odOff, odRecent, explain, xCancel, xRetry, xLevel, xCopy, xFold, xAsk, xAskOpen, _askDraft: xAskDraft, xQuizPlay, xSwitch, _xQp: () => xQp(Q.cur), _xid: (id, cmp) => xid({ id }, cmp), _xView: () => (Q.cur && Q.cur.q ? xViewOf(Q.cur) : null), _boardOf: boardOf, xSheetCopy, xSheetSelect, xSheetClose, keepFromReview, keptForReview,
     _stampLines: stampLines, _stampHtml: stampHtml, _stampEngine: stampEngine, _xStamp: xStamp,     // (2026-12-02) tests/regen
-    mqOpen, mqClose, mqStart, mqLeave, _MQ: MQ, _mqPlan: mqPlan, _mqTheme: mqTheme, _mqWindow: mqWindow, _mqNext: mqNext, _mqDue: mqDue, _mqState: () => mqState(), _mqPrompt: (p) => mqPrompt(p),
+    mqOpen, mqClose, mqStart, mqLeave, _MQ: MQ, _mqQs: (v) => { MQ.qsOpen = !!v; }, _mqMd: (d) => mqMd(d), _mqCheck: (P, f) => mqCheck(P, f), _mqSelect: (P, n) => mqSelect(P, n), _mqPlan: mqPlan, _mqTheme: mqTheme, _mqWindow: mqWindow, _mqNext: mqNext, _mqDue: mqDue, _mqState: () => mqState(), _mqPrompt: (p) => mqPrompt(p),
     pxVeto, _pxVeto: () => pxVetoOf(),     // (bg-anywhere, 12 December 2026: app.js rvClaude, and tests)
     h1Cancel, h1Review, _H1: () => H1, _H1R: () => H1R, _h1Fits: (id, cmp) => { const q = questions().find((x) => x.id === id); return q ? h1Fits(q, cmp || '') : null; },     // (step 8, H1) tests/h1
     _h1Want: (id, cmp, ask) => { const q = questions().find((x) => x.id === id); return q ? h1Want(q, cmp || '', ask || '') : null; }, _h3: () => PA.h3 || 0, _paint: () => paint(),
