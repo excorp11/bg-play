@@ -1596,6 +1596,25 @@ function hiddenTimers(win) {
 // hidden, else the page's. BGP_later.clear(id) clears either.
 window.BGP_later = (fn, ms) => { const id = document.hidden ? htSet(fn, ms, false, window) : 0; return id || setTimeout(fn, ms); };
 window.BGP_later.clear = (id) => { if (typeof id === 'number' && id < 0) htClear(id); else clearTimeout(id); };
+// (hidden-check, 16 December 2026) The review page's two files, kept once they have loaded, and loaded with a time limit.
+// The user's tests of 16 December: a computer whose tile had been hidden for about 3.5 hours took a request and then
+// waited 15 minutes for nothing; from the code, on a new load of the tile's files, which had no limit
+// (claude/xps14-diagnosis-log-2026-12-16.md). A computer's working copy asks for them soon after its start (quiz.js
+// hcTick), so a High that comes hours later needs no load for them. RV_PRE: the two steps a run says before the review
+// page's own first step (quiz.js xExec's start limit tells them from the page's).
+let RV_SRC = null, RV_SRC_P = null;
+const RV_LOAD_LIM = +window.BGP_RV_LOAD_LIM || 20000, RV_PRE = ['Loading the review page…', 'Starting the review page\u2019s engine…'];
+function rvSrc() {
+  if (RV_SRC) return Promise.resolve(RV_SRC);
+  if (RV_SRC_P) return RV_SRC_P;
+  let t = 0;
+  const lim = new Promise((res, rej) => { t = window.BGP_later(() => rej(new Error(`review.html, review.js: no answer in ${Math.round(RV_LOAD_LIM / 1000)} s`)), RV_LOAD_LIM); });
+  const both = Promise.all(['review.html', 'review.js'].map(async (u) => { const r = await fetch(u); if (!r.ok) throw new Error(`${u}: HTTP ${r.status}`); return r.text(); }));
+  const p = Promise.race([both.then(([h, j]) => (RV_SRC = { h, j })), lim]);
+  const end = () => { window.BGP_later.clear(t); if (RV_SRC_P === p) RV_SRC_P = null; };
+  p.then(end, end);
+  return (RV_SRC_P = p);
+}
 async function showReview(items, title, at, opp, qx, recs, bg) {
   if (bg && !qx) return;
   if (!qx && $('rvFrame') && $('rvFrame').classList.contains('qx') && window.BQ) BQ.xCancel();     // a review stops the quiz's explanation
@@ -1604,7 +1623,8 @@ async function showReview(items, title, at, opp, qx, recs, bg) {
   // script, a worker, the engine a worker loads) would fail offline. Fetched from here, they come from the device.
   let html;
   try {
-    const [h, j] = await Promise.all(['review.html', 'review.js'].map(async (u) => { const r = await fetch(u); if (!r.ok) throw new Error(`${u}: HTTP ${r.status}`); return r.text(); }));
+    if (qx && qx.onStep) { try { qx.onStep(RV_PRE[0]); } catch (e) { /* the run is gone */ } }
+    const { h, j } = await rvSrc();
     const tag = '<script src="review.js"></script>';
     if (!h.includes(tag)) throw new Error('review.html has no script tag');
     html = h.replace(tag, () => '<script>' + j.replace(/<\/(script)/gi, '<\\/$1') + '</script>');
@@ -1669,6 +1689,7 @@ async function showReview(items, title, at, opp, qx, recs, bg) {
   const d = f.contentDocument, user = window.BGP_RV;
   window.BGP_RV = rv;                     // what review.js reads as it loads (the background page's for that moment only)
   try { d.open(); d.write(html); d.close(); } finally { if (bg) window.BGP_RV = user; }
+  if (qx && qx.onStep) { try { qx.onStep(RV_PRE[1]); } catch (e) { /* the run is gone */ } }
   hiddenTimers(f.contentWindow);
   const th = document.documentElement.getAttribute('data-theme'); if (th) d.documentElement.setAttribute('data-theme', th);
 }

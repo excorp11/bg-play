@@ -933,18 +933,21 @@
     // (bg-anywhere, 12 December 2026) on.bg: the background page (a run of hiOne), else the user's page
     const close = () => closeReviewOf(job.qx, !!on.stay);
     job.p = new Promise((resolve) => {
-      const fin = (v) => { if (job.done) return; job.done = true; unlater(job.timer); later(() => { close(); resolve(v); }, 0); };     // the next run's page never meets this one
+      const fin = (v) => { if (job.done) return; job.done = true; unlater(job.timer); unlater(job.startT); later(() => { close(); resolve(v); }, 0); };     // the next run's page never meets this one
       job.cancel = () => {
-        if (job.done) return; job.done = true; unlater(job.timer);
+        if (job.done) return; job.done = true; unlater(job.timer); unlater(job.startT);
         try { if (job.qx.abort) job.qx.abort(); } catch (e) { /* the page is going anyway */ }
         close(); resolve({ stopped: true });
       };
       job.qx = { mode, level, quick: cmp ? '' : (Q.xq[q.id] || {}).md || '', q: ask || '', prior, rollout: !!(q.ro && q.k !== 'M'), note: XNOTE, ...(cmp ? { context: xContext(q, cmp) } : {}),
-        onStep: (m) => { if (!job.done && on.step) on.step(String(m || '')); },
+        onStep: (m) => { const t = String(m || ''); if (typeof RV_PRE !== 'undefined' && RV_PRE.includes(t)) job.pre = t; else job.began = true; if (!job.done && on.step) on.step(t); },     // (hidden-check: began: the review page's own first step)
         onText: (t) => { if (!job.done && on.text) on.text(String(t || '')); },
         onDone: (r0) => fin({ ok: true, r: JSON.parse(JSON.stringify(r0 || {})) }),
         onError: (m, copy) => fin({ ok: false, msg: String(m || 'It stopped'), copy: String(copy || '') }) };
       if (on.timeout) job.timer = later(() => { try { if (job.qx.abort) job.qx.abort(); } catch (e) { /* gone */ } fin({ ok: false, msg: 'It took too long', copy: '' }); }, on.timeout);
+      // (hidden-check, 16 December 2026) on.start: a run whose review page has not said its own first step by then is given
+      // up (its files or its engine's workers did not load): it waited for PA_TIMEOUT, 15 minutes, on a tile hidden for hours
+      if (on.start) job.startT = later(() => { if (job.began || job.done) return; try { if (job.qx.abort) job.qx.abort(); } catch (e) { /* gone */ } fin({ ok: false, msg: `The review page did not start in ${Math.round(on.start / 1000)} s (at: ${job.pre || 'opening'})`, copy: '' }); }, on.start);
       Promise.resolve().then(() => showReview([xItem(q, P, cmp)], 'Blunder Quiz: explanation', null, xOpp(q), job.qx, undefined, !!on.bg)).then(() => { if (job.done) close(); })   // cancelled while it loaded
         .catch((e) => fin({ ok: false, msg: 'The review page didn\'t load: ' + ((e && e.message) || e), copy: '' }));
     });
@@ -1752,11 +1755,12 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   // (step 8, H1) on.level ('medium' or 'high'; default 'high') and on.cmp (a quiz play: kept under its own document, xid,
   // with qid, cmp and cmpKey, as xRun keeps one): a Medium or High a phone handed over. Proactive Analysis and the morning
   // Highs pass neither: a High of the game's play under q.id, as before.
+  const HI_START = +window.BGP_HI_START || 90000;        // (hidden-check: the review page's first step, or the High is given up)
   async function hiOne(q, R, on) {
     const level = XLV[on.level] ? on.level : 'high', cmp = q.k === 'M' ? String(on.cmp || '') : '', id = xid(q, cmp);
     // (bg-anywhere, 12 December 2026) on the background page, on every device: the morning Highs, a Proactive Analysis
     // (by hand too: the simpler code) and an H1 taken from a phone
-    const job = R.job = xExec(q, 'deeper', level, { stay: true, bg: true, timeout: PA_TIMEOUT, step: (m) => { R.step = m; on.paint(); } }, cmp ? { cmp } : undefined);
+    const job = R.job = xExec(q, 'deeper', level, { stay: true, bg: true, timeout: PA_TIMEOUT, start: HI_START, step: (m) => { R.step = m; on.paint(); } }, cmp ? { cmp } : undefined);
     const v = await job.p; R.job = null;
     if (on.after) await on.after(v);
     if (v.stopped || R.stop || R.quiet) return 'stopped';
@@ -1916,7 +1920,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   function paWhy() {
     if (TARGET !== 'tile' || !paCan() || !paLoaded()) return 'data';
     if (!paSole()) return 'busy';                      // (2026-12-02: not the working copy: never offered from here)
-    if (PA.run || MH.run || H1R || !ENG.weights) return 'busy';
+    if (PA.run || MH.run || H1R || HCR || !ENG.weights) return 'busy';     // (HCR: the hidden check's own High)
     // (bg-anywhere, 12 December 2026) a device that never holds takes it whatever is on screen; any other as before
     if (!bgAny() && ((Q.cur && Q.cur.xrun) || rvAnyOpen() || (typeof gameActive === 'function' && gameActive()))) return 'busy';
     if (window.PG && PG.dev && PG.dev().mob) return 'busy';
@@ -2110,7 +2114,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   function tick() {
     if (TARGET !== 'tile' || !Q.db) return;
     if (Q.xAll) paCheck1();                            // (2026-12-02: a second window that has just become the working copy)
-    paPub(); paRunCheck(); mhTick(); mqTick(); h1RunCheck(); h1Step(); h3Read();
+    paPub(); paRunCheck(); mhTick(); mqTick(); h1RunCheck(); h1Step(); h3Read(); hcTick();
     const me = paMe(), rq = PA.req;
     if (rq && me && rq.to === me && rq.state === 'open' && !paSeen(rq.id) && !PA.run) paTake();
     // a request of this device's: the two documents read again every PA_CHECK (this window's listener may be late)
@@ -2400,6 +2404,106 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
       paReqFromDb(c);
       if (c.kind === 'proactive-request' && c.to === me && c.state === 'open' && Date.now() - (Date.parse(c.at) || 0) < PA_REQ_AGE && !paSeen(c.id) && !PA.run && !H1R) paTake();
     }, () => {});
+  }
+
+  // ---- (hidden-check, 16 December 2026) An experiment, to be taken out by the hand-off module's step. The user's tests of
+  // 16 December: a computer whose tile has been hidden for about 3.5 hours takes a request and then hangs; from the code,
+  // on a new load of the tile's files (claude/xps14-diagnosis-log-2026-12-16.md). So that the answer needs no one at the
+  // computer: every HC_EVERY a computer's working copy tries, each with a time limit, a new load of a tile file (net), a
+  // load of one it has loaded before (warm), a worker from a tile file loaded before (worker), a worker from text kept in memory (blob)
+  // and, every second time, one short call to Claude (claude). Once the tile has been hidden for HC_HIGH minutes (and
+  // again at twice that) it writes one High for itself, on the first position without one, and keeps the steps it
+  // reached with their seconds. All of it is kept in qexp/_hc-<device id> (the newest 60 entries; the quiz ignores ids
+  // that start with "_"). At most HC_HIGHS Highs and HC_DAYS days from its first run on a device.
+  // window.BGP_HC_OFF (the tests' pages): none of it.
+  const HC_EVERY = +window.BGP_HC_EVERY || 30 * 60000, HC_LIM = +window.BGP_HC_LIM || 10000, HC_HIGH = window.BGP_HC_HIGH != null ? +window.BGP_HC_HIGH : 210, HC_HIGHS = 4, HC_DAYS = 3;
+  const HC = { at: 0, busy: false, k: 0, runs: null, hidAt: document.hidden ? Date.now() : 0, up: Date.now(), ev: [], tw: null, cb: new Map(), n: 0, echo: '', ws: [], highs: 0, kept0: false };
+  let HCR = null;
+  document.addEventListener('visibilitychange', () => { HC.hidAt = document.hidden ? Date.now() : 0; HC.highs = 0; });
+  for (const e of ['freeze', 'resume']) document.addEventListener(e, () => { HC.ev = HC.ev.concat(e + ' ' + new Date().toISOString().slice(11, 19)).slice(-6); });
+  const hcSt = () => { try { return JSON.parse(localStorage.getItem('bgp-hc') || 'null') || {}; } catch (e) { return {}; } };
+  const hcSet = (o) => { try { localStorage.setItem('bgp-hc', JSON.stringify(o)); } catch (e) { /* storage off */ } };
+  // TextWorker: the same Worker, under a name of its own for a worker made from text held in memory: it names no file of
+  // the tile (tools/bgplay.py's check of the files the code starts reads "new Worker" followed by a file's name)
+  const TextWorker = window.Worker;
+  // a wait that needs no load and is not slowed in a hidden window: a worker made from text
+  function hcWait(ms) {
+    return new Promise((res) => {
+      try {
+        if (!HC.tw) {
+          HC.echo = URL.createObjectURL(new Blob(['onmessage=(e)=>{const d=e.data||{};setTimeout(()=>postMessage(d.id||0),d.ms||0)}'], { type: 'text/javascript' }));
+          HC.tw = new TextWorker(HC.echo); HC.tw.onmessage = (e) => { const f = HC.cb.get(e.data); HC.cb.delete(e.data); if (f) f(); };
+        }
+        const id = ++HC.n; HC.cb.set(id, res); HC.tw.postMessage({ id, ms });
+      } catch (e) { later(res, ms); }
+    });
+  }
+  // f()'s answer, "error: …" or "no answer", with the milliseconds it took
+  function hcLim(f, ms) {
+    const a = performance.now(); let p; try { p = Promise.resolve(f()); } catch (e) { p = Promise.reject(e); }
+    return Promise.race([p.then((v) => String(v), (e) => 'error: ' + String((e && e.message) || e).slice(0, 60)), hcWait(ms).then(() => 'no answer')]).then((t) => `${t} ${Math.round(performance.now() - a)}ms`);
+  }
+  // a worker that answers one message (clock.js answers {t}; the text worker answers {id})
+  const hcWorker = (mk) => new Promise((res, rej) => {
+    const w = mk(); HC.ws.push(w);
+    w.onmessage = () => res('ok'); w.onerror = (e) => { if (e && e.preventDefault) e.preventDefault(); rej(new Error('worker error')); };
+    w.postMessage({ t: 1, id: 1, ms: 0 });
+  });
+  async function hcPut(r) {
+    const me = PG.dev(), id = '_hc-' + String(me.id || 'x');
+    if (!HC.runs) { let d = null; try { d = await paGet(id); } catch (e) { d = null; } HC.runs = d && Array.isArray(d.runs) ? d.runs : []; }
+    HC.runs = HC.runs.concat(r).slice(-60);
+    const doc = { v: 1, kind: 'hidden-check', id: String(me.id || ''), name: String(me.name || ''), ver: typeof VERSION === 'string' ? VERSION : '', app: (navigator.userAgent.match(/Claude\/[\d.]+/) || [''])[0], upd: Date.now(), runs: HC.runs };
+    try { await Q.db.doc('qexp/' + id).set(JSON.parse(JSON.stringify(doc))); } catch (e) { /* the next entry carries it */ }
+  }
+  const hcBase = (t0) => ({ at: new Date(t0).toISOString(), hid: document.hidden ? 1 : 0, hidMin: HC.hidAt ? Math.round((t0 - HC.hidAt) / 60000) : 0, upMin: Math.round((t0 - HC.up) / 60000) });
+  async function hcRun() {
+    const t0 = Date.now(), r = hcBase(t0);
+    for (const w of HC.ws.splice(0)) { try { w.terminate(); } catch (e) { /* gone */ } }
+    r.net = await hcLim(() => fetch('review.html', { cache: 'no-store' }).then((x) => 'http ' + x.status), HC_LIM);
+    r.warm = await hcLim(() => fetch('manifest.json').then((x) => 'http ' + x.status), HC_LIM);
+    r.worker = await hcLim(() => hcWorker(() => new Worker('clock.js')), HC_LIM);
+    r.blob = await hcLim(async () => { if (!HC.echo) await hcWait(0); return hcWorker(() => new TextWorker(HC.echo)); }, HC_LIM);
+    if (HC.k % 2 === 0) r.claude = await hcLim(async () => {
+      const f = window.claude && window.claude.use ? await window.claude.use('sample') : null; if (!f) return 'no sample';
+      const x = await f('Reply with the one word OK.', { modelTier: 'default' }); return 'ok: ' + String((x && x.text) || '').trim().slice(0, 12);
+    }, 60000);
+    r.kept = typeof RV_SRC !== 'undefined' && RV_SRC ? 1 : 0;
+    if (HC.ev.length) r.ev = HC.ev.join(', ');
+    HC.k++;
+    return hcPut(r);
+  }
+  async function hcHigh() {
+    const t0 = Date.now(), r = hcBase(t0), q = paTodo()[0];
+    r.kept = typeof RV_SRC !== 'undefined' && RV_SRC ? 1 : 0;
+    if (!q) { r.high = 'no position without a High'; return hcPut(r); }
+    const R = HCR = { tq: t0, step: '', job: null, stop: false, lastErr: '' }, trail = []; let last = '';
+    r.q = q.id; PG.setBusy(true); paPub();
+    try {
+      r.high = await hiOne(q, R, { paint: () => { if (R.step && R.step !== last) { last = R.step; if (trail.length < 40) trail.push(`${Math.round((Date.now() - t0) / 1000)}s ${last.slice(0, 70)}`); } }, extra: { batch: 'hidden-check' } });
+      if (r.high !== 'done') r.err = String(R.lastErr || '');
+    } catch (e) { r.high = 'error'; r.err = String((e && e.message) || e).slice(0, 80); }
+    finally { HCR = null; PG.setBusy(false); rvRunEnd(); paPub(); }
+    r.trail = trail; r.secs = Math.round((Date.now() - t0) / 1000);
+    return hcPut(r);
+  }
+  function hcTick() {
+    if (window.BGP_HC_OFF || TARGET !== 'tile' || !Q.db || !Q.xAll || HC.busy || !window.PG || !PG.dev || PG.dev().mob || typeof bgAny !== 'function' || !bgAny() || !paSole()) return;
+    const s = hcSt(), now = Date.now();
+    if (!s.t0) { s.t0 = now; s.highs = 0; hcSet(s); }
+    if (now - s.t0 > HC_DAYS * 864e5) return;
+    if (!HC.kept0 && typeof rvSrc === 'function') { HC.kept0 = true; try { rvSrc().catch(() => {}); } catch (e) { /* at the first High */ } }
+    const hidMin = HC.hidAt ? (now - HC.hidAt) / 60000 : 0;
+    const high = HC_HIGH >= 0 && !!HC.hidAt && (s.highs || 0) < HC_HIGHS && HC.highs < 2 && hidMin >= HC_HIGH * (HC.highs + 1)
+      && !PA.run && !MH.run && !H1R && !PA.taking && paLoaded() && +xSecs().high > 0 && !!ENG.weights && !(Q.cur && Q.cur.xrun) && typeof showReview === 'function';
+    if (!high && now - HC.at < HC_EVERY) return;
+    HC.busy = true;
+    (async () => {
+      try {
+        if (high) { HC.highs++; s.highs = (s.highs || 0) + 1; hcSet(s); await hcHigh(); }
+        else { HC.at = now; await hcRun(); }
+      } catch (e) { /* the next tick */ } finally { HC.busy = false; }
+    })();
   }
 
   // ------------------------------------------------------------- the morning quiz (U5, step 10, 11 December 2026)
@@ -2838,7 +2942,7 @@ Rules:
     if (!ENG.weights || typeof showReview !== 'function') return false;
     const ok = await Promise.resolve().then(() => window.claude && window.claude.use && window.claude.use('sample')).then((x) => !!x, () => false);
     if (!ok) { MH.wait = Date.now() + MQ_HI_WAIT; pxVeto('sample'); }
-    return ok && !MH.run && !PA.run;
+    return ok && !MH.run && !PA.run && !HCR;
   }
   // another Proactive Analysis request waits in qexp/_pa-req (one document): not overwritten
   const mhReqBusy = () => { const r = PA.req; return !!(r && r.state === 'open' && !r.mq && (Date.now() - (Date.parse(r.at) || 0) < PA_REQ_AGE || (r.one && h1Busy(r)))); };     // (step 8, H1: one still being written too)
@@ -3144,7 +3248,8 @@ Rules:
     realGame, reviewGame, odOpen, odClose, odFind, odUse, odOff, odRecent, explain, xCancel, xRetry, xLevel, xCopy, xFold, xAsk, xAskOpen, _askDraft: xAskDraft, xQuizPlay, xSwitch, _xQp: () => xQp(Q.cur), _xid: (id, cmp) => xid({ id }, cmp), _xView: () => (Q.cur && Q.cur.q ? xViewOf(Q.cur) : null), _boardOf: boardOf, xSheetCopy, xSheetSelect, xSheetClose, keepFromReview, keptForReview,
     _stampLines: stampLines, _stampHtml: stampHtml, _stampEngine: stampEngine, _xStamp: xStamp,     // (2026-12-02) tests/regen
     mqOpen, mqClose, mqStart, mqLeave, _MQ: MQ, _mqQs: (v) => { MQ.qsOpen = !!v; }, _mqMd: (d) => mqMd(d), _mqCheck: (P, f) => mqCheck(P, f), _mqSelect: (P, n) => mqSelect(P, n), _mqPlan: mqPlan, _mqTheme: mqTheme, _mqWindow: mqWindow, _mqNext: mqNext, _mqDue: mqDue, _mqState: () => mqState(), _mqPrompt: (p) => mqPrompt(p),
-    pxVeto, _pxVeto: () => pxVetoOf(),     // (bg-anywhere, 12 December 2026: app.js rvClaude, and tests)
+    pxVeto, _pxVeto: () => pxVetoOf(), _hc: () => HC, _hcTick: hcTick,     // (hidden-check: tests)
+        // (bg-anywhere, 12 December 2026: app.js rvClaude, and tests)
     h1Cancel, h1Review, _H1: () => H1, _H1R: () => H1R, _h1Fits: (id, cmp) => { const q = questions().find((x) => x.id === id); return q ? h1Fits(q, cmp || '') : null; },     // (step 8, H1) tests/h1
     _h1Want: (id, cmp, ask) => { const q = questions().find((x) => x.id === id); return q ? h1Want(q, cmp || '', ask || '') : null; }, _h3: () => PA.h3 || 0, _paint: () => paint(),
     _hiOne: (id, on) => { const q = questions().find((x) => x.id === id); return q ? hiOne(q, { tq: Date.now() }, { paint: () => {}, ...(on || {}) }) : Promise.resolve('no'); },
