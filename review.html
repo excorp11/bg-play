@@ -277,6 +277,46 @@
   .rvro { flex: none; max-height: 42%; overflow-y: auto; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); padding: 4px 8px; margin-bottom: 5px; font-size: 12px; line-height: 1.35; }
   .rvro .rvroh { font-weight: 650; } .rvro table { border-collapse: collapse; width: 100%; } .rvro td { padding: 1px 0; } .rvro td.r { text-align: right; font-variant-numeric: tabular-nums; }
   .rvro .muted { color: var(--muted); } .list td.err.rvmine { color: var(--ink); font-style: italic; }
+  /* (the inbox, 24 December 2026) "3 / 12" as a button, the list it opens, the decisions' marks, the Explanations button */
+  button.rvpos { min-height: 32px; padding: 0 6px; border-radius: 8px; color: var(--ink); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--muted); }
+  .rvbar .rvib { min-height: 32px; padding: 0 9px; font-size: 12.5px; white-space: nowrap; flex: none; }
+  .rvbar .rvib .n { display: inline-block; min-width: 17px; margin-left: 1px; padding: 0 5px; border-radius: 9px; background: var(--bad); color: #fff; font-size: 11.5px; line-height: 17px; font-weight: 700; }
+  @container (max-width: 540px) { .rvbarbox .rvbar.hasib { flex-wrap: wrap; row-gap: 4px; } .rvbarbox .rvbar.hasib .seg { order: 2; flex: 1 0 100%; } .rvbarbox .rvbar.hasib .rvprev { margin-left: auto; } }
+  .rvmk { display: inline-block; padding: 0 6px; border: 1px solid var(--line); border-radius: 8px; font-size: 11px; line-height: 16px; font-weight: 650; color: var(--muted); white-space: nowrap; vertical-align: 1px; }
+  .rvmk.high, .rvmk.medium { color: var(--accent); border-color: currentColor; } .rvmk.failed { color: var(--bad); border-color: currentColor; }
+  .rvrows { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; }
+  .rvrow { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 38px; padding: 5px 9px; text-align: left; font-size: 13px; line-height: 1.3; white-space: normal; }
+  .rvrow .t { flex: 1; min-width: 0; overflow-wrap: anywhere; } .rvrow .rvcost { flex: none; font-weight: 600; } .rvrow .rvmk { flex: none; }
+  .rvrow.on { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+  /* (positions, 24 December 2026) Analyze a position: the list of the positions kept */
+  #posList { position: fixed; inset: 0; z-index: 5; background: var(--bg); overflow-y: auto; overscroll-behavior: contain; display: none; padding: max(8px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left)); }
+  #posList.open { display: block; } #posIn { max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; gap: 8px; }
+  #posIn .ptop { display: flex; align-items: center; gap: 8px; } #posIn .ptop b { flex: 1; font-size: 16px; } #posIn .pnew { min-height: 44px; font-size: 15px; }
+  #posIn h3 { margin: 6px 0 0; font-size: 13.5px; } #posIn .muted { color: var(--muted); }
+  .prow { display: flex; align-items: stretch; gap: 6px; } .prow .pgo { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 6px 8px; text-align: left; white-space: normal; }
+  .prow svg { width: 118px; height: 84px; flex: none; border-radius: 4px; display: block; } .prow .pt1 { flex: 1; min-width: 0; font-size: 13px; line-height: 1.4; font-weight: 400; overflow-wrap: anywhere; } .prow .pt1 b { font-size: 14px; }
+  .prow .pdel { min-width: 40px; padding: 0 6px; color: var(--muted); font-size: 12px; } .pask { flex: 1; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); padding: 8px 10px; font-size: 13px; }
+  .prow .rvmk { white-space: normal; } .rvmk.writing { color: var(--accent); border-color: currentColor; } .rvmk.new { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
+  body.pos:not(.results) #side > .row { flex-wrap: wrap; }      /* (a phone held sideways: two buttons that do not fit side by side stand under each other) */
+  /* (26 December 2026) the setup screen opened to play: the block "Start from", and its sheet */
+  .pfrom { flex: none; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); padding: 4px 6px; } .pfrom summary { cursor: pointer; font-size: 13px; line-height: 18px; } .pfrom[open] summary { margin-bottom: 3px; }
+  .pfr { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 4px; } .pfr button { flex: 1 1 auto; padding: 0 6px; font-size: 12.5px; } .pfr button .n { color: var(--muted); font-size: 11.5px; } .pfr button.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 650; } .pfr button.on .n { color: inherit; }
+  .pfn { align-items: center; } .pfn span { flex: none; font-size: 12.5px; font-weight: 650; margin-right: 2px; } .pfn button { flex: 1 1 28px; padding: 0; font-size: 14px; }
+  .pfread { display: flex; align-items: center; gap: 7px; min-height: 26px; font-size: 12.5px; line-height: 15px; cursor: pointer; } .pfread input { width: 18px; height: 18px; flex: none; margin: 0; accent-color: var(--accent); }
+  .pfrom > .small { line-height: 15px; margin-bottom: 3px; } #posLine { font-size: 12.5px; line-height: 16px; scroll-margin-bottom: 108px; } @media (orientation: landscape) { #posLine { scroll-margin-bottom: 128px; } } @media (min-width: 900px) { .pfn button { flex-basis: 20px; } }
+  #odText { display: block; width: 100%; box-sizing: border-box; font: inherit; font-size: 16px; padding: 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); resize: vertical; margin-bottom: 8px; } #odMsg { color: var(--bad); margin: 0 0 8px; }
+  .pstarts { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+  #posNo { color: var(--bad); text-align: center; line-height: 16px; } #posSide { text-align: center; line-height: 16px; }
+  body.pos #menu .row { flex-wrap: wrap; }      /* (three Import buttons on a 360 px phone) */
+  .bar-top button.prec { min-height: 32px; padding: 0 8px; font-size: 12.5px; flex: none; }
+  body.ibfoot #side { margin-bottom: 48px; }      /* (BG Play's message stands there: quiz.js ibDock) */
+  /* (25 December 2026) opened from BG Play's list of explanations: the way back is BG Play's own bar over this page ("‹ Return to
+     ...", the same on every screen, with the Explanations button), so the ✕ here and that button go */
+  body.ret .rvx, body.ret .rvib, body.ret .rvbar.rvalone { display: none !important; }
+  @container (min-width: 340px) { body.ret .rvbarbox .rvbar, body.ret .rvbarbox .rvbar.hasib { flex-wrap: nowrap; } body.ret .rvbarbox .rvbar .seg, body.ret .rvbarbox .rvbar.hasib .seg { order: 0; flex: 1; } }
+  /* (25 December 2026) results taller than the screen's space even beside the smaller board: they scroll, the last row of
+     buttons (Explain, Roll out) always in view (rvFit) */
+  #side.rvtight { overflow-y: auto; overscroll-behavior: contain; } #side.rvtight > * { flex-shrink: 0; } #side.rvtight > :last-child { position: sticky; bottom: 0; z-index: 2; background: var(--bg); }
 </style>
 </head>
 <body>

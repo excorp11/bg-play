@@ -74,6 +74,12 @@
   td.cost { font-weight: 650; font-variant-numeric: tabular-nums; }
   .botbox { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 6px 9px; font-size: 13px; }
   .botbox summary { cursor: pointer; } .botbox[open] summary { margin-bottom: 4px; }
+  /* Play From Position: your box, the line of errors, the game's own buttons */
+  .pftag { font-size: 10.5px; font-weight: 700; color: var(--accent); border: 1px solid currentColor; border-radius: 7px; padding: 0 4px; } .pfc { white-space: nowrap; }
+  button.pflink { min-height: 28px; padding: 0 4px; border: 0; background: none; font-size: 13px; font-weight: 650; text-decoration: underline; text-underline-offset: 3px; }
+  button.pflink.yel { color: var(--yel); } button.pflink.bad { color: var(--bad); }
+  .pflad { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--line); } .pflad table.mini td, .pflad table.mini th { text-align: center; } .pflad table.mini td:first-child, .pflad table.mini th:first-child { text-align: left; }
+  .pfrow > button { flex: 1 1 auto; padding: 0 7px; font-size: 13px; }
   table.mini { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 12.5px; margin: 4px 0; }
   table.mini th { text-align: left; color: var(--muted); font-weight: 600; font-size: 11.5px; border-bottom: 1px solid var(--line); padding: 2px 4px; }
   table.mini td { padding: 3px 4px; border-bottom: 1px solid var(--line); white-space: nowrap; }
@@ -138,7 +144,7 @@
 <div class="ov" id="ovMenu" onclick="if (event.target === this) closeMenu()"><div class="sheet" id="menu"></div></div>
 <div class="toast" id="toast"></div>
 <button id="update" class="primary" onclick="location.reload()">A new version is ready: tap to reload</button>
-<script>window.BGP_TARGET="pwa";window.BGP_VERSION="2026.12.17-f6aac2bf";window.BGP_TILE_URL="https://claude.ai/artifact/Sr472PM5geY9AhTPzhwWHt";window.BGP_TRIGGER="";</script>
+<script>window.BGP_TARGET="pwa";window.BGP_VERSION="2026.12.26.0510-53f67ba7";window.BGP_TILE_URL="https://claude.ai/artifact/Sr472PM5geY9AhTPzhwWHt";window.BGP_TRIGGER="";window.BGP_PUSH_TASK="";</script>
 <script src="rules.js"></script>
 <script src="progress.js"></script>
 <script src="quiz.js"></script>

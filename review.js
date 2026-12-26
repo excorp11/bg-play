@@ -4,7 +4,11 @@ const DESKTOP = /*DESKTOP*/false;
 // mkreview.py), running in a frame inside BG Play. BG Play hands over the game's positions, the engine's weights, the
 // opening book and, in the tile, Claude through window.parent.BGP_RV.
 const RVX = (() => { try { return window.parent !== window ? window.parent.BGP_RV || null : null; } catch (e) { return null; } })();
-const REVIEW = true;
+// (positions, 24 December 2026) "Analyze a position" in BG Play is this same page with RVX.pos: the analyzer's own screens
+// (setup, photo, check, results), the positions kept in BG Play's database and listed (POS, posBoot below). REVIEW is
+// false there, so the review-only patches are off.
+const REVIEW = !(RVX && RVX.pos);
+const POS = REVIEW ? null : { h: RVX.pos, list: null, state: 'load', msg: '', doc: null, id: '', from: 'hand', game: null, hold: null, fin: null, got: null, ask: '', last: '', unkept: false, made: null, tick: 0, came: new Set(), look: '', want: '' };
 const START = [0, -2, 0, 0, 0, 0, 5, 0, 3, 0, 0, 0, -5, 5, 0, 0, 0, -3, 0, -5, 0, 0, 0, 0, 2, 0];
 const S = {
   mode: 'setup', board: START.slice(), placing: 1, dice: null, decision: 'checker', roPreset: 'standard',
@@ -327,7 +331,7 @@ function sideSetup() {
   const c = counts(S.board), [pm, po] = pips(S.board), probs = problems();
   const gameTxt = S.game.type === 'money' ? `Money${S.game.jacoby ? ' · Jacoby' : ''}` : `${S.game.len}-pt match ${S.game.me}–${S.game.opp}${S.game.crawford ? ' C' : ''}`;
   $('side').innerHTML = `
-    <div class="bar-top"><div class="title">Setup <span class="muted small">· ${gameTxt}</span></div>${fsBtn()}<button class="icon" onclick="openMenu()" aria-label="More">⋯</button></div>
+    <div class="bar-top"><div class="title">Setup <span class="muted small">· ${gameTxt}</span></div>${fsBtn()}${posBtn('rec')}<button class="icon" onclick="openMenu()" aria-label="More">⋯</button>${posBtn('x')}</div>${posFromHtml()}
     ${placingSeg(c)}
     <div class="seg">
       ${[['checker', 'Checker play'], ['cube', 'Cube decision']].map(([k, l]) => `<button class="${S.decision === k ? 'on' : ''}" onclick="S.decision='${k}';render()">${l}</button>`).join('')}
@@ -343,9 +347,9 @@ function sideSetup() {
     ${S.offerLast ? `<div class="row"><button id="offerLast" onclick="restoreLast()">↺ Last position analysed</button></div>` : ''}
     <div class="spacer"></div>
     ${DESKTOP ? '<div class="keys"><kbd>1</kbd>-<kbd>6</kbd> twice: dice · <kbd>C</kbd> cube decision · <kbd>Enter</kbd> analyze · <kbd>Ctrl</kbd>+<kbd>V</kbd> paste a screenshot · drop a photo on the board · results: <kbd>↑</kbd><kbd>↓</kbd> plays, <kbd>E</kbd> explain, <kbd>D</kbd> go deeper, <kbd>R</kbd> roll out, <kbd>Esc</kbd> back</div>' : ''}
-    <div class="setfoot"><button class="onroll" onclick="rollBtn()" title="Change who is on roll (the board stays as it is)"><span class="chip me"></span> <b>${esc(meName())}</b> on roll${probs[0] || engineState !== 'ready' ? ` · <span class="warnt">${probs[0] || engineErr || 'Engine loading…'}</span>`
+    <div class="setfoot"><button class="onroll" onclick="rollBtn()" title="Change who is on roll (the board stays as it is)"><span class="chip me"></span> <b>${esc(meName())}</b> on roll${probs[0] || engineState !== 'ready' ? ` · <span class="warnt">${posProb(probs[0]) || engineErr || 'Engine loading…'}</span>`
       : S.decision === 'cube' ? ' · cube decision' : ` · to play ${S.dice[0]}-${S.dice[1]}`} <span class="hint">tap to change</span></button>
-    ${engineState === 'error' ? `<button class="primary go" onclick="${weightsBuf ? 'restartPool()' : 'location.reload()'}">Retry</button>` : `<button class="primary go" ${probs.length || engineState !== 'ready' ? 'disabled' : ''} onclick="analyze()">Analyze</button>`}</div>`;
+    ${posGoHtml(engineState === 'error' ? `<button class="primary go" onclick="${weightsBuf ? 'restartPool()' : 'location.reload()'}">Retry</button>` : `<button class="primary go" ${probs.length || engineState !== 'ready' ? 'disabled' : ''} onclick="analyze()">Analyze</button>`)}</div>`;
 }
 // Which colour a tap places (the setup screen and the import's check step): each button names its colour (the user, 2026-12-10).
 function placingSeg(c) {
@@ -500,10 +504,9 @@ function openMenu() {
     <div class="seg"><button class="${g.type === 'money' ? 'on' : ''}" onclick="S.game.type='money';openMenu();render()">Money game</button><button class="${g.type === 'match' ? 'on' : ''}" onclick="S.game.type='match';openMenu();render()">Match</button></div>
     ${g.type === 'money' ? `<div class="field"><span>Jacoby rule</span>${tog(g.jacoby, 'S.game.jacoby')}</div><div class="field"><span>Beavers</span>${tog(g.beaver, 'S.game.beaver')}</div>`
       : `${step('Match length', 'len', 1, 25)}${step('Your score', 'me', 0, 24)}${step("Opponent's score", 'opp', 0, 24)}<div class="field"><span>Crawford game</span>${tog(g.crawford, 'S.game.crawford')}</div>`}
-    <h4>Import a position</h4>
-    <div class="row">${DESKTOP ? '' : `<button onclick="closeOv();$('impCam').click()">📷 Take a photo</button>`}<button onclick="closeOv();$('impFile').click()">${DESKTOP ? 'From a file (photo)' : '🖼 From gallery'}</button><button onclick="closeOv();importClipboard()">From clipboard</button></div>
-    <div class="field"><span>Reading</span><div class="seg" style="width:220px"><button class="${S.impMode !== 'careful' ? 'on' : ''}" onclick="S.impMode='fast';saveState();openMenu()">Fast</button><button class="${S.impMode === 'careful' ? 'on' : ''}" onclick="S.impMode='careful';saveState();openMenu()">Careful (slower)</button></div></div>
-    <div class="field small muted"><span>Import test</span><input type="text" id="impTest" value="${esc(impTestRaw())}" oninput="impTestSet(this.value)" autocomplete="off" spellcheck="false" style="width:220px;padding:4px 6px"></div>
+    ${POS && !RVX.claude ? '' : `<h4>Import a position</h4>
+    <div class="row">${DESKTOP ? '' : `<button onclick="closeOv();$('impCam').click()">📷 Take a photo</button>`}<button onclick="closeOv();$('impFile').click()">${DESKTOP ? 'From a file (photo)' : '🖼 From gallery'}</button><button onclick="closeOv();importClipboard()">From clipboard</button></div>${posCam()}
+    <div class="field small muted"><span>Import test</span><input type="text" id="impTest" value="${esc(impTestRaw())}" oninput="impTestSet(this.value)" autocomplete="off" spellcheck="false" style="width:220px;padding:4px 6px"></div>`}
     ${P ? `<h4>Checker colours</h4>
     <div class="field"><span><span class="chip" style="background:${P.dark.fill};border:1.5px solid ${edgeOf(hexRgb(P.dark.fill))}"></span> ${esc(P.dark.name)} &nbsp;<span class="chip" style="background:${P.light.fill};border:1.5px solid ${edgeOf(hexRgb(P.light.fill))}"></span> ${esc(P.light.name)} <span class="muted">(from the photo)</span></span><button onclick="resetColours()">Blue &amp; White</button></div>` : ''}
     <h4>Share</h4>
@@ -513,14 +516,14 @@ function openMenu() {
     <input type="text" id="xgidBox" value="${toXgid()}" onfocus="this.select()">
     <div class="row" style="margin-top:6px"><button onclick="copyX()">Copy XGID</button><button onclick="loadX()">Load XGID from box</button></div>
     <div class="row" style="margin-top:6px"><button onclick="restoreLast()">Last position analysed</button><button onclick="S.board=START.slice();S.dice=null;S.cube={value:1,owner:0};closeOv();if(S.mode!=='setup')backToSetup();render()">Starting position</button></div>
-    <h4>Engine</h4>
+    <div${POS && RVX.pos.only ? ' style="display:none"' : ''}><h4>Engine</h4>
     <div class="field"><span>Workers (cores used)</span><div class="seg" style="width:200px">${(DESKTOP ? [1, 2, 4, 6, 8, 12] : [1, 2, 4, 6]).map((n) => `<button class="${S.workers === n ? 'on' : ''}" onclick="setWorkers(${n})">${n}</button>`).join('')}</div></div>
     <div class="small muted">4 is fastest on your phone; 6 gained nothing in the speed test.</div>
     <div class="field"><span>Rollout</span><div class="seg" style="width:220px"><button class="${S.roPreset === 'quick' ? 'on' : ''}" onclick="S.roPreset='quick';saveState();openMenu()">Quick (1-ply)</button><button class="${S.roPreset === 'standard' ? 'on' : ''}" onclick="S.roPreset='standard';saveState();openMenu()">Standard (3-ply)</button></div></div>
-    <div class="small muted">Quick: 1296 games at 1-ply, about 15 s a play. Standard: 360 games at 3-ply early and 2-ply late (≈ XG Roller++), about 30-45 s.</div>
-    <h4>Explanations</h4>
-    <div class="row"><button onclick="openRules()">Explanation rules &amp; reference positions</button></div>
-    ${DESKTOP ? '' : `<h4>Screen</h4>
+    <div class="small muted">Quick: 1296 games at 1-ply, about 15 s a play. Standard: 360 games at 3-ply early and 2-ply late (≈ XG Roller++), about 30-45 s.</div></div>
+    ${POS && !RVX.claude ? '' : `<h4>Explanations</h4>
+    <div class="row"><button onclick="openRules()">Explanation rules &amp; reference positions</button></div>`}
+    ${DESKTOP || POS ? '' : `<h4>Screen</h4>
     ${document.fullscreenEnabled ? `<div class="row"><button data-nofs onclick="toggleFull()">${document.fullscreenElement ? 'Exit full screen' : 'Full screen'}</button></div>${fsLastErr ? `<div class="small muted">Last try was refused: ${esc(fsLastErr)}</div>` : ''}`
       : '<div class="small muted">This view doesn\'t allow full screen: the app shows the analyzer in a frame without that permission.</div>'}`}
     </section></div>
@@ -528,7 +531,7 @@ function openMenu() {
   $('ovMenu').classList.add('open');
 }
 async function copyX() { try { await navigator.clipboard.writeText(toXgid()); toast('XGID copied'); } catch (e) { toast('Copy blocked: select the box and copy'); } }
-function loadX() { try { fromXgid($('xgidBox').value); closeOv(); saveState(); render(); toast('Position loaded'); } catch (e) { toast(e.message); } }
+function loadX() { try { fromXgid($('xgidBox').value); if (POS) posXgid(); closeOv(); saveState(); render(); toast('Position loaded'); } catch (e) { toast(e.message); } }
 async function setWorkers(n) { if (n === S.workers) return; S.workers = n; S.workersSet = true; saveState(); openMenu(); if (weightsBuf) { await restartPool(); if (engineState !== 'ready') return; if (S.mode === 'results') backToSetup(); toast(`Engine restarted with ${n} worker${n > 1 ? 's' : ''}`); } }
 function fsBtn() { return document.fullscreenElement ? `<button class="icon" onclick="toggleFull()" aria-label="Exit full screen" title="Exit full screen" style="font-size:16px;min-width:36px">⤡</button>` : ''; }
 let fsLastErr = '';
@@ -554,7 +557,8 @@ function toast(t, ms = 1800) { const el = $('toast'); el.textContent = t; el.cla
 // deep-pass steps switched off for a trial ({ p2: the pay-now test, n2: the next-turn table }). Both stay null here and
 // in every other tile (only the review page's build, BG Play's mkreview.py, fills them in from the request), and then
 // nothing below changes: no prompt, no step, no timing line.
-const SCREEN = { jobs: (RVX && RVX.qx && RVX.qx.jobs) || null, off: (RVX && RVX.qx && RVX.qx.off) || null };
+const SCREEN = { jobs: (RVX && ((RVX.qx && RVX.qx.jobs) || RVX.jobs)) || null, off: (RVX && RVX.qx && RVX.qx.off) || null };
+const roSecs = (k, s) => (SCREEN.jobs && SCREEN.jobs.secs ? SCREEN.jobs.secs(k, s) : s);
 // A job's key for the kept work: the worker's fingerprint, then the message without its transport id as stable JSON
 function screenKey(msg) {
   const st = (v, top) => (Array.isArray(v) ? '[' + v.map((y) => st(y)).join(',') + ']' : v && typeof v === 'object'
@@ -635,6 +639,7 @@ class Pool {
 let pool = null, weightsBuf = null, manifest = null, engineState = 'loading', engineErr = '';
 async function loadEngine() {
   try {
+    if (POS && RVX.pos.only) { engineState = 'ready'; render(); return; }      // (Play From Position in the offline app: setup only, no engine here)
     if (RVX && RVX.weights && RVX.manifest) { manifest = RVX.manifest; weightsBuf = RVX.weights; await startPool(); return; }   // BG Play's copy
     manifest = await (await fetch('manifest.json')).json();
     const resp = await fetch('weights-bundle.wasm'), total = manifest.total;
@@ -689,7 +694,7 @@ if (RVX && RVX.target === 'tile') fetch('pa/alt.json').then((r) => (r.ok ? r.jso
 if (RVX && RVX.target === 'tile') fetch('pa/reply-rules.json').then((r) => (r.ok ? r.json() : null)).then((d) => { RRULES = d; }).catch(() => {});
 const T3 = new Map();
 async function loadT3(file) {
-  if (REVIEW) throw new Error('no turn-3 files in BG Play');
+  if (RVX) throw new Error('no turn-3 files in BG Play');
   if (!T3.has(file)) T3.set(file, fetch(`t3/${file}.json`).then((r) => (r.ok ? r.json() : Promise.reject(new Error(r.status)))).catch((e) => { T3.delete(file); throw e; }));
   return T3.get(file);
 }
@@ -832,16 +837,91 @@ const lvTxt = (p, short) => (p.lv === 6 ? (short ? 'book' : 'XG book') : p.lv ==
 
 // ------------------------------------------------------------- analysis
 let gen = 0;
+// The ranking's record (the analyzer speed build, 2026-12-17): seconds from the tap on Analyze to the 2-, 3- and 4-ply
+// rankings (p4: the first four plays at 4-ply; all: every play done), the workers and the plays; one doc in `timing`
+// (level 'rank'), written once: when the ranking ends, or with state 'left' when the player moves on before (a new
+// Analyze, the setup screen, an import, leaving the page). Never awaited. The analyzer's own pages only, not BG Play's.
+let RANK = null;
+// (K40) A checker play's record waits for the background pass (bgDeepen) and carries it as bg: {n plays taken to 3-ply,
+// secs of engine time, end 'done' or 'stopped'}; null where there was none (a cube decision, the book, a ranking left).
+function rankLog(state) {
+  const r = RANK; RANK = null; if (!r) return;
+  if (r.end != null) state = 'done';                  // the ranking ended; only its background pass was cut short
+  const res = S.res && S.res.run === r.gen ? S.res : null, t = (res && res.t) || [], s = (ms) => (ms == null ? null : Math.round((ms + r.off) / 100) / 10);
+  const bg = r.bg ? { n: r.bg.n, secs: Math.round(r.bg.ms / 100) / 10, end: r.bg.end || 'stopped' } : null;
+  if (!/^analyzer/.test(timingTile())) return;
+  try {
+    timingDb({ v: 1, level: 'rank', state, kind: r.kind, tile: timingTile(), at: new Date().toISOString(), xgid: r.xgid, workers: r.workers, plays: res && res.plays ? res.plays.length : null,
+      book: !!(res && res.book), depth: res ? res.depth : 0, s: { p2: s(t[1]), p3: s(t[2]), p4: s(res && res.t4 != null ? res.t4 : t[3]), all: res && res.done ? s(r.end) : null }, bg,
+      device: String(navigator.userAgent || '').slice(0, 160), cores: navigator.hardwareConcurrency || 0 }, r.id);
+  } catch (e) { /* never in the way of the ranking */ }
+}
+function rankDone(my, t0, wait) { if (POS) POS.fin = posFinish(my); if (RANK && RANK.gen === my && S.res) { RANK.end = performance.now() - t0; if (!wait) rankLog('done'); } }
+// (K40, the user's idea of 17 December 2026) After the ranking, the engine takes every listed play that has no 3-ply value
+// to 3-ply in the background, one job at a time (the selected play first, then by its last value), updating the list as
+// it goes. Never in the way: it waits while an explanation is open or anything else has the engine, stops for a
+// rollout, a new Analyze or the setup screen (bgHalt lets its one job finish instead of restarting the engine), and the
+// selected row stays on its play. BG Play's review page and hidden quiz pages run it too.
+// (Hand-off chat 4, the user's decision of 18 December 2026: "pass the 3-ply results") Every prompt built from the ranking
+// waits for the pass to end (bgWait: Explain, and so Medium, High, Ask and the deep pass, which build on its prompt; BG
+// Play's hidden quiz pages in rvQx), so Claude is told the same rows each time. At most BG_CAP ms: then the pass is
+// halted and the rows stay as they are (the explanation's timing record says bgCut). While waited for, the pass runs
+// with the explanation open (BG.want).
+const BG = { run: null, job: null, pool: null, want: false };
+const BG_CAP = 3000;
+const bgSleep = (ms) => new Promise((res) => setTimeout(res, ms));
+async function bgHalt() { if (BG.run) BG.run.stop = true; if (BG.job && BG.pool === pool) await Promise.race([BG.job, bgSleep(5000)]); }
+// the engine busy with anything but the background pass's one job (that job is let finish, not restarted for)
+const bgOnly = () => !!(BG.job && pool && BG.pool === pool && !pool.queue.length && pool.idle.length >= pool.workers.length - 1);
+const bgFree = () => engineState === 'ready' && pool && !pool.busy() && (!S.explain || BG.want) && S.mode === 'results' && !(S.res && S.res.rollout);
+async function bgDeepen(my, board, g) {
+  const R = RANK && RANK.gen === my ? RANK : null, st = { n: 0, ms: 0, end: '' }, run = { my, stop: false };
+  if (R) R.bg = st;
+  if (BG.run) BG.run.stop = true;
+  BG.run = run;
+  try {
+    for (;;) {
+      if (run.stop || my !== gen || !S.res || S.res.run !== my || S.res.rollout) break;
+      const todo = S.res.plays.filter((p) => p.e3 == null);
+      if (!todo.length) { st.end = 'done'; break; }
+      if (!bgFree()) { await bgSleep(300); continue; }
+      const sel = (ranked()[S.sel] || {}).name, v = (p) => (p.e2 != null ? p.e2 : p.e1);
+      const c = todo.find((p) => p.name === sel) || todo.reduce((a, b) => (v(b) > v(a) ? b : a));
+      const t1 = performance.now();
+      BG.pool = pool; BG.job = job({ cmd: 'eval', board, cand: c.b, ply: 3, g }).catch(() => null);
+      const r = await BG.job; BG.job = null; st.ms += performance.now() - t1;
+      if (!r || my !== gen || run.stop || !S.res || S.res.run !== my) break;
+      const now = (ranked()[S.sel] || {}).name;        // the row selected now (it may have changed during the job)
+      c.e3 = r.e; c.p3 = r.p; st.n++;
+      const el = document.querySelector('#side .list'), top = el ? el.scrollTop : 0;
+      selKeep(now); pickPreview(); render();
+      const el2 = document.querySelector('#side .list'); if (el2 && top) el2.scrollTop = top;     // the list keeps its scroll
+    }
+  } finally { if (BG.run === run) BG.run = null; if (R && RANK === R) rankLog('done'); }
+}
+const bgLive = () => !!(BG.run && !BG.run.stop);
+// Waits for the pass to end, BG_CAP ms at most; then halts it (the job running is let finish and its result dropped).
+// null when there was no pass to wait for (a cube decision, the book, nothing left below 3-ply, the pass already over).
+async function bgWait() {
+  if (!bgLive()) return null;
+  const t0 = performance.now(); BG.want = true;
+  try { while (bgLive() && performance.now() - t0 < BG_CAP) await bgSleep(25); } finally { BG.want = false; }
+  const cut = bgLive(); if (cut) BG.run.stop = true;
+  return { s: Math.round((performance.now() - t0) / 10) / 100, cut };
+}
 const LEVELS = [{ ply: 2, keep: 16, margin: 0.20 }, { ply: 3, keep: 8, margin: 0.12 }];
 async function analyze() {
   if (engineState !== 'ready') return;
+  const tap = performance.now(); rankLog('left');
+  await bgHalt();                                     // (K40) the background pass's one job finishes: no engine restart for it
   if (pool.busy()) { await restartPool(); if (engineState !== 'ready') return; }
   const my = ++gen, g = gameG(), t0 = performance.now();
   impAnalyzed();                                      // an import's record, when still open (U6)
-  S.mode = 'results'; S.sel = 0; S.explain = null; S.preview = null;
+  S.mode = 'results'; S.sel = 0; S.explain = (POS && POS.hold) || null; S.preview = null;
   S.pos = { board: S.board.slice(), dice: S.decision === 'checker' && S.dice ? S.dice.slice() : null, cube: { ...S.cube }, game: { ...S.game }, g };
-  S.res = { kind: S.decision === 'checker' ? 'checker' : 'cube', depth: 0, t: [], plays: [], levels: {}, rollout: null };
+  S.res = { kind: S.decision === 'checker' ? 'checker' : 'cube', depth: 0, t: [], plays: [], levels: {}, rollout: null, run: my };
   saveState(); saveLast(); render();
+  RANK = { id: timingId(), gen: my, off: t0 - tap, kind: S.res.kind, xgid: toXgid(S.pos), workers: S.workers || 0 };
   await pool.all({ cmd: 'reset' });
   try {
     if (S.decision === 'checker') await analyzeChecker(my, g, t0); else await analyzeCube(my, g, t0);
@@ -849,7 +929,7 @@ async function analyze() {
 }
 async function analyzeChecker(my, g, t0) {
   const [d1, d2] = S.dice, board = S.board.slice();
-  S.res = { kind: 'checker', depth: 0, t: [], pending: 0, plays: [], rollout: null };
+  S.res = { kind: 'checker', depth: 0, t: [], pending: 0, plays: [], rollout: null, run: my };
   const ms = await job({ cmd: 'moves', board, d1, d2, g });
   if (my !== gen) return;
   S.res.plays = ms.map((m) => ({ b: m.b, name: m.name, e1: m.e, p1: m.p }));
@@ -861,7 +941,7 @@ async function analyzeChecker(my, g, t0) {
     if (bk.plays.every((x) => x.ref)) S.res.book = bk;
   }
   S.res.depth = 1; S.res.t[0] = performance.now() - t0; pickPreview(); render();
-  if (S.res.plays.length < 2) { S.res.depth = 4; S.res.done = true; render(); return; }
+  if (S.res.plays.length < 2) { S.res.depth = 4; S.res.done = true; render(); rankDone(my, t0); return; }
   const evalAll = (cands, ply) => Promise.all(cands.map((c) => job({ cmd: 'eval', board, cand: c.b, ply, g }).then((r) => {
     if (my !== gen) return; c['e' + ply] = r.e; c['p' + ply] = r.p; render();
   })));
@@ -875,24 +955,26 @@ async function analyzeChecker(my, g, t0) {
     S.res.depth = L.ply; S.res.t[L.ply - 1] = performance.now() - t0; pickPreview(); render();
   }
   // Book positions stop here, as the trainer: turns 1-2 are the book's rollouts, turn 3 is the stored 3-ply list.
-  if (S.res.book) { S.res.done = true; pickPreview(); render(); return; }
+  if (S.res.book) { S.res.done = true; pickPreview(); render(); rankDone(my, t0); return; }
   // 4-ply: the best four first, then every other play that reached 3-ply.
   const first = cur.slice(0, 4), rest = cur.slice(4);
   S.res.pending = rest.length;
   await evalAll(first, 4); if (my !== gen) return;
-  S.res.depth = 4; S.res.t[3] = performance.now() - t0; pickPreview(); render();
+  S.res.depth = 4; S.res.t[3] = S.res.t4 = performance.now() - t0; pickPreview(); render();
   if (rest.length) { await evalAll(rest, 4); if (my !== gen) return; }
   S.res.pending = 0; S.res.done = true; S.res.t[3] = performance.now() - t0; pickPreview(); render();
+  rankDone(my, t0, true);
+  bgDeepen(my, board, g);                             // (K40) the plays left at 1- or 2-ply, to 3-ply in the background
 }
 async function analyzeCube(my, g, t0) {
   const board = S.board.slice();
-  S.res = { kind: 'cube', depth: 0, t: [], levels: {}, rollout: null };
+  S.res = { kind: 'cube', depth: 0, t: [], levels: {}, rollout: null, run: my };
   const got = (ply, r) => { if (my !== gen) return; S.res.levels[ply] = r; S.res.depth = Math.max(...Object.keys(S.res.levels).map(Number)); S.res.t[ply - 1] = performance.now() - t0; render(); };
   const p34 = [3, 4].map((ply) => job({ cmd: 'cube', board, ply, g }).then((r) => got(ply, r)));
   got(1, await job({ cmd: 'cube', board, ply: 1, g }));
   got(2, await job({ cmd: 'cube', board, ply: 2, g }));
   await Promise.all(p34); if (my !== gen) return;
-  S.res.done = true; render();
+  S.res.done = true; render(); rankDone(my, t0);
 }
 // Ranking: each play at its deepest depth; errors against the leader at the play's own depth.
 // The book's ranking (exactly the trainer's numbers), then the plays it doesn't list: the engine's cost against the book's
@@ -912,6 +994,7 @@ function bookRanked(r) {
 }
 function ranked() {
   const r = S.res; if (!r || r.kind !== 'checker' || !r.plays.length) return [];
+  if (r.frozen) return r.plays;                       // (positions) a kept ranking, as it was shown
   if (r.book && !r.plays.some((p) => p.ro)) return bookRanked(r);
   const lvOf = (p) => (p.ro ? 5 : p.e4 != null ? 4 : p.e3 != null ? 3 : p.e2 != null ? 2 : 1);
   const val = (p, lv) => (lv === 5 ? p.ro.e : p['e' + lv]);
@@ -927,13 +1010,16 @@ function ranked() {
   });
   return rows.sort((a, b) => b.lv - a.lv || a.err - b.err);
 }
+// (K34) the selected row stays on its play when the ranking changes under it (a rollout, the background pass of K40)
+function selKeep(name) { if (!name) return; const i = ranked().findIndex((p) => p.name === name); if (i >= 0) S.sel = i; }
 function pickPreview() { if (S.rvItem && RV.follow) rvSync(); const r = ranked()[S.sel]; S.preview = r ? { after: r.b, name: r.name } : null; }
-function backToSetup() { if (REVIEW) { rvReload(); return; } gen++; S.mode = 'setup'; S.preview = null; S.explain = null; if (pool && pool.busy()) restartPool(); render(); }
+function backToSetup() { if (REVIEW) { rvReload(); return; } if (POS) posKeepRank(true); gen++; rankLog('left'); S.mode = 'setup'; S.preview = null; S.explain = null; if (pool && pool.busy() && !bgOnly()) restartPool(); render(); }
 const eqs = (e) => (e >= 0 ? '+' : '−') + Math.abs(e).toFixed(3);
 const pct = (x) => (100 * x).toFixed(1) + '%';
 const fmtT = (t) => (t == null ? '' : t < 1000 ? ` · ${Math.round(t)} ms` : ` · ${(t / 1000).toFixed(1)} s`);
 function statusLine() {
   const r = S.res;
+  if (r.frozen) return posStatus(r);
   if (r.waiting) return `<div class="status"><span class="run">Starting…</span></div>`;
   if (!r.depth && !r.done && !r.error) return `<div class="status"><span class="run">Analysing…</span></div>`;   // not "No legal play" before the plays are listed
   if (r.error) return `<div class="status" style="color:var(--bad)">${r.error}</div>`;
@@ -982,20 +1068,32 @@ function cubeLevel() {
 // ------------------------------------------------------------- rollouts (on the phone)
 const RO_PRESETS = { quick: { preset: 1, n: 1296, label: '1-ply, truncated at 5 moves, 1296 games', cubeN: 1296 },
   standard: { preset: 3, n: 360, label: '3-ply/2-ply, truncated at 7 moves, 360 games (≈ XG Roller++)', cubeN: 432 } };
+// (23 December 2026) A rollout always uses the same dice (its seed), so a second one at the same setting gives the same
+// figures: what has been rolled out says "Rolled out" (p: the selected play; a cube decision needs none), never "Roll out
+// again". A play that was not among those rolled out, or another setting (More: Quick or Standard), can still be rolled out.
+const roDone = (r, p) => { const n = RO_PRESETS[S.roPreset].preset; return r.kind === 'checker' ? !!(p && p.ro && p.roPreset === n) : !!(r.rollout && r.rollout.done && r.rollout.preset === n); };
+const roBtn = (r, p, off) => (roDone(r, p) ? `<button style="flex:1.3" disabled title="Rolled out already: the same dice would give the same figures">Rolled out</button>`
+  : `<button style="flex:1.3" ${off ? 'disabled' : ''} onclick="startRollout()">Roll out</button>`);
 async function startRollout() {
-  const r = S.res, my = gen, g = S.pos.g, P = RO_PRESETS[S.roPreset];
-  if (!pool || pool.busy()) { await restartPool(); if (engineState !== 'ready') return; }
-  const t0 = performance.now();
-  r.rollout = { done: false, prog: {}, label: P.label };
+  if (POS && !(await posLive())) return;
+  await bgHalt();                                     // (K40) the background pass stops, its one job let finish
+  const r = S.res, g = S.pos.g, P = RO_PRESETS[S.roPreset], selName = r.kind === 'checker' ? (ranked()[S.sel] || {}).name : '';
+  // (23 December 2026) `my` is read after the restart: restartPool raises gen, so with a busy pool every result was
+  // dropped and the panel said "Rolling out" for ever. Anything else that raised gen meanwhile (the user left): no rollout.
+  let my = gen;
+  if (!pool || pool.busy()) { await restartPool(); if (engineState !== 'ready' || gen !== my + 1) return; my = gen; }
+  const t0 = performance.now(), had = r.rollout && r.rollout.done && r.rollout.preset === P.preset ? r.rollout : null;
+  r.rollout = { done: false, prog: {}, label: P.label, preset: P.preset, had };      // had: the rollout this one adds a play to (Cancel goes back to it)
   render();
   const tick = () => { if (my === gen) { const el = $('roProg'); if (el) { const v = Object.values(r.rollout.prog); const f = v.length ? v.reduce((a, b) => a + b, 0) / v.length : 0; el.style.width = (100 * f).toFixed(1) + '%'; } } };
   try {
     if (r.kind === 'checker') {
-      const list = ranked(), pick = list.slice(0, 4); const sel = list[S.sel]; if (sel && !pick.includes(sel)) pick.push(sel);
+      const list = ranked(), four = list.slice(0, 4); const sel = list[S.sel]; if (sel && !four.includes(sel)) four.push(sel);
+      const pick = (RV.qx && RV.qx.rollout && RV.qx.rollout.plays ? list.filter((x) => RV.qx.rollout.plays.includes(x.name)) : four).filter((x) => !roDone(r, x));      // (rolled out already at this setting: the same figures, not run again)
       await Promise.all(pick.map((x, i) => job({ cmd: 'rollPlay', post: x.b, preset: P.preset, n: P.n, seed: 1, g }, ([d, t]) => { r.rollout.prog[i] = d / t; tick(); })
         .then((res) => { if (my !== gen) return; x.ref.ro = res; x.ref.roPreset = P.preset; r.rollout.prog[i] = 1; tick(); })));
     } else {
-      const parts = Math.min(4, S.workers), per = Math.round(P.cubeN / parts / 36) * 36 || 36;
+      const parts = (RV.qx && +RV.qx.parts) || Math.min(4, S.workers), per = Math.round(P.cubeN / parts / 36) * 36 || 36;
       const out = await Promise.all(Array.from({ length: parts }, (_, i) => job({ cmd: 'rollCube', board: S.pos.board, preset: P.preset, n: per, seed: 1 + i * 7919, g }, ([d, t]) => { r.rollout.prog[i] = d / t; tick(); })));
       if (my !== gen) return;
       const mean = (k) => out.reduce((a, o) => a + o[k], 0) / out.length, se = (k) => Math.sqrt(out.reduce((a, o) => a + o[k] * o[k], 0)) / out.length;
@@ -1005,38 +1103,38 @@ async function startRollout() {
       r.rollout.label += ` · ±${Math.max(r.rollout.L.nd_se, r.rollout.L.dt_se).toFixed(3)}`;
     }
     if (my !== gen) return;
-    r.rollout.done = true; r.rollout.secs = (performance.now() - t0) / 1000; r.rollout.label += ` · ${r.rollout.secs.toFixed(0)} s`;
-    pickPreview(); render();
+    r.rollout.done = true; r.rollout.secs = roSecs('own', (performance.now() - t0) / 1000); r.rollout.label += ` · ${r.rollout.secs.toFixed(0)} s`;
+    selKeep(selName); pickPreview(); render(); if (POS) posKeepRank();          // (K34) the selected row stays on its play
   } catch (e) { if (my === gen) { r.rollout = null; toast('Rollout stopped'); render(); } }
 }
-async function cancelRollout() { const r = S.res; r.rollout = null; if (r.kind === 'checker') r.plays.forEach((p) => delete p.ro); await restartPool(); render(); }
+async function cancelRollout() { const r = S.res, had = (r.rollout && r.rollout.had) || null; r.rollout = had; if (!had && r.kind === 'checker') r.plays.forEach((p) => delete p.ro); await restartPool(); render(); }
 function rolloutBar() {
-  return `<div class="row" style="align-items:center"><div style="flex:3"><div class="small muted">Rolling out on this phone…</div><div class="prog"><div id="roProg"></div></div></div><button style="flex:1" onclick="cancelRollout()">Cancel</button></div>`;
+  return `<div class="row" style="align-items:center"><div style="flex:3"><div class="small muted">Rolling out on this device…</div><div class="prog"><div id="roProg"></div></div></div><button style="flex:1" onclick="cancelRollout()">Cancel</button></div>`;
 }
 
 // ------------------------------------------------------------- results panel
 function sideResults() {
   const r = S.res, title = S.rvItem && S.rvItem.dice ? rvTabs() : r.kind === 'checker' ? `To play ${S.pos.dice[0]}-${S.pos.dice[1]}` : `Cube decision`;
   if (S.rvItem && RV.follow) rvSync();
-  const head = `${rvBar()}<div class="bar-top"><div class="title">${title}${statusLine()}</div>${fsBtn()}<button class="icon" onclick="openMenu()" aria-label="More">⋯</button></div>`;
+  const head = `${POS ? '' : rvBar()}<div class="bar-top">${POS ? '<button onclick="backToSetup()">← Edit</button>' : ''}<div class="title">${title}${statusLine()}</div>${fsBtn()}${posBtn('rec')}<button class="icon" onclick="openMenu()" aria-label="More">⋯</button>${posBtn('x')}</div>`;
   const busyRO = r.rollout && !r.rollout.done;
   if (r.kind === 'checker') {
     const list = ranked();
     const rows = list.map((p, i) => `<tr class="${i === S.sel ? 'sel' : ''} ${i === 0 ? 'first' : ''}" onclick="RV.follow=false;S.sel=${i};pickPreview();render()"${DESKTOP ? ` onmouseenter="hoverPlay(${i})"` : ''}><td class="n">${i + 1}</td><td class="mv">${p.name}${rvTag(p)}${p.book ? (p.book.models || []).map((m) => `<span class="mdl">${{ xg: 'XG', sage: 'Sage', gnu: 'GNU' }[m]}</span>`).join('') + (p.book.rule ? '<span class="mdl rl">Rule</span>' : '') + (p.book.tag ? `<small class="btag">${p.book.tag}</small>` : '') : ''}</td><td class="eq">${(r.book ? p.unlisted : p.lv < Math.max(...list.map((x) => x.lv))) ? `<i>${eqs(p.e)}</i>` : eqs(p.e)}</td><td class="err${rvMine(p) ? ' rvmine' : i ? ' ' + errBand(p.err) : ''}"${rvMine(p) ? ' title="4-ply. Your error was counted from the rollout above."' : ''}>${i ? '−' + Math.max(0, p.err).toFixed(3) : 'best'}</td><td class="d">${lvTxt(p, true)}</td></tr>`).join('');
     const sel = list[S.sel];
-    $('side').innerHTML = `${head}${rvRoBlock()}<div class="list"><table${DESKTOP ? ' onmouseleave="hoverPlay(-1)"' : ''}>${rows}</table>${bookNotes(r)}</div>
+    $('side').innerHTML = `${head}${rvRoBlock()}<div class="list"><table${DESKTOP ? ' onmouseleave="hoverPlay(-1)"' : ''}>${rows}</table>${bookNotes(r)}${posNote(r)}</div>
       ${sel && sel.probs ? probTable(sel.probs, `after #${S.sel + 1}`) : ''}
-      ${busyRO ? rolloutBar() : `<div class="row">${RV.canExplain ? `<button class="primary" style="flex:2;font-size:13.5px" ${list.length < 2 ? 'disabled' : ''} onclick="openExplain()">Explain #${S.sel + 1}</button>` : ''}<button style="flex:1.3" ${list.length < 2 || !r.done || (r.book && r.book.turn < 3) ? 'disabled' : ''} title="${r.book && r.book.turn < 3 ? 'Opening moves are never rolled out: the book’s plays were rolled out already' : ''}" onclick="startRollout()">${r.book && r.book.turn < 3 ? 'Book: no rollout' : r.rollout ? 'Roll out again' : 'Roll out'}</button></div>`}`;
+      ${busyRO ? rolloutBar() : `<div class="row">${RV.canExplain ? `<button class="primary" style="flex:2;font-size:13.5px" ${list.length < 2 ? 'disabled' : ''} onclick="openExplain()">${posRead() || `Explain #${S.sel + 1}`}</button>` : ''}${r.book && r.book.turn < 3 ? '<button style="flex:1.3" disabled title="Opening moves are never rolled out: the book’s plays were rolled out already">Book: no rollout</button>' : roBtn(r, sel, list.length < 2 || !r.done)}</div>`}${posPlayRow()}`;
   } else {
     const L = cubeLevel(); if (!L) { $('side').innerHTML = head + '<div class="small muted">Analysing…</div>'; return; }
     const v = cubeVerdict(L, S.pos.cube, S.pos.game);
     $('side').innerHTML = `${head}${rvRoBlock()}<div class="cubebox"><div class="verdict">${v.title}</div>
       <table>${v.rows.map(([n, e, best]) => `<tr><td>${best ? `<b class="best">${n}</b>` : n}</td><td class="r">${eqs(e)}</td></tr>`).join('')}</table>
       <div class="verdict2">${rvWho(1)}: <b>${v.you}</b>${costBands(v.youCost)}</div>
-      <div class="verdict2">${rvWho(2)}: <b>${v.opp}</b>${costBands(v.oppCost)}</div>${rvCubePlayed(L)}</div>
+      <div class="verdict2">${rvWho(2)}: <b>${v.opp}</b>${costBands(v.oppCost)}</div>${rvCubePlayed(L)}${posNote(r)}</div>
       ${probTable(L.probs, 'before rolling')}
       <div class="spacer"></div>
-      ${busyRO ? rolloutBar() : `<div class="row">${RV.canExplain ? `<button class="primary" style="flex:2;font-size:13.5px" ${S.pos.cube.owner === 2 ? 'disabled' : ''} onclick="openExplain()">Explain</button>` : ''}<button style="flex:1.3" ${!r.done || S.pos.cube.owner === 2 ? 'disabled' : ''} onclick="startRollout()">${r.rollout ? 'Roll out again' : 'Roll out'}</button></div>`}`;
+      ${busyRO ? rolloutBar() : `<div class="row">${RV.canExplain ? `<button class="primary" style="flex:2;font-size:13.5px" ${S.pos.cube.owner === 2 ? 'disabled' : ''} onclick="openExplain()">${posRead() || 'Explain'}</button>` : ''}${roBtn(r, null, !r.done || S.pos.cube.owner === 2)}</div>`}${posPlayRow()}`;
   }
 }
 
@@ -1200,7 +1298,9 @@ function explainTarget() {
   if (S.res.kind === 'checker') {
     const list = ranked(), sel = list[S.sel], best = list[0], other = sel === best ? list[1] : sel;
     const cost = best.e - other.e, changed = !best.book && other.e3 != null && best.e3 != null && other.e3 > best.e3;
-    return { key: xKey(sel, best, other), sel, best, other, cost, changed, close: cost < 0.02 || changed,
+    // (K39) both plays rolled out: the line under the explanation gives the rollout's verdict, not "a rollout could change the order"
+    const ro = best.lv === 5 && other.lv === 5 ? { best: best.name, cost } : null;
+    return { key: xKey(sel, best, other), sel, best, other, cost, changed, close: !ro && (cost < 0.02 || changed), ro,
       title: sel === best ? `Why ${best.name} is best` : `Why ${best.name} beats ${sel.name}` };
   }
   const L = cubeLevel(), v = cubeVerdict(L, S.pos.cube, S.pos.game);
@@ -1229,7 +1329,7 @@ function whiteRollNote(rs) {
 }
 async function gatherCube() {
   const g = S.pos.g, rolls = []; for (let a = 1; a <= 6; a++) for (let b = a; b <= 6; b++) rolls.push([a, b]);
-  const parts = Math.min(S.workers, 4), chunks = Array.from({ length: parts }, (_, i) => rolls.filter((_, j) => j % parts === i));
+  const parts = (RV.qx && +RV.qx.parts) || Math.min(S.workers, 4), chunks = Array.from({ length: parts }, (_, i) => rolls.filter((_, j) => j % parts === i));
   const rows = (await Promise.all(chunks.map((c) => job({ cmd: 'cubeRows', board: S.pos.board, rolls: c, g })))).flat();
   gatherCube.rows = rows;
   const [bb, bw] = await job({ cmd: 'bear', boards: [S.pos.board, flip(S.pos.board)] });
@@ -1461,17 +1561,22 @@ function promptCube(t, groups) {
   return `${RULES}\n\n---\n# The position\n${gameText()}\n${boardText(b)}\nBlue is on roll and deciding whether to ${d}; White decides whether to take.\n\n# Engine cube verdict (Open Sage ${S.res.rollout && S.res.rollout.done ? 'rollout' : S.res.depth + '-ply'}; per unit of the current cube, from Blue's side)\nNo ${d} ${L.equity_nd.toFixed(3)}; ${d}/take ${(L.is_beaver ? L.equity_dt / 2 : L.equity_dt).toFixed(3)}; ${d}/pass ${L.equity_dp.toFixed(3)}${L.is_beaver ? `; ${d}/beaver ${L.equity_dt.toFixed(3)}` : ''}.\nVerdict: ${t.v.title}. Blue: ${t.v.you}${t.v.youCost}. White: ${t.v.opp}${t.v.oppCost}.\n\n# How firm the verdict is\n${JSON.stringify(f)}\n${close ? `BORDERLINE (${[f.double_or_not_is_borderline ? 'double or not' : '', f.take_or_pass_is_borderline ? 'take or pass' : ''].filter(Boolean).join('; ')}): follow 1c.3 (Borderline) in the rules.` : 'Clear-cut: explain the engine\'s answer.'}\n\n# Race\nPip counts: Blue ${pm}, White ${po}; Blue ${pm <= po ? 'leads' : 'trails'} by ${Math.abs(po - pm)} pips, ${Math.abs(lead)}% of Blue's count. ${raceTxt}\n${bgc ? `\n# Back game (the position's facts, counted from the board)\n${JSON.stringify({ back_game: bgc })}${bgRulesIf(true)}\n` : ''}${tp ? `\n# Take point (money; White's chances against what a take needs; write them in these words, never as percentages)\n${JSON.stringify(tp)}\n` : ''}${race ? '' : `\n# PRAT facts (computed on the phone; board numbering)\nPosition, Blue: ${JSON.stringify(blue)}\nPosition, White: ${JSON.stringify(white)}\nRace: Blue ${pm}, White ${po} (see above).\nThreats, Blue: ${(gatherCube.extra && gatherCube.extra.threats ? gatherCube.extra.threats.blue_rolls_of_36_that_hit_or_make_a_point : 0)} of Blue's 36 rolls hit or make a point next turn (list under Threats and market).\nThreats, White: after Blue's best play, ${leave.reduce((a, r) => a + r.w, 0)} of Blue's 36 rolls leave White a shot; White's hitting rolls average ${avgShots.toFixed(1)} of 36 across all Blue rolls.\n`}${gatherCube.bear ? `\n# Bear-off counts (exact, computed on the phone; quote these numbers, don't estimate)\n${JSON.stringify(gatherCube.bear)}\n(bears_off_this_turn_of_36: rolls that bear off every remaining checker this turn; missing_rolls: the rolls that don't (when most rolls miss, finishing_rolls lists the rolls that do and misses_with_rolls_of_36 counts the others); bears_off_within_two_turns_of_1296: sequences of two rolls, playing the first roll to give the best chance with the second. White's counts are for White's next turn, which comes after Blue's roll.)\n` : ''}${wdq}\n# Threats and market (counts of rolls, never percentages)\n${JSON.stringify(gatherCube.extra)}\n\n# Blue's 21 rolls, grouped by what Blue's best play does (2-ply cube evaluations of White's position afterwards)\ntake_share > 0: White's take loses on those rolls; double_share > 0: doubling gains for Blue on those rolls. blue_wins_after / blue_gammons_after: Blue's chances after that group of rolls.\n${JSON.stringify(groups)}\n\n# Write the explanation now\nFollow section 1c of the rules: the first line with the engine's verdict exactly as given (${t.v.title})${close ? ', marked as close' : ''}, with what the wrong actions cost; then two to four bullets, in the order of 1c.2; the last line "At the table:".\n${sw}\nCall the players by their checker colours, Blue and White; where the data says who a player is, add the name in parentheses at the first mention ("Blue (you)"), then the colour alone. Never a bare "you", "I" or "the opponent". Write rolls high die first (4-1, not 1-4). Market losers and threats are numbers of rolls (for example "9 of Blue's 36 rolls"), game chances coarse words; never percentages. Use only counts that appear in the data; never say "every roll" or "all" unless the data gives 36 of 36.`;
 }
 async function openExplain() {
+  // (hand-off chat 4) the background pass ends first, so the prompt's rows are the same each time (bgWait)
+  let w = null, bgw = null;
+  if (bgLive()) { w = S.explain = { t: explainTarget(), text: '', deep: [], check: null, state: 'run', step: 'Finishing the engine’s list…', err: '' }; render(); bgw = await bgWait(); if (S.explain !== w) return; }
+  if (POS) { const g0 = gen; await posSettled(); if (gen !== g0 || S.mode !== 'results' || (w && S.explain !== w)) return; }
   const t = explainTarget();
   const hit = xcache[t.key];
-  S.explain = { t, stale: hit ? hit.stale || '' : '', secs: hit ? hit.secs || null : null, text: hit ? hit.text : '', by: hit ? hit.by : '', at: hit ? hit.at || '' : '', check: hit ? hit.check : null, prompt: hit ? hit.prompt : '', deep: hit ? hit.deep : [], state: hit ? 'done' : 'run', step: 'Gathering the facts on the phone…', err: '' };
+  S.explain = Object.assign(w || {}, { bgw, t, stale: hit ? hit.stale || '' : '', secs: hit ? hit.secs || null : null, text: hit ? hit.text : '', by: hit ? hit.by : '', at: hit ? hit.at || '' : '', check: hit ? hit.check : null, prompt: hit ? hit.prompt : '', deep: hit ? hit.deep : [], state: hit ? 'done' : 'run', step: 'Gathering the facts on the phone…', err: '' });
   render();
-  if (xcache[t.key]) return;
+  if (xcache[t.key]) { if (POS) posSync(); return; }
+  if (POS && posExplain(t)) return;      // (positions) what is kept for it, or the engine first
   const mine = S.explain;
   // BG Play: the analysis the database keeps for this decision, looked up beside the facts and shown as soon as it is found
   const tk0 = performance.now();
   let keptSecs = null;
-  const keptP = rvKept(t).then((k) => { if (k !== undefined) keptSecs = Math.round((performance.now() - tk0) / 10) / 100; if (k && S.explain === mine) rvKeptShow(mine, k); return k || null; });
-  if (!sampleFn && !(await keptP)) { mine.state = 'err'; mine.err = 'Claude is not available to this page here. Open the analyzer inside the Claude app, signed in, and allow it to ask Claude.'; render(); return; }
+  const keptP = rvKept(t).then((k) => { if (k !== undefined) keptSecs = Math.round((performance.now() - tk0) / 10) / 100; if (k && S.explain === mine) rvKeptShow(mine, k); if (S.explain === mine) rvH1Open(mine); return k || null; });
+  if (!sampleFn && !(await keptP)) { mine.state = 'err'; mine.err = 'Claude is not available to this page here. Open ' + (POS ? 'BG Play' : 'the analyzer') + ' inside the Claude app, signed in, and allow it to ask Claude.'; render(); return; }
   let waitT = 0, stopT = 0;
   const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
   mine.abort = () => { try { ctrl && ctrl.abort(); } catch (e) {} };
@@ -1483,11 +1588,11 @@ async function openExplain() {
     const tq1 = performance.now();
     const kept = await keptP, tqk = performance.now();
     if (S.explain !== mine) return;
-    if (kept) {            // nothing is asked of Claude: the kept analysis is this decision's explanation
+    if (kept || rvOpened(mine)) {            // nothing is asked of Claude: the kept analysis is this decision's explanation (or BG Play's list opened it: no quick one unasked)
       mine.prompt = prompt; mine.state = 'done';
       xcache[t.key] = { text: '', check: null, prompt, deep: mine.deep, by: '', secs: null };
       const sec = (a, b) => Math.round((b - a) / 100) / 10;
-      timingLog({ level: 'kept', kind: S.res.kind, enginePass: false, total: sec(tk0, tqk), steps: [['database: the kept analysis found (beside the facts)', keptSecs], ['engine: facts for questions and the copy', sec(tq0, tq1)]] });
+      if (kept) timingLog({ level: 'kept', kind: S.res.kind, enginePass: false, total: sec(tk0, tqk), steps: [['database: the kept analysis found (beside the facts)', keptSecs], ['engine: facts for questions and the copy', sec(tq0, tq1)]] });
       render(); return;
     }
     mine.prompt = prompt; mine.step = 'Claude is writing… (uses your Claude usage)'; render();
@@ -1497,11 +1602,12 @@ async function openExplain() {
     if (!ok && document.fullscreenElement) { fsUserExit = true; try { await document.exitFullscreen(); } catch (e) {} setTimeout(() => { fsUserExit = false; }, 30000); }
     waitT = setTimeout(() => { if (S.explain === mine && !mine.text) { mine.slow = true; render(); } }, 20000);
     stopT = setTimeout(() => { if (!mine.text) mine.abort(); }, 120000);
-    const opts = { ...QUICK_MODEL, onText: ({ text }) => { if (S.explain === mine) { mine.text = text; if (mine.slow) { mine.slow = false; render(); } updateExplainText(); } } };
+    const qp = prompt + nameSwap(QUICK_TASK), qc = callNote(null, 'quick', qp);
+    const opts = { ...QUICK_MODEL, onText: ({ text }) => { callText(qc); if (S.explain === mine) { mine.text = text; if (mine.slow) { mine.slow = false; render(); } updateExplainText(); } } };
     if (ctrl) opts.signal = ctrl.signal;
-    const r = await sampleFn(prompt + nameSwap(QUICK_TASK), opts);
+    const r = await sampleFn(qp, opts); qc.r = String((r && r.text) || '').length;
     mine.text = r.text || mine.text; mine.by = whoAnswered(r, QUICK_MODEL); mine.at = new Date().toISOString();
-    { const tq2 = performance.now(), sec = (a, b) => Math.round((b - a) / 100) / 10; mine.secs = { facts: sec(tq0, tq1), claude: sec(tqk, tq2) };
+    { const tq2 = performance.now(), sec = (a, b) => Math.round((b - a) / 100) / 10; timingCallsNext = callsRec([qc]); mine.secs = { facts: sec(tq0, tq1), claude: sec(tqk, tq2) };
       timingLog({ level: 'quick', kind: S.res.kind, total: sec(tq0, tq2), steps: [['engine: facts for the quick explanation', sec(tq0, tq1)],
         // the lookup shows in the record only when it took time: beside the facts, and any wait for it after them
         ...(keptSecs != null && keptSecs >= 0.05 ? [['database: looking for a kept analysis (beside the facts)', keptSecs]] : []), ...(sec(tq1, tqk) >= 0.1 ? [['database: waiting for that lookup after the facts', sec(tq1, tqk)]] : []),
@@ -1510,7 +1616,7 @@ async function openExplain() {
     // No second pass (2026-11-29): the quick explanation is a first read, labelled as not checked.
     if (S.explain !== mine) return;
     const check = null;
-    mine.check = check; mine.checking = false; mine.state = 'done'; xcache[t.key] = { text: mine.text, check, prompt, deep: mine.deep, by: mine.by, secs: mine.secs, at: mine.at };
+    mine.check = check; mine.checking = false; mine.state = 'done'; xcache[t.key] = { text: mine.text, check, prompt, deep: mine.deep, by: mine.by, secs: mine.secs, at: mine.at }; if (POS) posKeepQuick(mine); else if (RVX && RVX.pfp && !RV.qx && mine.text) pfPut({ quick: posQuick(mine) });
   } catch (e) {
     mine.state = 'err';
     mine.err = e && e.code === 'no_rules' ? RULES_MISSING
@@ -1587,13 +1693,16 @@ const timingChain = {};
 function timingDb(doc, id) {      // the host writes, one after another for a run (it outlives this frame)
   try { if (RVX && RVX.timing) RVX.timing(doc, id || timingId()); } catch (err) { /* the host has no database */ }
 }
+// (hand-off chat 4) bgWait: the seconds the explanation waited for the background pass (0: none), bgCut only when the cap cut it
 function timingDoc(e, id) {
+  const w = e.bgw !== undefined ? e.bgw : id && id in timingBg ? timingBg[id] : S.explain ? S.explain.bgw : null;
   return { v: 2, state: e.state || 'done', error: e.error ? String(e.error).slice(0, 300) : '', at: new Date().toISOString(), tile: timingTile(), method: METHOD_VERSION, rules: TILE_RULES, level: e.level, kind: e.kind, xgid: S.pos ? toXgid(S.pos) : '', question: !!e.question, enginePass: e.enginePass !== false,
     workers: S.workers || 0, total: e.total, steps: (e.steps || []).map((s) => ({ n: String(s[0]), s: +s[1] || 0 })), tools: e.tools || null, reasons: e.reasons !== undefined ? e.reasons : id && timingReasons[id] !== undefined ? timingReasons[id] : null,
-    device: String(navigator.userAgent || '').slice(0, 160), cores: navigator.hardwareConcurrency || 0, ...(id && timingPayNow[id] ? timingPayNow[id] : {}) };
+    device: String(navigator.userAgent || '').slice(0, 160), cores: navigator.hardwareConcurrency || 0, calls: e.calls || (id && timingCalls[id] ? callsRec(timingCalls[id]) : null), bgWait: w ? w.s : 0, ...(w && w.cut ? { bgCut: true } : {}), ...(id && timingPayNow[id] ? timingPayNow[id] : {}) };
 }
 // The timing log: the steps of the last 40 explanations made in this browser, to see where the time goes.
 function timingLog(e, id) {
+  if (!id && timingCallsNext) e = { ...e, calls: timingCallsNext }; timingCallsNext = null;
   try { timingDb(timingDoc(e, id), id); } catch (err) { /* never in the way of the answer */ }      // not awaited; at once, since BG Play's hidden page is closed right after its answer
   if (e.state === 'running') return;                                                         // the browser's own log keeps finished runs only
   try {
@@ -1643,7 +1752,7 @@ const METHOD_VERSION = '2026-11-29.3';
 // `time` "21:09"), where, link (a review's), secs, by (the writer as recorded: "Opus 5.5, effort high"), effort (a
 // review's), check (the verifier's record), checks / tier / old (an engine explanation's), method, rules, engine (what
 // the analysis was built on), replaced ({ kind, at, method, rules }) }. Returns the lines: [{ k, t }], k names the line.
-const TILE_RULES = '2026-12-16.6', TILE_RULES_LABEL = 'step 7: the rules from the flaw reports (the structure table, tempo hits and blitzes, back games and a back game in prospect, too good, double now or wait, ace-point bear-offs, the gammon trade), source links, quiz Highs with no fixed question', TILE_RULES_AT = '2026-12-16T21:30:00Z';
+const TILE_RULES = '2026-12-22.2', TILE_RULES_LABEL = 'the rules build: what the hit checker was doing, both sides of a cube decision, the gammons in crossovers, Blue’s cash after White’s reply, the roll grid always drawn, and the double-now-or-wait count also where a side is a turn from the end', TILE_RULES_AT = '2026-12-22T22:15:00Z';
 const STAMP_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const STAMP_KIND = { high: 'High', medium: 'Medium', quick: 'Quick explanation', review: 'Full game review', engine: 'Engine explanation', study: 'Reply study' };
 const STAMP_WAS = { high: 'the High', medium: 'the Medium', review: 'the full game review\'s section', engine: 'the engine explanation' };
@@ -1713,7 +1822,7 @@ function stampWas(k) {
   return o;
 }
 // Where this page's analyses are made (BG Play's review page names itself: mkreview.py)
-const xWhere = () => (RV.qx ? String(RV.qx.where || '') || ({ 'opening-quiz': 'Opening Quiz', 'opening-trainer': 'Opening Trainer' })[RVX && RVX.tile] || 'Blunder Quiz' : 'BG Play review page');
+const xWhere = () => (RV.qx ? String(RV.qx.where || '') || ({ 'opening-quiz': 'Opening Quiz', 'opening-trainer': 'Opening Trainer' })[RVX && RVX.tile] || 'Blunder Quiz' : POS ? 'BG Play positions' : 'BG Play review page');
 // The stamp as this page draws it: muted lines under the text; the corrections open from the second line, and a check
 // that gave no result keeps its Try again.
 function stampHtml(s, retry) {
@@ -1730,10 +1839,14 @@ function stampHtml(s, retry) {
 const deepStamp = (d) => ({ kind: d.level === 'medium' ? 'medium' : 'high', at: d.at || '', where: d.where || xWhere(), secs: d.secs || 0, by: d.by || '', check: d.check || null,
   method: d.method || '', rules: d.rules || '', engine: d.engine || stampEngine(d.timing), replaced: d.replaced || null });
 // The quick explanation's stamp, under its text (made by this page now: the page's method and rules)
+const quickStamp = (x) => ({ kind: 'quick', at: x.at || '', where: xWhere(), secs: x.secs ? x.secs.facts + x.secs.claude : 0, by: x.by, method: METHOD_VERSION, rules: TILE_RULES, ...((x.deep && x.deep.qs) || {}) });
 function quickStampHtml(x) {
   if (!x || x.state !== 'done' || !x.text || !x.by) return '';
-  return stampHtml({ kind: 'quick', at: x.at || '', where: xWhere(), secs: x.secs ? x.secs.facts + x.secs.claude : 0, by: x.by, method: METHOD_VERSION, rules: TILE_RULES });
+  return stampHtml(quickStamp(x));
 }
+// (K41) The stamp of an explanation as the copy packet quotes it: the lines the page shows under it, on one line
+const xStampOf = (d) => (d.kept ? rvKeptStamp(d) : deepStamp(d));
+const packetStamp = (s) => `Stamp: ${stampLines(s).map((l) => l.t).join(' | ')}`;
 function whoAnswered(r, asked) {
   if (!r) return '';
   if (asked.model && r.modelApplied === asked.model) return `Opus 5.5, effort ${asked.effort}`;
@@ -1971,6 +2084,16 @@ const timingReasons = {};
 // or its error }, and { paynow_burst: { copies, used: false } } when extra copies started for a test that then did not run;
 // (S5, N2) { nextturn: the next-turn table's seconds and engine copies, or its error }
 const timingPayNow = {};
+// (the analyzer speed build, 2026-12-17) each Claude call of a run, by timing id, for the record's `calls` beside `steps`:
+// [{n: quick|writer|verifier|revision, first: seconds to its first text (null: none yet), p: the prompt's characters,
+// r: the reply's characters (null: no reply yet)}]. The quick explanation's record has no id: its list waits in
+// timingCallsNext for the record written next without one.
+const timingCalls = {};
+let timingCallsNext = null;
+const timingBg = {};          // (hand-off chat 4) a Medium's or High's run id -> the wait of the explanation it builds on
+function callNote(list, n, prompt) { const c = { n, t0: performance.now(), f: null, p: String(prompt || '').length, r: null }; if (list) list.push(c); return c; }
+const callText = (c) => { if (c && c.f == null) c.f = performance.now(); };
+const callsRec = (list) => (Array.isArray(list) ? list.map((c) => ({ n: c.n, first: c.f == null ? null : Math.round((c.f - c.t0) / 100) / 10, p: c.p, r: c.r })) : null);
 function deepTools(log, writer) {
   log.names = log.names || []; log.gaps = log.gaps || []; if (writer) writer.gaps = log.gaps;     // writer: the deep answer (d) whose writer step this is
   const g = S.pos.g, out = (name, input, r) => { const t = nameSwap(JSON.stringify(r)); log.push(`${name} ${JSON.stringify(input)} -> ${t}`); return t.length > 6000 ? t.slice(0, 6000) + '…' : t; };
@@ -2107,7 +2230,7 @@ function pnCopies() { const c = navigator.hardwareConcurrency || 0; return !pnMo
 // dies ends its job as failed. Returns null when no extra copies are wanted.
 function pnBurst() {
   const want = pnCopies(), have = pool ? pool.workers.length : 0, n = want - have;
-  if (!(n > 0)) return null;
+  if (!(n > 0) || (SCREEN.jobs && SCREEN.jobs.done)) return null;
   const P = new Pool(n), out = { pool: P, n, want };
   out.ready = P.init(weightsBuf, manifest).then(() => P, (e) => { P.terminate(); throw e; });
   out.ready.catch(() => {});                          // seen when the step awaits it; never an unhandled rejection
@@ -2539,7 +2662,7 @@ async function tempoFacts(pre, H, Q, rowsH, rowsQ, g) {
   const thr = { hits: tpRolls(RQ, (r) => r.hits.length), key: tpRolls(RQ, (r) => key(r).length), either: tpRolls(RQ, (r) => r.hits.length || key(r).length) };
   const ret = { hits: tpRolls(RH, (r) => r.hits.length), key: tpRolls(RH, (r) => key(r).length), dance: tpRolls(RH, (r) => r.dance) };
   const q0 = [1, 2, 3, 4, 5, 6].find((q) => pre[q] === -1 && H.b[q] === 1), Qbar = Q.b.slice(); Qbar[q0]++; Qbar[0]++;
-  const v = (await varValues([Q.b, Qbar, H.b], g, VARIANTS_PLY)).map((c) => -c.equity_nd);
+  const cubes = await varValues([Q.b, Qbar, H.b], g, VARIANTS_PLY), v = cubes.map((c) => -c.equity_nd);
   const shape = (R, f) => tpRolls(R, (r) => f(r.back));
   const s3 = (b) => b[0] >= 3 && b[1] <= 1, s2 = (b) => b[0] >= 2 && b[1] >= 2;
   const out = { hit: H.name, quiet: Q.name, point: q0, threats: thr, returns: ret, values: { quiet: v[0], quiet_bar: v[1], hit: v[2] },
@@ -2547,6 +2670,8 @@ async function tempoFacts(pre, H, Q, rowsH, rowsQ, g) {
     shape: { now: { [H.name]: tpBack(H.b), [Q.name]: tpBack(Q.b) }, lead: { [H.name]: tpLead(H.b), [Q.name]: tpLead(Q.b) },
       blue3: { [H.name]: shape(RH, s3).n, [Q.name]: shape(RQ, s3).n }, both2: { [H.name]: shape(RH, s2).n, [Q.name]: shape(RQ, s2).n } } };
   out.secs = Math.round(performance.now() - t0) / 1000;
+  Object.defineProperty(out, 'cubes', { value: cubes, enumerable: false }); Object.defineProperty(out, 'qbar', { value: Qbar, enumerable: false });   // (the rules build) for the lost-turn test; not in any record
+  Object.defineProperty(out, 'boards', { value: [Q.b, Qbar, H.b], enumerable: false });     // (the rules build) and for the hit checker's test
   return out;
 }
 // Rule 3's facts for one play: the zone count (Blue's ammunition), the builders on each open home point, the home points
@@ -2709,8 +2834,264 @@ function gtText(gt, cbs) {
   }
   return L.join('\n');
 }
-const GAMMON_RULES = "# The gammon trade: the rule (it applies here: gammons count, and one compared play wins more gammons and loses more games; the verdict and the counts are above)\n- **Name the trade** (the user's 6-1 of 2026-12-14) in the summary where it decides the play, in the verdict's words above (\"13/6 wins more gammons and loses slightly more games, well above the two for one it needs\"); never a percentage. The two for one may be said: with the cube turned an extra gammon gains one stake and an extra loss costs two ([Robertie, \"Bearing Off to Win a Gammon\"](https://thegammonpress.com/backgammon-lesson-17-bearing-off-to-win-a-gammon/)); at a match score, say what the score makes of the ratio above.\n- **One bullet for each side of the trade, each a count:** the risk (the rolls that give up a point or leave a blot next turn, then the rolls that hit, as sequences of 1,296) and the gain (against a closed-out checker, Blue's checkers outside and the rolls that take a checker off with all six points kept; elsewhere, White's crossovers, checkers off, a hit).\n- **Test the cause before naming it:** the board difference you give (the checkers outside, a spare on the 6 point) is tested with `variants` and `versus` (one change after both plays that takes it away, declared with `reasons`; it need not be legal). One not tested is named as not tested; never write that the data shows no cause.\n- **Judgement:** the engine measures what a head start is worth in gammons; the counts are the player's guide.\n- **At the table** (against a closed-out checker, the cube turned): count your checkers outside before safety; one blotting roll in 36 is a small price for getting down to one.\n- **Published rules, with source and link, where they fit:** keep the closed board while you can (Robertie, the same article); an even number of checkers on the 6 point and beyond against 6-6 ([Floyd, the Stanford backgammon file](https://saildart.org/BACK[1,RWF]3)); don't bury spares deep ([Zare, \"Burying vs. Bearing In\"](https://bkgm.com/articles/Zare/BuryingVsBearingIn.html)).";
+const GAMMON_RULES = "# The gammon trade: the rule (it applies here: gammons count, and one compared play wins more gammons and loses more games; the verdict and the counts are above)\n- **Name the trade** (the user's 6-1 of 2026-12-14) in the summary where it decides the play, in the verdict's words above (\"13/6 wins more gammons and loses slightly more games, well above the two for one it needs\"); never a percentage. The two for one may be said: with the cube turned an extra gammon gains one stake and an extra loss costs two ([Robertie, \"Bearing Off to Win a Gammon\"](https://thegammonpress.com/backgammon-lesson-17-bearing-off-to-win-a-gammon/)); at a match score, say what the score makes of the ratio above.\n- **One bullet for each side of the trade, each a count:** the risk (the rolls that give up a point or leave a blot next turn, then the rolls that hit, as sequences of 1,296) and the gain (against a closed-out checker, Blue's checkers outside and the rolls that take a checker off with all six points kept; elsewhere, the gammon race's counts in the gammons' section).\n- **Test the cause before naming it:** the board difference you give (the checkers outside, a spare on the 6 point) is tested with `variants` and `versus` (one change after both plays that takes it away, declared with `reasons`; it need not be legal). One not tested is named as not tested; never write that the data shows no cause.\n- **Judgement:** the engine measures what a head start is worth in gammons; the counts are the player's guide.\n- **At the table** (against a closed-out checker, the cube turned): count your checkers outside before safety; one blotting roll in 36 is a small price for getting down to one.\n- **Published rules, with source and link, where they fit:** keep the closed board while you can (Robertie, the same article); an even number of checkers on the 6 point and beyond against 6-6 ([Floyd, the Stanford backgammon file](https://saildart.org/BACK[1,RWF]3)); don't bury spares deep ([Zare, \"Burying vs. Bearing In\"](https://bkgm.com/articles/Zare/BuryingVsBearingIn.html)).";
 const GT_FACT = "The gammon trade's block is in the data: each side of the trade must be a count from the data or a difference tested with `variants`; no percentage; never \"no cause\" or \"the data shows no cause\".";
+const GAMMONS_FACT = "The gammons' counts are in the data: each crossover count, each count of turns and each \"turns ahead\" in the text must equal the data's; the gammons named as the reason need the gammon test above, and whose gammons they are (Blue's wins or Blue's losses) must be as the data says; a gammon the data calls out of reach is not said to be in play; a lost turn given as the cause needs the lost-turn test or a `variants` test behind it; no gammon chance and no percentage.";
+const GAMMONS_RULES = "# The gammons in a checker play: the rule (it applies here: gammons count and they carry the gap or the trade; the test and the counts are above)\n- **The gammon test above decides the summary's wording:** where the gammons are more than half the gap, the summary names them as the reason and says whose they are (the data's line \"Whose gammons differ\"); otherwise they are one reason among others.\n- **One bullet, and it opens with the claim, not the count** (\"**Only lost turns gammon White: it leads the gammon race by two turns**\"). It is about the side whose gammons are at stake; a side the data calls out of reach gets a few words at most. In this order:\n  - its lead in the gammon race after each play, in turns, from the crossovers above. A crossover is a checker moving from one quarter of the board to the next, from the bar into the home board it enters, or from its home board off ([Robertie, \"A Post-Ace-Point Game Problem\"](https://thegammonpress.com/oct-15-2022-a-post-ace-point-game-problem/)); it needs every checker home and one off before the other side bears off its last;\n  - the turns it can lose: a side on the bar moves nothing else, so each dance is a whole turn (the dancing rolls, the rolls that close the board, the lost-turn test in words: most, part or little of the gammon difference);\n  - what a return hit does to that race, where a reply's counts are above.\n- **How to read it:** two or more turns ahead with no way to lose them, no gammon; within about two turns, or on the bar, it is in play, and a play that costs the other side turns can be worth real risk.\n- **The figures:** counts of crossovers, turns and rolls; never a gammon chance or a percentage.\n- **At the table:** with the cube turned, before choosing between a safe play and a hit, count the crossovers of the side at risk against the other side's to bear off, then the turns it would lose on the bar.";
+// ---- (the rules build, 19 December 2026) The gammons in a checker play (rules/cards/gammons.md): the gammon test (the gap
+// with gammons counted as single games, from the chances the plays are ranked by; no engine call), then the gammon race in
+// crossovers after each compared play, the lost turns, the same counts after the Why groups' first example replies that
+// hit, and the lost-turn test where exactly one compared play hits. The toolkit's twin is bgx.py gammonrace (figure for
+// figure: tests/analyzer/rulesbuild).
+const GAMMONS_HALF = 0.5;
+const cubelessEq = (p) => 2 * p[0] - 1 + p[1] - p[3] + p[2] - p[4];
+function gammonTest(best, cmp) {
+  const full = cubelessEq(best.probs) - cubelessEq(cmp.probs), single = 2 * (best.probs[0] - cmp.probs[0]);
+  const part = full > 1e-9 ? (full - single) / full : null;
+  return { gap: +full.toFixed(4), single: +single.toFixed(4), part: part == null ? null : +part.toFixed(3), half: part != null && part >= GAMMONS_HALF };
+}
+function gammonTestWords(t, best, other) {
+  const p = t.part;
+  if (p == null || p < 0) return `with gammons counted as single games the gammons do not favour ${best}: its edge is in the games it wins`;
+  if (p > 1.05) return `with gammons counted as single games ${best} is the worse play: the gammons are the whole gap`;
+  if (p >= 0.95) return 'with gammons counted as single games the two plays are about equal: the gammons are the whole gap';
+  if (p >= 0.75) return 'the gammons are most of the gap';
+  if (p >= GAMMONS_HALF) return 'the gammons are more than half of the gap';
+  return 'the gammons are less than half of the gap';
+}
+// (the rules build, chat 3) Whose gammons differ between the two plays, from the same chances: Blue's wins (White is the side
+// at risk), Blue's losses (Blue is), or both; "mostly" from two thirds of the two differences together. In words, no figure.
+const GW_MOST = 2 / 3;
+function gammonsWhose(best, cmp) {
+  const w = best.probs[1] + best.probs[2] - cmp.probs[1] - cmp.probs[2], l = best.probs[3] + best.probs[4] - cmp.probs[3] - cmp.probs[4], t = Math.abs(w) + Math.abs(l);
+  const wn = w >= 0 ? best.name : cmp.name, ln = l >= 0 ? best.name : cmp.name;
+  if (t < 0.005) return { risk: null, words: 'the gammons hardly differ between the two plays' };
+  if (Math.abs(w) >= GW_MOST * t) return { risk: 'White', words: `mostly Blue's wins: Blue wins more gammons after ${wn}` };
+  if (Math.abs(l) >= GW_MOST * t) return { risk: 'Blue', words: `mostly Blue's losses (White's gammons): Blue loses more gammons after ${ln}` };
+  return { risk: 'both', words: `both sides': Blue wins more gammons after ${wn}, and loses more after ${ln}` };
+}
+// The card fires: not turns 1 and 2, gammons count (gammonsCount), and the test gives half the gap or more, or the gammon
+// trade's flag fires.
+function gammonsFire(best, cmp, g, opening) {
+  if (opening || !best || !cmp || !best.probs || !cmp.probs) return null;
+  const gc = gammonsCount(g); if (!gc.count) return null;
+  const t = gammonTest(best, cmp), f = gammonTrade(best, cmp, g, opening);
+  return t.half || f ? { test: t, flag: f, why: gc.why, whose: gammonsWhose(best, cmp) } : null;
+}
+const grXo = (p) => (p === 25 ? 4 : p <= 6 ? 0 : p <= 12 ? 1 : p <= 18 ? 2 : 3);
+function grSide(b) {
+  const pts = [[25, b[25]]]; for (let q = 1; q <= 24; q++) if (b[q] > 0) pts.push([q, b[q]]);
+  const left = pts.reduce((a, [, n]) => a + n, 0), sum = (lo, hi) => { let n = 0; for (let q = lo; q <= hi; q++) if (b[q] > 0) n += b[q]; return n; };
+  return { left, off: 15 - left, home_xo: pts.reduce((a, [q, n]) => a + grXo(q) * n, 0), bar: b[25], other_home: sum(19, 24), other_outfield: sum(13, 18), own_outfield: sum(7, 12),
+    home_pips: pts.reduce((a, [q, n]) => a + (q > 6 ? (q - 6) * n : 0), 0) };
+}
+// For each side that has borne off no checker (it can still be gammoned): its save count (crossovers to bring every checker
+// home, plus 1 to bear one off), the other side's bear-off count (crossovers home plus one for each checker left), both in
+// turns (two crossovers a turn, halved and rounded up; the trailer's pips home at 8 a turn where that is more), and the
+// trailer's turns to spare (the leader's turns less the trailer's, one fewer when the leader rolls next). Blue's numbering.
+function gammonRace(b, onRoll = 'White') {
+  const sides = { Blue: grSide(b), White: grSide(flip(b)) }, out = [];
+  for (const [who, other] of [['White', 'Blue'], ['Blue', 'White']]) {
+    const t = sides[who], l = sides[other];
+    if (t.off || !t.left || !l.left) continue;
+    const save = t.home_xo + 1, bear = l.home_xo + l.left, stXo = Math.ceil(save / 2), stPips = Math.ceil(t.home_pips / 8);
+    const trail = Math.max(stXo, stPips), lead = Math.ceil(bear / 2);
+    out.push({ trailer: who, leader: other, save, save_turns: trail, by_pips: stPips > stXo, bar: t.bar, in_other_home: t.other_home, outside: t.other_outfield + t.own_outfield,
+      home_pips: t.home_pips, bear_off: bear, bear_off_turns: lead, spare: lead - trail - (onRoll === other ? 1 : 0) });
+  }
+  return out;
+}
+// Lost turns for one race: the trailer's checkers on the bar, its dancing rolls, the leader's home points, and, with one
+// home point missing and the trailer on the bar, the leader's rolls of 36 that make it next turn (the trailer standing still).
+async function grLostTurns(b, race, g) {
+  const lw = race.leader === 'White', x = lw ? flip(b) : b, gl = lw ? swapGp(g) : g;
+  const home = [1, 2, 3, 4, 5, 6].filter((q) => x[q] >= 2);
+  const out = { bar: race.bar, leader_home_points: home, dances: race.bar ? home.length * home.length : 0, closing_rolls: null };
+  if (race.bar && home.length === 5) {
+    const miss = [1, 2, 3, 4, 5, 6].find((q) => !home.includes(q)); let n = 0;
+    for (const [d1, d2] of ROLLS21) { const ms = await job({ cmd: 'moves', board: x, d1, d2, g: gl }); if (ms.some((m) => m.b[miss] >= 2)) n += d1 === d2 ? 1 : 2; }
+    out.closing_rolls = n; out.missing = miss;
+  }
+  return out;
+}
+const swapGp = (g) => ({ ...g, co: g.co === 1 ? 2 : g.co === 2 ? 1 : 0, a1: g.a2, a2: g.a1 });
+const mirrorMove = (m) => m.replace(/\b(\d+)\b(?!\))/g, (x) => String(25 - +x));
+// The board after White's reply in a reply row (its move, in Blue's numbering), from the worker's moves: Blue's numbering.
+async function replyBoard(after, key, move, g) {
+  const [d1, d2] = key.split('-').map(Number), opp = flip(after);
+  const ms = await job({ cmd: 'moves', board: opp, d1, d2, g: swapGp(g) });
+  if (move === '(no move)') return flip(ms.length ? ms[0].b : opp);
+  const m = ms.find((y) => mirrorMove(y.name) === move);
+  return m ? flip(m.b) : null;
+}
+// The lost-turn test: the quiet play with the hit checker(s) put on the bar, valued as variants values it (3-ply, White on
+// roll); Blue's net gammons after the quiet play, that position and the hit, and how much of the hit's gammon difference
+// the lost turn alone brings (most: two thirds or more; part: a third or more; little). Where the tempo hit's rule made the
+// same three positions (tempoFacts), its evaluations are used: no new call.
+// (the rules build) boards valued and their evaluations, kept on a result for the hit checker's test; not in any record
+function hrKept(o, boards, cubes) { Object.defineProperty(o, 'boards', { value: boards, enumerable: false }); Object.defineProperty(o, 'cubes', { value: cubes, enumerable: false }); return o; }
+async function lostTurnTest(pre, H, Q, g, tfx) {
+  const qs = []; for (let q = 1; q <= 24; q++) if (pre[q] === -1 && H.b[q] >= 0 && Q.b[q] === -1) qs.push(q);
+  if (!qs.length) return null;
+  const Qbar = Q.b.slice(); for (const q of qs) { Qbar[q]++; Qbar[0]++; }
+  const t0 = performance.now(), reuse = tfx && tfx.cubes && tfx.hit === H.name && tfx.quiet === Q.name && tfx.qbar && tfx.qbar.join() === Qbar.join();
+  const cs = reuse ? tfx.cubes : await varValues([Q.b, Qbar, H.b], g, VARIANTS_PLY);
+  const net = cs.map((c) => c.probs[3] + c.probs[4] - c.probs[1] - c.probs[2]);
+  const dh = net[2] - net[0], db = net[1] - net[0], frac = Math.abs(dh) >= 0.01 ? db / dh : null;
+  return hrKept({ hit: H.name, quiet: Q.name, points: qs, net_gammons: net.map((v) => +v.toFixed(4)), fraction: frac == null ? null : +frac.toFixed(3),
+    word: frac == null ? null : frac >= 2 / 3 ? 'most' : frac >= 1 / 3 ? 'part' : 'little', reused: !!reuse, secs: Math.round(performance.now() - t0) / 1000 }, [Q.b, Qbar, H.b], cs);
+}
+const grTurns = (n) => `${n} turn${Math.abs(n) === 1 ? '' : 's'}`;
+function grLine(r, lost) {
+  const where = [r.bar ? `${r.bar} on the bar` : '', r.in_other_home ? `${r.in_other_home} in ${r.leader}'s home board` : '', r.outside ? `${r.outside} in the outfields` : ''].filter(Boolean).join(', ');
+  const sp = r.spare, lead = sp > 0 ? `${r.trailer} is ${grTurns(sp)} ahead in the gammon race` : sp < 0 ? `${r.trailer} is ${grTurns(-sp)} behind in the gammon race` : 'the gammon race is level';
+  let s = `${r.trailer} can still be gammoned: its save count ${r.save} crossovers (${where || 'all home'}; ${grTurns(r.save_turns)}${r.by_pips ? `, by its ${r.home_pips} pips home` : ''}); ${r.leader}'s bear-off count ${r.bear_off} (${grTurns(r.bear_off_turns)}); ${lead}`;
+  if (lost && lost.bar) s += `; ${r.trailer} has ${lost.bar} on the bar and dances on ${lost.dances} of 36 (${r.leader}'s home points ${lost.leader_home_points.join(', ')})${lost.closing_rolls != null ? `; ${r.leader} makes its ${lost.missing} point next turn on ${lost.closing_rolls} of 36 with ${r.trailer} standing still` : ''}`;
+  return s;
+}
+// (the rules build, chat 3) The sides whose gammon is out of reach: GR_FAR turns or more ahead in the gammon race after every
+// compared play. Not a side on the bar against five or six home points, unless the gammons that differ are the other side's.
+// Their race is left out of the data; races: for each play, a list of [race, lost turns].
+const GR_FAR = 8;
+function grOut(races, risk) {
+  return ['White', 'Blue'].filter((who) => { const rs = races.flatMap((x) => x.filter(([r]) => r.trailer === who)), other = who === 'White' ? 'Blue' : 'White';
+    return rs.length > 0 && rs.every(([r]) => r.spare >= GR_FAR) && (risk === other || !rs.some(([r, lost]) => r.bar && lost && lost.leader_home_points.length >= 5)); });
+}
+function gmText(gf, names, races, reps, lt) {
+  const out = grOut(races, gf.whose.risk);
+  const L = ['# The gammons in this checker play (the gammons rule; from the chances the plays are ranked by and the board; in words and counts only)',
+    `- Gammons count here: ${gf.why}.`,
+    `- The gammon test: ${gammonTestWords(gf.test, names[0], names[1])}${gf.flag ? '; the gammon trade above fires' : ''}.`,
+    `- Whose gammons differ: ${gf.whose.words}.`];
+  for (const who of out) L.push(`- As the race stands, ${who}'s gammon is out of reach after either play (${GR_FAR} turns or more ahead): its counts are left out.`);
+  names.forEach((n, i) => { const rs = races[i].filter(([r]) => !out.includes(r.trailer));
+    if (rs.length || !races[i].length) L.push(`- The gammon race after ${n} (White on roll): ${rs.length ? rs.map(([r, lost]) => grLine(r, lost)).join('. ') : 'no side can still be gammoned (each has borne off a checker)'}.`); });
+  for (const e of reps) { const rs = e.races.filter((r) => r.spare < GR_FAR);
+    if (rs.length) L.push(`- After ${e.play} and White's ${e.roll} (${e.reply}, a hit; the Why group "${e.group}"), Blue on roll: ${rs.map((r) => grLine(r, null)).join('. ')}.`); }
+  if (lt && lt.word) L.push(`- The lost-turn test (${lt.quiet} with White's checker${lt.points.length > 1 ? 's' : ''} on Blue's ${lt.points.join(' and ')} point put on the bar, valued as \`variants\` values it, White on roll): the lost turn alone brings ${lt.word} of the gammon difference between ${lt.hit} and ${lt.quiet}.`);
+  else if (lt) L.push(`- The lost-turn test (${lt.quiet} with White's checker put on the bar): the hit changes the gammons too little to split.`);
+  return L.join('\n');
+}
+// ---- (the rules build) Blue's cash after White's reply (rules/cards/cashcount.md): a checker play in a money game where
+// Blue owns the cube or it is centred. The screen: only White's replies after which Blue's equity in the deep pass's reply
+// rows is at least CASH_FLOOR are evaluated (Blue's cube action at 2-ply after the reply); the rest count as no double.
+// The toolkit's twin is bgx.py cashcount.
+const CASHCOUNT_RULES = "# Blue's cash after White's reply: the rule (it applies here: Blue can double next turn, and the two plays' cash counts above differ by 3 rolls or more)\n- **Tell the cash once, in the bullet \"Why <the play in question> is tempting\"** (where the best play cashes more, in the bullet that says why it is best): both plays' counts there, from above (a pass, a take, no double), the passes named as a set (\"all of White's dancing rolls\"). In the summary half a sentence at most; no bullet of its own and no column in the table of plays.\n- **What it means:** on a pass Blue doubles White out instead of playing the next roll, so never build the attraction from Blue's own rolls on those turns. Set it against what White's other rolls cost: more cashes alone do not make a play best.\n- **The figures:** counts of rolls and the cube verdicts in words; never a cube equity, a take point or a winning chance.\n- **At the table:** with the cube on your side, before a loose hit, count White's rolls that leave you a cash, then the rolls that hurt.";
+const CASHCOUNT_FACT = "Blue's cash counts are in the data: each count of White's rolls after which Blue's double is a pass, a take or no double must equal the data's; a cash after a dance is claimed only where the data shows it; no cube equity and no percentage.";
+const CASH_FLOOR = 0.4, CASH_DIFF = 3;
+const cashFits = (g, opening) => !opening && !g.a1 && !g.a2 && g.co !== 2;
+const cashClass = (title) => (/^(Re)?[Dd]ouble, pass$/.test(title) || title.startsWith('Too good') ? 'pass' : /^(Re)?[Dd]ouble, (take|beaver)$/.test(title) ? 'take' : 'none');
+async function cashRows(after, rows, g, game) {
+  const out = {};
+  for (const [key, r] of Object.entries(rows)) {
+    const row = { w: r.w, eq: +r.eq.toFixed(4), dance: !!r.dance };
+    if (r.eq >= CASH_FLOOR) {
+      const nb = await replyBoard(after, key, r.move, g);
+      if (nb) { const c = await job({ cmd: 'cube', board: nb, ply: 2, g }); row.verdict = cubeVerdict(c, { value: g.cv, owner: g.co }, game).title; row.cls = cashClass(row.verdict); }
+    }
+    out[key] = row;
+  }
+  return out;
+}
+function cashCounts(rows) {
+  const n = { pass: 0, take: 0, none: 0 };
+  for (const r of Object.values(rows)) n[r.cls || 'none'] += r.w;
+  const passes = Object.keys(rows).filter((k2) => rows[k2].cls === 'pass');
+  return { ...n, dances: Object.values(rows).reduce((a, r) => a + (r.dance ? r.w : 0), 0), pass_rolls: passes, pass_dances: passes.reduce((a, k2) => a + (rows[k2].dance ? rows[k2].w : 0), 0), too_good: Object.values(rows).filter((r) => r.verdict && r.verdict.startsWith('Too good')).reduce((a, r) => a + r.w, 0),
+    evaluated: Object.values(rows).filter((r) => r.cls).length };
+}
+function ccText(names, cs) {
+  const L = [`# Blue's cash after White's reply (the cash count rule; White's best reply to each roll chosen at 3-ply, as in the Why section, then Blue's cube action at 2-ply; rolls of 36)`];
+  names.forEach((n, i) => { const c = cs[i];
+    if (c.pass && c.pass === c.pass_dances && c.pass === c.dances) { L.push(`- After ${n}: Blue's double next turn is a pass on ${c.pass} (all of White's dancing rolls, and no other${c.too_good ? `; Blue is too good to double on ${c.too_good} of them` : ''}), a take on ${c.take}, no double on ${c.none}.`); return; }
+    L.push(`- After ${n}: Blue's double next turn is a pass on ${c.pass}${c.pass ? ` (${c.pass_rolls.join(', ')}${c.pass_dances ? `; ${c.pass_dances === c.pass ? 'every one' : c.pass_dances + ' of them'} a roll on which White dances` : ''}${c.too_good ? `; Blue is too good to double on ${c.too_good} of them` : ''})` : ''}, a take on ${c.take}, no double on ${c.none}.`); });
+  L.push(`- Rolls after which Blue's equity in the reply rows is too low for a double to be right are counted as no double without a cube evaluation.`);
+  return L.join('\n');
+}
+// ---- (the rules build, 19 December 2026) What the hit checker was doing for White (rules/cards/hitrole.md; the flaw report
+// of 17 December 2026): a checker play where one compared play hits a White blot on Blue's 13 to 24 point that the other
+// leaves there. The role from the board, the cover counts from the deep pass's reply rows (the points each reply makes),
+// and the role test: the quiet play with the checker moved off its point, on the bar, and with the point made, valued as
+// variants values a position (evaluations the tempo test or the lost-turn test already made are reused). The toolkit's
+// twin is bgx.py hitrole (tests/analyzer/rulesbuild compares them).
+const HITROLE_RULES = "# What the hit checker was doing for White: the rule (it applies to this decision; the role, the cover counts and the role test are above)\n- **When one compared play hits a White checker on White's side of the board, ask what that checker was doing for White**. One bullet, labelled with its claim, names the checker's role (a slot of a home-board point, a builder for one, a spare on a made point) and gives White's rolls that make that point next turn after each play, from the counts above.\n- **Test it before giving it as a reason:** the role test above (the checker moved off its point after the quiet play). Half the gap or more: the cause; a quarter to a half: part; less: say it was tested and is small, or leave it out. Where the tempo test (the checker on the bar) is above too, say which is bigger.\n- **In a back game, both sides of a hit:** a hit gives White's back game timing, and costs it the home board that must hold a later shot when the hit checker was building that board. Give both and say which the tests show is bigger.\n- **The figures:** counts of rolls and the test's verdict in words (the cause, part, small); the equities are for checking only. A published rule may be linked: [bkgm.com, Backgammon Openings](https://bkgm.com/openings.html): if the opponent slots his five-point, hit back if you can.\n- **At the table:** before passing up a hit on a slot, count the rolls that cover it next turn.";
+const HITROLE_FACT = "The hit checker's counts are in the data: each count of White's rolls that make the point after each play must equal the data's; the checker's role (a slot or a builder) as the data names it; the role given as the cause, part or small only as the role test above says; no equity and no percentage.";
+const HR_CAUSE = 0.5, HR_PART = 0.25;
+// The hit checkers of X that Y leaves where they are, on White's side (Blue's 13 to 24 point).
+const hrHits = (pre, X, Y) => { const qs = []; for (let q = 24; q >= 13; q--) if (pre[q] === -1 && X[q] >= 0 && Y[q] === -1) qs.push(q); return X[0] > pre[0] ? qs : []; };
+// The trigger: not on turns 1 and 2; one compared play hits such a checker (where both do, the best play's is taken).
+// { hit: 0 or 1, quiet: 1 or 0, q: the checker's point (Blue's numbering; the deepest in White's board where it hits two) }
+function hitroleFits(pre, A, B, opening) {
+  if (opening || !A || !B) return null;
+  const a = hrHits(pre, A, B), b = hrHits(pre, B, A);
+  if (a.length) return { hit: 0, quiet: 1, q: a[0] };
+  if (b.length) return { hit: 1, quiet: 0, q: b[0] };
+  return null;
+}
+// The role, from the board before the roll (White's numbering p): a slot of White's 1 to 7 point; on its 8 to 12 point a
+// builder for the open points of White's 1 to 7 (neither side holds them) 1 to 6 pips in front of it; else none.
+function hitroleRole(pre, q) {
+  const p = 25 - q;
+  if (p <= 7) return { kind: 'slot', point: p, targets: [p] };
+  const t = []; for (let d = 1; d <= 6; d++) { const w = p - d; if (w >= 1 && w <= 7 && pre[25 - w] > -2 && pre[25 - w] < 2) t.push(w); }
+  return { kind: t.length ? 'builder' : 'none', point: p, targets: t };
+}
+// The test boards (Blue's numbering): 1. the checker moved to White's 6 point (Blue's 19), else its midpoint (Blue's 12),
+// where Blue has no checker after the quiet play; 2. on the bar; 3. (a slot) White's nearest blot or spare in front of it
+// moved onto it.
+function hitroleBoards(Q, q, role) {
+  const to = [19, 12].find((t) => t !== q && Q[t] <= 0);
+  const moved = to ? Q.slice() : null; if (moved) { moved[q]++; moved[to]--; }
+  const bar = Q.slice(); bar[q]++; bar[0]++;
+  let from = null; if (role.kind === 'slot') for (let x = q - 1; x >= 1; x--) if (Q[x] === -1 || Q[x] <= -3) { from = x; break; }
+  const made = from ? Q.slice() : null; if (made) { made[from]++; made[q]--; }
+  return { to, moved, bar, from, made };
+}
+const hrWord = (s) => (s == null ? null : s >= HR_CAUSE ? 'the cause' : s >= HR_PART ? 'part' : 'small');
+async function hitroleFacts(pre, H, Q, q, rowsH, rowsQ, g, known) {
+  const t0 = performance.now(), role = hitroleRole(pre, q), tb = hitroleBoards(Q.b, q, role);
+  const cover = (after, rows) => { const R = Object.fromEntries(Object.entries(rows).map(([k, r]) => [k, { ...r, ...tpRowExtras(after, r) }]));
+    return { ...tpRolls(R, (r) => role.targets.length && r.makes.some((w) => role.targets.includes(w))), dance: tpRolls(R, (r) => r.dance).n }; };
+  const boards = [Q.b, H.b, tb.moved, tb.bar, tb.made], need = boards.filter((b, i) => b && !(known && known.has(b.join())));
+  const got = need.length ? await varValues(need, g, VARIANTS_PLY) : [], map = new Map(known || []);
+  need.forEach((b, i) => map.set(b.join(), got[i]));
+  const v = boards.map((b) => (b ? -map.get(b.join()).equity_nd : null)), gap = v[1] - v[0], sh = (x) => (x == null || Math.abs(gap) < 0.005 ? null : +((x - v[0]) / gap).toFixed(3));
+  const r4 = (x) => (x == null ? null : +x.toFixed(4));
+  const out = { hit: H.name, quiet: Q.name, q, role, cover: { quiet: cover(Q.b, rowsQ), hit: cover(H.b, rowsH) },
+    values: { quiet: r4(v[0]), hit: r4(v[1]), moved: r4(v[2]), bar: r4(v[3]), made: r4(v[4]) }, gap: r4(gap), to: tb.to || null, from: tb.from,
+    share: sh(v[2]), share_bar: sh(v[3]), cover_worth: v[4] == null ? null : r4(v[0] - v[4]), evaluated: need.length, reused: boards.filter(Boolean).length - need.length };
+  out.word = hrWord(out.share); out.secs = Math.round(performance.now() - t0) / 1000;
+  return out;
+}
+const hrPoint = (p) => (p === 7 ? 'its bar point' : `its ${p} point`);
+function hrText(f, tempo) {
+  const r = f.role, pts = r.targets.map(hrPoint).join(' or ');
+  const what = r.kind === 'slot' ? `a slot of ${hrPoint(r.point)}` : r.kind === 'builder' ? `a builder for ${pts}` : 'neither a slot nor a builder for an open home point';
+  const roll = (o) => `${o.n}${o.rolls.length ? ` (${o.rolls.join(', ')})` : ''}`;
+  const L = ["# What the hit checker was doing for White (the hit checker's rule; the role from the board, the cover counts from White's best replies chosen at 3-ply, the role test valued as `variants` values a position; equities for checking only)",
+    `- The hit: ${f.hit} hits White's checker on Blue's ${f.q} point (White's ${r.point} point), which ${f.quiet} leaves there. It was ${what}.`];
+  if (r.targets.length) L.push(`- White's rolls of 36 whose best reply makes ${pts} next turn: after ${f.quiet} ${roll(f.cover.quiet)}; after ${f.hit} ${roll(f.cover.hit)}${f.cover.hit.dance ? `, and White dances on ${f.cover.hit.dance}` : ''}.`);
+  const e = (x) => tpEq(x), V = f.values;
+  let t = `- The role test (Blue's equity with White on roll, ${VARIANTS_PLY}-ply): ${f.quiet} ${e(V.quiet)}; ${f.hit} ${e(V.hit)} (the gap ${f.gap.toFixed(3)})`;
+  // (the rules build, chat 2) where the hit is the worse play the share is not a cause: the test then gives what removing
+  // the checker is worth to Blue, the part of the hit's appeal that comes from the role
+  const rv = V.moved == null ? null : V.moved - V.quiet;
+  if (V.moved != null) t += `; 1. ${f.quiet} with that checker moved to White's ${f.to === 19 ? '6 point' : 'midpoint'} ${e(V.moved)}: ${f.gap < 0 ? `the hit is the worse play, so the role is not the cause of the gap; ${rv > 0 ? `taking that checker off its point is worth ${rv.toFixed(3)} to Blue, part of why ${f.hit} is tempting, against what the hit costs` : 'the checker was not helping White there, so its role is no reason for the hit'}` : f.share == null ? 'the plays are too close to split' : `the role carries ${f.share.toFixed(2)} of the gap, ${f.word}`}`;
+  t += `; 2. ${f.quiet} with that checker on the bar ${e(V.bar)} (the role and the tempo together${f.share_bar == null ? '' : `: ${f.share_bar.toFixed(2)} of the gap`})`;
+  if (V.made != null) t += `; 3. ${f.quiet} with ${hrPoint(r.point)} already made (White's checker on Blue's ${f.from} point moved onto it) ${e(V.made)}: White's cover is worth ${f.cover_worth.toFixed(3)} to White`;
+  L.push(t + '.');
+  if (tempo) L.push(`- The tempo test above is on the same pair: say which is bigger, the tempo or the role.`);
+  return L.join('\n');
+}
+// ---- (the rules build) Both sides of a cube decision (rules/cards/cubesides.md; R1's notes of 17 December 2026): the block
+// on every cube decision's deep calls; in a money game with the Jacoby rule, the cube in the centre and doubling right, the
+// Jacoby-off verdict tooGoodFacts works out (jo) as one fact line.
+const CUBESIDES_RULES = "# Both sides of the cube decision: the rule (it applies to every cube decision; the facts are above)\n- **A cube decision is two decisions, the doubler's and the receiver's**. Whichever side the user is on, the text gives each side's right action with its reason: one bullet for the doubler (no double, double, or too good) and one for the receiver (take, pass or beaver), each labelled with its claim (\"**White takes: Blue's hits still leave White a take**\").\n- **The receiver's reasons** come from the counts above: the doubler's market losers, the receiver's counterplay (entering numbers, return shots, an anchor), the race, who wins the gammons, and who owns the cube after a take.\n- **When the doubler is past the take,** give both the market losers (why double now) and cash or play on (why not too good). With the Jacoby rule and the cube in the centre, cash or play on is one line: the doubler can't be too good from the centre, because an undoubled gammon counts as a single game; then the verdict with the Jacoby rule off, in words.\n- **The figures:** verdicts, costs and counts of rolls; never a percentage, a take point or a winning chance.";
+function csText(jo) {
+  const L = ["# Both sides of the cube decision (the cube rule for both sides; the doubler's and the receiver's reasons are in the Cube section above)"];
+  if (jo) L.push(`- With the Jacoby rule, an undoubled gammon counts as a single game, so the doubler can't be too good from the centre; with the rule off (${TOOGOOD_PLY}-ply): ${jo.verdict} (equities for checking only, not for the text: ${JSON.stringify(jo.check)}).`);
+  return L.join('\n');
+}
 // ---- (step 7.3c, rule 6) A back game in prospect (rules/cards/backgame-prospect.md; flaw report 6). bgProspect(b) is the
 // toolkit's prospect_facts(b), key for key (tests/analyzer/backgame/test_parity.py): for the side S positive in b (its own
 // numbering; the leader negative), not already in a back game, trailing in the race, with (a) five or more checkers back
@@ -2812,7 +3193,7 @@ function scoreArith(g) {
   const need = gammon.equity > cash.equity + 1e-9 ? (cash.equity - loss.equity) / (gammon.equity - cash.equity) : null;
   return { score: awayTxt(g.a1, g.a2), cube: cv, cash, single_win: win, gammon, loss, gammon_loss: gloss, gammons_needed_for_each_loss: need };
 }
-async function tooGoodFacts(g, opening) {
+async function tooGoodFacts(g, opening, keep) {
   const r = S.res; if (opening || !r || r.kind === 'checker') return null;
   const L = cubeLevel(), cube = S.pos.cube, game = S.pos.game; if (!L || cube.owner === 2) return null;
   const v = cubeVerdict(L, cube, game), right = doubleRight(v.title), tg = tooGoodTitle(v.title), gc = gammonsCount(g);
@@ -2820,6 +3201,7 @@ async function tooGoodFacts(g, opening) {
   if (game.type === 'money' && game.jacoby && cube.owner === 0 && right) {
     const c = await job({ cmd: 'cube', board: S.pos.board, ply: TOOGOOD_PLY, g: { ...g, jac: 0 } }), vj = cubeVerdict(c, cube, { ...game, jacoby: false });
     jo = { verdict: vj.title, too_good: tooGoodTitle(vj.title), check: { no_double: r3(c.equity_nd), double_take: r3(c.is_beaver ? c.equity_dt / 2 : c.equity_dt), double_pass: r3(c.equity_dp) } };
+    if (keep) keep.jo = jo;       // (the rules build) the cube rule's Jacoby line, also where neither question fires
   }
   const q1 = right && gc.count, q2 = tg || !!(jo && jo.too_good);
   if (!q1 && !q2) return null;
@@ -2926,8 +3308,8 @@ function wdSolver(beaver) {
   return S;
 }
 // Rule 4's trigger (the toolkit's waitdouble_fits): a money cube decision Blue may make, no contact, every checker home,
-// no gammons possible (both sides have borne off), each side about two turns from the end (bears off this turn on fewer
-// than 18 of its 36 rolls, within two of its rolls on more than 648 of 1,296, never in more than three), and a double now
+// no gammons possible (both sides have borne off), each side at most about two turns from the end (bears off within two of
+// its rolls on more than 648 of 1,296, never in more than three; one turn from the end too, the race cube), and a double now
 // is taken (not passed). The counts equal the page's exact bear-off counts (bear).
 function waitDoubleFits(b, g, S) {
   if (g.a1 || g.a2) return [false, 'a match score (the count is in money terms)', null];
@@ -2942,7 +3324,6 @@ function waitDoubleFits(b, g, S) {
   const cnt = {};
   for (const [who, h] of [['blue', B], ['white', W]]) cnt[who] = { this_turn_of_36: S.finish(h), within_two_of_1296: S.withinTwo(h), worst_rolls: S.worst(h) };
   for (const [who, c] of Object.entries(cnt)) {
-    if (c.this_turn_of_36 >= 18) return [false, `${who} bears off this turn on ${c.this_turn_of_36} of 36: one turn from the end, not two`, cnt];
     if (c.within_two_of_1296 <= 648 || c.worst_rolls > 3) return [false, `${who} is more than about two turns from the end`, cnt];
   }
   if (S.response(B, W)[0] === 'pass') return [false, 'a double now is passed: there is nothing to wait for', cnt];
@@ -3077,23 +3458,22 @@ function wdText(f) {
   const eng = L ? r3(dbl - L.equity_nd) : null, agree = eng != null && Math.abs(eng - f.net_per_stake) <= 0.01;
   const cn = f.counts, side = (k, x) => `${k} bears off this turn on ${x.this_turn_of_36} of 36, within two of its rolls on ${x.within_two_of_1296} of 1,296, never in more than ${x.worst_rolls}`;
   return [`# Double now or wait: the count (rule 4; bgx.py waitdouble in the project; exact, counted on the phone, no engine)`,
-    `- The two turns: ${side('Blue', cn.blue)}; ${side('White', cn.white)}. The present stake is ${f.stake} point${f.stake !== 1 ? 's' : ''}; White's right answer to a double now: ${f.response}.`,
+    `- How far from the end: ${side('Blue', cn.blue)}; ${side('White', cn.white)}. The present stake is ${f.stake} point${f.stake !== 1 ? 's' : ''}; White's right answer to a double now: ${f.response}.`,
     `- The 1,296 sequences of Blue's roll and White's reply, each played both ways (doubling now; holding) with the right cube action at each point and Blue's best bear-off play, grouped (swings in points of the present stake, doubling now against holding; a group's range when its sequences differ):`,
     JSON.stringify(f.groups.map((gr) => ({ group: gr.k, sequences_of_1296: gr.n, ...(gr.x ? { struck: true } : { swing_points: gr.s, ...(gr.range ? { swing_range: gr.range } : {}) }), what_happens: gr.t }))),
     `- Struck: ${f.struck} of 1,296 end the same either way. The rest: ${f.gains} gain for doubling now, ${f.losses} lose${f.even ? `, ${f.even} even` : ''}. The plain count ${f.plain_count}.`,
     `- The line: "${f.line}".`,
     `- For checking only, not for the text: the net over the 1,296 is ${f.net_per_stake} per present stake (exact: no double ${f.exact.no_double}, double ${f.exact.double}); the engine's own cost of doubling now ${eng == null ? 'is not available' : `is ${eng}: ${agree ? 'they agree' : 'THEY DIFFER beyond rounding'}`}.`].join('\n');
 }
-const WAITDOUBLE_RULES = "# Double now or wait: the rule (it applies to this cube decision: a money game in a short bear-off, no contact and no gammons, each side about two turns from the end, and a double now would be taken; the count is above)\n- **Count only the sequences that differ** (flaw report 4, the user's of 2026-12-05). The count above plays Blue's roll and White's reply both ways, doubling now and holding, and groups the 1,296 sequences. The bullets follow its steps, each count in the bullet it supports:\n  1. Name the branches: Blue's rolls that bear off, those that leave checkers, and what White's reply then does.\n  2. Strike the sequences that end the same either way (usually a later double or redouble that is taken), with their count, and say in a few words why they can't decide anything.\n  3. Count the rest as gains against losses: the gains (Blue's finishing rolls at the higher cube, market losers) against the losses (White's finishing rolls at the higher cube, Blue's misses that hand White a cash or a recube).\n  4. Give each group's swing in points of the present stake where the swings differ, and say whether the plain count understates or overstates the case, in the words above.\n  5. The net above is for checking only: it agrees with the engine's cost, and it is never quoted.\n  6. Give the result in one line, as above: \"doubling now gains on N, loses on M of 1,296\".\n- Counts of rolls and of sequences, and swings in points, may be said; never a winning chance or a percentage.\n- **The roll grid** (the user's idea, a complement to the counts in the text, never in place of them): a 36 by 36 picture of the 1,296 sequences, Blue's roll as the rows and White's reply as the columns, one colour and letter for each group above, with each block's count in its legend. It is optional: where it helps the player see which share of the 1,296 the decision rests on, or where the player's question asks for one, end the analysis with a line that holds only [roll grid]. The page draws it from the same count, so don't describe its colours.\n- **Sources**, to name an idea, not to quote: [backgammon.com, \"Doubling in Races and Bearoffs\"](https://backgammon.com/learn/doubling-in-races-and-bearoffs) (two rolls each to bear off, double and pass; three, double and pass; four, double and take).";
-// The grid in the kept text: the writer's line [roll grid] becomes a ```rollgrid block that md() draws, where rule 4 fired
-// and the writer asked for it or the player's question asks for a grid; otherwise the line is taken out.
-const WD_MARK = /^[ \t]*\[roll grid\][ \t]*$/m;
-function wdGridIn(text, asked, f, q) {
-  let t = String(text || '');
-  const want = !!f && (asked || WD_MARK.test(t) || /\bgrid\b/i.test(String(q || '')));
-  const block = f ? '```rollgrid\n' + JSON.stringify(f.grid) + '\n```' : '';
-  if (want && WD_MARK.test(t)) t = t.replace(WD_MARK, () => block);
-  else if (want) t = `${t.replace(/\s+$/, '')}\n\n${block}`;
+const WAITDOUBLE_RULES = "# Double now or wait: the rule (it applies to this cube decision: a money game in a short bear-off, no contact and no gammons, each side at most about two turns from the end, and a double now would be taken; the count is above)\n- **Count only the sequences that differ** (flaw report 4, the user's of 2026-12-05). The count above plays Blue's roll and White's reply both ways, doubling now and holding, and groups the 1,296 sequences. The bullets follow its steps, each count in the bullet it supports:\n  1. Name the branches: Blue's rolls that bear off, those that leave checkers, and what White's reply then does.\n  2. Strike the sequences that end the same either way (usually a later double or redouble that is taken), with their count, and say in a few words why they can't decide anything. Where none do, leave this step out.\n  3. Count the rest as gains against losses: the gains (Blue's finishing rolls at the higher cube, market losers) against the losses (White's finishing rolls at the higher cube, Blue's misses that hand White a cash or a recube).\n  4. Give each group's swing in points of the present stake where the swings differ, and say whether the plain count understates or overstates the case, in the words above.\n  5. The net above is for checking only: it agrees with the engine's cost, and it is never quoted.\n  6. Give the result in one line, as above: \"doubling now gains on N, loses on M of 1,296\".\n- Counts of rolls and of sequences, and swings in points, may be said; never a winning chance or a percentage.\n- **The roll grid:** the page adds it under the text, from the same count; don't draw it, describe it or ask for it.\n- **Sources**, to name an idea, not to quote: [backgammon.com, \"Doubling in Races and Bearoffs\"](https://backgammon.com/learn/doubling-in-races-and-bearoffs) (two rolls each to bear off, double and pass; three, double and pass; four, double and take).";
+// The grid in the kept text (the rules build, chat 3: always drawn, the user's mark of 22 December 2026 on flaw 4): where
+// rule 4's count exists the text ends with the ```rollgrid block that md() draws, whatever the writer wrote; a writer's
+// line [roll grid] puts it there instead. A stray line, or a block the writer copied, is taken out.
+const WD_MARK = /^[ \t]*\[roll grid\][ \t]*$/m, WD_BLOCK = /^```rollgrid[ \t]*\n[\s\S]*?^```[ \t]*$/gm;
+const wdNoGrid = (text) => String(text || '').replace(WD_BLOCK, '').replace(/\n{3,}/g, '\n\n').replace(/\s+$/, '');
+function wdGridIn(text, f) {
+  let t = wdNoGrid(text);
+  if (f) { const block = '```rollgrid\n' + JSON.stringify(f.grid) + '\n```'; t = WD_MARK.test(t) ? t.replace(WD_MARK, () => block) : `${t}\n\n${block}`; }
   return t.replace(new RegExp(WD_MARK.source, 'gm'), '').replace(/\n{3,}/g, '\n\n').replace(/\s+$/, '');
 }
 async function deepEnginePass(x, step) {
@@ -3102,9 +3482,9 @@ async function deepEnginePass(x, step) {
     const ro = r.rollout && r.rollout.done;
     x.deepCase = { hidden: false }; x.deepEngine = ro ? 'Open Sage, a rollout of the cube decision' : 'Open Sage at 4-ply (no rollout)';
     // (step 7.3c, rule 7) too good, and what would make it a take: after the cube data
-    x.toogood = null; let tgBlock = '';
+    x.toogood = null; let tgBlock = ''; const joKeep = {};
     try {
-      const t1 = performance.now(), f = await tooGoodFacts(g, isOpening(S.pos.board));
+      const t1 = performance.now(), f = await tooGoodFacts(g, isOpening(S.pos.board), joKeep);
       if (f) {
         if (step.mark) step.mark('engine: too good (rule 7)');
         tgBlock = `\n\n${tgText(f)}\n\n${TOOGOOD_RULES}`;
@@ -3123,7 +3503,12 @@ async function deepEnginePass(x, step) {
         x.deepEngine += '; double now or wait (rule 4, an exact count)';
       }
     } catch (e) { x.waitdouble = { error: String((e && e.message) || e).slice(0, 200) }; }
-    return `# Deep pass (the project's deep pass for a cube decision, on the phone)\nThe cube verdict above is Open Sage's ${ro ? 'rollout' : '4-ply'} evaluation, the same depth as the project's deep pass; the Cube section (Blue's 21 rolls grouped, with market losers) is in the data above.${tgBlock}${wdBlock}`;
+    // (the rules build) both sides of the cube decision (rules/cards/cubesides.md): every cube decision; the Jacoby-off
+    // verdict as one fact line where tooGoodFacts worked it out (money, the Jacoby rule, the cube centred, doubling right)
+    const csBlock = `\n\n${csText(joKeep.jo || null)}\n\n${CUBESIDES_RULES}`;
+    x.cubesides = joKeep.jo ? { jacoby_off: joKeep.jo.verdict } : null;      // (in the timing record only where the line is given)
+    x.deepEngine += joKeep.jo && !x.toogood ? '; both sides of the cube (the Jacoby-off verdict)' : '';
+    return `# Deep pass (the project's deep pass for a cube decision, on the phone)\nThe cube verdict above is Open Sage's ${ro ? 'rollout' : '4-ply'} evaluation, the same depth as the project's deep pass; the Cube section (Blue's 21 rolls grouped, with market losers) is in the data above.${csBlock}${tgBlock}${wdBlock}`;
   }
   const P = RO_PRESETS.standard, before = ranked(), t0 = performance.now();
   const errBefore = Object.fromEntries(before.map((p) => [p.name, p.err]));
@@ -3157,7 +3542,7 @@ async function deepEnginePass(x, step) {
     }
     const list = pick.map((p) => p.name).join('; '), was = pick.length - more.length - need.length;
     roLine = own ? `The player had already rolled this position out (${P2.label}), and that rollout is the ranking: the analysis rests on ${plural(pick.length)} (${list}); ${need.length ? `${plural(need.length)} of them had no rollout and ${need.length === 1 ? 'was' : 'were'} rolled out now at the same setting` : 'nothing was rolled out again'}. Plays outside that rollout keep their 4-ply values.`
-      : `Close-plays rollout at truncated3 (3-ply early, 2-ply late, truncated at 7 moves, 360 games per play): ${pick.length} plays (${list})${was ? `, ${was} of them already rolled out` : ''}${more.length ? ', in two rounds' : ''}, ${((performance.now() - t0) / 1000).toFixed(0)} s.`;
+      : `Close-plays rollout at truncated3 (3-ply early, 2-ply late, truncated at 7 moves, 360 games per play): ${pick.length} plays (${list})${was ? `, ${was} of them already rolled out` : ''}${more.length ? ', in two rounds' : ''}, ${roSecs('close', (performance.now() - t0) / 1000).toFixed(0)} s.`;
     x.deepEngine = own ? 'Open Sage, the player\'s rollout' : need.length || more.length ? `Open Sage, rollout of ${pick.length} play${pick.length === 1 ? '' : 's'}` : `Open Sage, no rollout needed (${pick.length} play${pick.length === 1 ? '' : 's'} already rolled out)`;
   }
   if (opening || before.length < 2) x.deepEngine = opening ? `${r.book ? r.book.src : 'Open Sage'}, no rollout (an opening move)` : 'Open Sage, one legal play';
@@ -3238,7 +3623,7 @@ async function deepEnginePass(x, step) {
   }
   // (step 7.3b-2, rules 1 and 3) the tempo hit and the blitz: board triggers; the figures from the 3-ply replies above, three
   // positions valued as variants values them, and (rule 3) the point-value test, every play of the roll ranked at 2-ply
-  x.tempo = null; x.blitz = null; let tbBlock = '', aceBlock = '';
+  x.tempo = null; x.blitz = null; let tbBlock = '', aceBlock = ''; let tfxKept = null;
   const tf = cmp ? tempoFits(S.pos.board, best.b, cmp.b, opening) : null, bf = cmp ? blitzFits(S.pos.board, best.b, cmp.b, opening) : [];
   if (tf || bf.length) {
     if (step.mark) step.mark('engine: tempo hit and blitz');
@@ -3246,6 +3631,7 @@ async function deepEnginePass(x, step) {
     const pl = [best, cmp], t1 = performance.now();
     try {
       const tfx = tf ? await tempoFacts(S.pos.board, pl[tf.hit], pl[tf.quiet], rows3.get(pl[tf.hit].name), rows3.get(pl[tf.quiet].name), g) : null;
+      tfxKept = tfx;
       const bcs = bf.length ? [blitzCounts(best.b), blitzCounts(cmp.b)] : null, t2 = performance.now();
       const pv = bf.length ? await pointValueTest(S.pos.board, pl[bf[0]].b, S.pos.dice[0], S.pos.dice[1], g) : null;
       tbBlock = tbText([best.name, cmp.name], tf, bf, tfx, bcs, pv);
@@ -3275,6 +3661,68 @@ async function deepEnginePass(x, step) {
     x.gammon = { gammons: gt.gammons, other: gt.other, verdict: gt.verdict, needed: gt.needed, check: gt.check,
       closed: Object.fromEntries(cbs.filter(([, c]) => c).map(([n, c]) => [n, [c.next_roll.off, c.next_roll.keep, c.next_roll.give_up, c.next_roll.blot, c.risk.sequences_of_1296]])), secs: Math.round(performance.now() - t1) / 1000 };
     x.deepEngine += '; the gammon trade';
+  }
+  // (the rules build, 19 December 2026) the gammons (rules/cards/gammons.md): the gammon test from the chances the plays are
+  // ranked by; where it gives half the gap or more, or the gammon trade fires, the gammon race in crossovers after each play,
+  // the lost turns, the counts after the Why groups' first example replies that hit, and the lost-turn test where exactly
+  // one compared play hits (the tempo test's positions where that rule ran)
+  x.gammons = null; let gmBlock = '', ltKept = null;
+  const gf = cmp ? gammonsFire(best, cmp, g, opening) : null;
+  if (gf) {
+    if (step.mark) step.mark('engine: the gammons (the gammon race and the lost-turn test)');
+    const t1 = performance.now(), pl = [best, cmp], races = [], reps = [];
+    let lt = null, err = null;
+    try {
+      for (const p of pl) { const rs = gammonRace(p.b); races.push(await Promise.all(rs.map(async (r2) => [r2, await grLostTurns(p.b, r2, g)]))); }
+      for (const gr of (why && why.groups) || []) {
+        const ex = gr.examples && gr.examples[0]; if (!ex) continue;
+        for (const [side, p] of [['after_best', best], ['after_other', cmp]]) {
+          if (!ex[side] || !ex[side].hits || !ex[side].hits.length) continue;
+          const nb = await replyBoard(p.b, ex.roll, ex[side].white_reply, g);
+          if (nb) reps.push({ play: p.name, roll: ex.roll, reply: ex[side].white_reply, group: gr.group, races: gammonRace(nb, 'Blue') });
+        }
+      }
+      const hits = pl.map((p) => p.b[0] > S.pos.board[0]);
+      if (hits[0] !== hits[1]) { const H = hits[0] ? best : cmp, Q = hits[0] ? cmp : best; lt = await lostTurnTest(S.pos.board, H, Q, g, tfxKept); ltKept = lt; }
+    } catch (e) { err = String((e && e.message) || e).slice(0, 200); }
+    if (!err) gmBlock = `\n\n${gmText(gf, [best.name, cmp.name], races, reps, lt)}\n\n${GAMMONS_RULES}`;
+    x.gammons = err ? { error: err } : { plays: [best.name, cmp.name], part: gf.test.part, half: gf.test.half, flag: !!gf.flag, risk: gf.whose.risk,
+      race: Object.fromEntries(pl.map((p, i) => [p.name, races[i].map(([r2]) => `${r2.trailer} ${r2.save}/${r2.bear_off} spare ${r2.spare}`).join('; ')])), replies: reps.length,
+      lost_turn: lt ? { word: lt.word, fraction: lt.fraction, reused: lt.reused, secs: lt.secs } : null, secs: Math.round(performance.now() - t1) / 1000 };
+    x.deepEngine += err ? '; the gammons test failed' : `; the gammons${lt && !lt.reused ? ' (the lost-turn test)' : ''}`;
+  }
+  // (the rules build) what the hit checker was doing for White (rules/cards/hitrole.md): one compared play hits a White blot
+  // on Blue's 13 to 24 point that the other leaves; the role, the cover counts from the reply rows above, the role test
+  // (the tempo test's and the lost-turn test's evaluations reused where they valued the same boards)
+  x.hitrole = null; let hrBlock = '';
+  const hf = cmp ? hitroleFits(S.pos.board, best.b, cmp.b, opening) : null;
+  if (hf && rows3.has(best.name) && rows3.has(cmp.name)) {
+    if (step.mark) step.mark('engine: the hit checker\'s role (the role test)');
+    const pl = [best, cmp], H = pl[hf.hit], Q = pl[hf.quiet], known = new Map();
+    for (const k of [tfxKept, ltKept]) if (k && k.boards && k.cubes) k.boards.forEach((b, i) => known.set(b.join(), k.cubes[i]));
+    try {
+      const f = await hitroleFacts(S.pos.board, H, Q, hf.q, rows3.get(H.name), rows3.get(Q.name), g, known);
+      hrBlock = `\n\n${hrText(f, !!(tfxKept && tfxKept.hit === H.name))}\n\n${HITROLE_RULES}`;
+      x.hitrole = { plays: [H.name, Q.name], point: f.role.point, role: f.role.kind, cover: [f.cover.quiet.n, f.cover.hit.n], share: f.share, word: f.word, evaluated: f.evaluated, reused: f.reused, secs: f.secs };
+      x.deepEngine += "; the hit checker's role";
+    } catch (e) { x.hitrole = { error: String((e && e.message) || e).slice(0, 200) }; x.deepEngine += "; the hit checker's role failed"; }
+  }
+  // (the rules build) Blue's cash after White's reply (rules/cards/cashcount.md): a money game, Blue owns the cube or it is
+  // centred; the screen first (the reply rows above), then Blue's cube action at 2-ply after each reply past it
+  x.cash = null; let ccBlock = '';
+  if (cmp && cashFits(g, opening) && rows3.has(best.name) && rows3.has(cmp.name)) {
+    const pl = [best, cmp], past = pl.map((p) => Object.values(rows3.get(p.name)).filter((r2) => r2.eq >= CASH_FLOOR).length);
+    if (past.some((n) => n > 0)) {
+      if (step.mark) step.mark('engine: the cash count (Blue\'s cube after White\'s reply)');
+      const t1 = performance.now();
+      try {
+        const rs = []; for (const p of pl) rs.push(await cashRows(p.b, rows3.get(p.name), g, S.pos.game));
+        const cs = rs.map(cashCounts), fires = Math.abs(cs[0].pass - cs[1].pass) >= CASH_DIFF;
+        if (fires) ccBlock = `\n\n${ccText([best.name, cmp.name], cs)}\n\n${CASHCOUNT_RULES}`;
+        x.cash = { plays: [best.name, cmp.name], fires, counts: Object.fromEntries(pl.map((p, i) => [p.name, { pass: cs[i].pass, take: cs[i].take, none: cs[i].none, evaluated: cs[i].evaluated }])), secs: Math.round(performance.now() - t1) / 1000 };
+        x.deepEngine += fires ? '; the cash count' : '; the cash count (no block: the counts differ by less than 3)';
+      } catch (e) { x.cash = { error: String((e && e.message) || e).slice(0, 200) }; x.deepEngine += '; the cash count failed'; }
+    } else x.cash = { plays: [best.name, cmp.name], fires: false, screened: true };
   }
   // (step 7.3c, rule 6) a back game in prospect: board facts after each compared play, then the decline test where Blue is
   // in prospect with an outfield blot (the worker's moves and eval jobs)
@@ -3306,7 +3754,7 @@ ${why ? `\n# Why section at 3-ply: ${best.name} (best) against ${cmp.name}
 White's best reply to each of its 21 rolls after each play (each reply chosen at 3-ply among White's leading replies: the 8 best at 1-ply, within 0.16 of the best, or the 16 within 0.32 where the 3-ply values move those far apart; the project's toolkit chooses the same way), grouped by what it does after ${best.name} | after ${cmp.name}; 'share' adds up to the 3-ply gap (${why.gap_3ply}); negative favours ${best.name}; favours = the play the group favours; part_of_gap = the share divided by the whole gap (above 1 when other groups pull the other way). White's replies use the board's numbering.
 ${JSON.stringify(why)}${hidden ? `\n\n${caseText(best.name, cmp.name)}` : ''}` : ''}
 \n# Facts after each of the top plays (play_changes: points made and given up, White checkers hit; blots and White's shots at them in rolls of 36; white_best_reply (given for the best play and the play compared with it; for another play, call play_facts): the rolls on which White's best reply, chosen at 3-ply, actually hits, hits two, or dances; white_entering when White is on the bar; points, primes, anchors, pips, next-roll point making, bear-off counts)
-${after.slice(0, 5).map((p, i) => `${p.name}: ${JSON.stringify(facts[i])}`).join('\n')}${scBlock}${tbBlock}${aceBlock}${gtBlock}${bpBlock}${pnText}${ntText}${bgRulesIf(facts.slice(0, 5).some((f) => f && f.back_game))}`;
+${after.slice(0, 5).map((p, i) => `${p.name}: ${JSON.stringify(facts[i])}`).join('\n')}${scBlock}${tbBlock}${aceBlock}${gtBlock}${gmBlock}${hrBlock}${ccBlock}${bpBlock}${pnText}${ntText}${bgRulesIf(facts.slice(0, 5).some((f) => f && f.back_game))}`;
 }
 // (S5, item 14, the cheaper version) Medium and High start from the quick explanation's prompt (its ranking, focus play
 // and reply counts) and add the deep pass's under the same names: the writer is told where the quick part's data starts
@@ -3335,7 +3783,7 @@ function deepPrompt(x, q, data) {
   // x.prompt, the quick answer, earlier answers and the question already use the colours on screen; the rest is
   // written with Blue = the side on roll, so it goes through nameSwap (Swap colour) before those are put in.
   const T = '\u0001T\u0001', P = '\u0001P\u0001', Q = '\u0001Q\u0001';
-  const prior = !q ? '' : (x.deep || []).filter((d) => d.state === 'done').map((d) => `Question: ${d.q || '(none: the player wanted more depth)'}\nAnswer:\n${d.text}`).join('\n\n');
+  const prior = !q ? '' : (x.deep || []).filter((d) => d.state === 'done').map((d) => `Question: ${d.q || '(none: the player wanted more depth)'}\nAnswer:\n${wdNoGrid(d.text)}`).join('\n\n');
   const cube = S.res.kind !== 'checker';
   // (step 7.3b-1) the summary, then bullets whose bold labels tell the story, then the tables; where the structure table
   // is in the data (rule 9(c), a row differs) it is the last table and the length grows
@@ -3408,13 +3856,15 @@ function maxEffortText(q) {
     const from = x.prompt.indexOf(cube ? '\n# Race' : '\n# Facts after each play'), to = x.prompt.lastIndexOf('\n\n# Write the explanation now');
     if (from > 0 && to > from) sup = `\n# More engine data the analyzer computed (2-ply)${x.prompt.slice(from, to)}`;
   }
-  const done = x ? [...(RV.qx && RV.qx.prior ? [String(RV.qx.prior)] : []), x.state === 'done' && x.text ? `Quick explanation (${x.t.title}):\n${x.text}` : '',
-    ...(x.deep || []).filter((d) => d.state === 'done').map((d) => `Deeper analysis${d.q ? ` (my question: ${d.q})` : ''}:\n${d.text}`)].filter(Boolean) : [];
+  // (K41) each quoted explanation is followed by its stamp (level, when, where, writer and checks, method and tile rules)
+  const done = x ? [...(RV.qx && RV.qx.prior ? [String(RV.qx.prior)] : []), x.state === 'done' && x.text ? `Quick explanation (${x.t.title}):\n${x.text}${x.by ? `\n${packetStamp(quickStamp(x))}` : ''}` : '',
+    ...(x.deep || []).filter((d) => d.state === 'done').map((d) => `Deeper analysis${d.q ? ` (my question: ${d.q})` : ''}:\n${d.text}\n${packetStamp(xStampOf(d))}`)].filter(Boolean) : [];
   const expl = done.length ? `\n# What the analyzer's explanations already said (for reference only: check it, it may contain mistakes)\n${done.join('\n\n')}` : '';
   return `BG-PACKET v1 | method ${METHOD_VERSION} | from the BG Position Analyzer\n` + nameSwap(L.join('\n')).replace(Q, () => q).replace(D, () => sup).replace(E, () => expl).replace(/\n{3,}/g, '\n\n').trim() + '\n';
 }
 async function copyMaxEffort() {
   const x = S.explain; if (!x) return;
+  if (x.lazy && !(await posReady(x))) return;
   const q = String(($('deepQ') && $('deepQ').value) || x.qDraft || '').trim();
   const text = maxEffortText(q);
   let ok = false;
@@ -3432,14 +3882,17 @@ const maxBtn = (label) => `<button onclick="${label.endsWith('…') ? 'deepAsk()
 function flawAsk() { const x = S.explain; if (!x) return; x.flaw = true; deepAsk(); }
 function deepAsk() { const x = S.explain; if (!x) return; x.asking = true; render(); setTimeout(() => { const el = $('deepQ'); if (el) el.focus(); }, 50); }
 async function runDeeper(retryOf, level) {
-  const x = S.explain; if (!x || !x.prompt) return;
+  const x = S.explain; if (POS && x && await posSend(x, retryOf, level)) return;      // (positions) sent to a computer
+  if (x && x.lazy && !(await posReady(x, true))) { x.h1Local = false; return; }
+  if (!x || !x.prompt) return;
   const q = retryOf ? retryOf.q : String(($('deepQ') && $('deepQ').value) || x.qDraft || '').trim();
   if (x.h1Asking) return;
   const h1Local = !!x.h1Local; x.h1Local = false;
   if (!retryOf && !q && !h1Local && await rvH1(x, level)) return;      // (step 8, H1-B) sent to a computer
   if (retryOf) x.deep.splice(x.deep.indexOf(retryOf), 1);
-  const d = { q, level: levelOf(retryOf ? retryOf.level : level), text: '', state: 'run', step: 'Deep pass on the phone…', check: null, t0: Date.now() };
+  const d = { q, level: levelOf(retryOf ? retryOf.level : level), text: '', state: 'run', step: 'Deep pass on this device…', check: null, t0: Date.now() };
   const fresh = !x.deepData, T = [], tid = timingId();
+  timingBg[tid] = x.bgw || null;
   let ended = false;
   // The run's timing record (one id): the steps so far, an open step counted up to now.
   const trec = (state, error) => {
@@ -3448,25 +3901,26 @@ async function runDeeper(retryOf, level) {
   };
   // mark(name) starts a timed step and closes the one before it; mark() closes the last
   const mark = (name) => { const now = performance.now(); if (T.length && T[T.length - 1].ms == null) T[T.length - 1].ms = now - T[T.length - 1].t0; if (name) { T.push({ name, t0: now, ms: null }); trec('running'); } };
-  d.renew = retryOf ? !!retryOf.renew : !!x.renew; d.was = retryOf ? retryOf.was || null : d.renew ? rvWas(rvShown(x)) : null; x.renew = false;
+  d.renew = retryOf ? !!retryOf.renew : !!x.renew; d.was = retryOf ? retryOf.was || null : d.renew ? rvWas(rvShown(x)) : null; x.renew = false; d.h1No = (!q || !!POS) && !!x.h1No; x.h1No = false;
   x.deep.push(d); x.asking = false; x.qDraft = ''; render(); scrollDeep();
   const ctrl = new AbortController(); d.abort = () => { try { ctrl.abort(); } catch (e) {} };
   const stopT = setTimeout(() => d.abort(), RV.qx ? 900000 : 600000), log = [], live = () => S.explain === x;
   try {
     const step = (m) => { d.step = m; if (live()) updateExplainText(); };
     if (!(await rulesReady(true))) throw Object.assign(new Error(RULES_MISSING), { code: 'no_rules' });      // (S4, item 7)
-    step.mark = mark; if (fresh) mark('engine: start of the deep pass');
+    step.mark = mark; step.calls = timingCalls[tid] = []; if (fresh) mark('engine: start of the deep pass');
     // A follow-up reuses the first deeper round's engine work (the rollout and the 3-ply Why are already done).
     const data = x.deepData || await deepEnginePass(x, step); x.deepData = data;
-    if (fresh && (x.payNow || x.payNowBurst || x.nextTurn || x.stepsOff || x.scorecard || x.tempo || x.blitz || x.ace || x.gammon || x.prospect || x.toogood || x.waitdouble)) timingPayNow[tid] = { ...(x.waitdouble ? { waitdouble: x.waitdouble } : {}),  ...(x.payNow ? { paynow: x.payNow } : {}), ...(x.payNowBurst ? { paynow_burst: x.payNowBurst } : {}), ...(x.nextTurn ? { nextturn: x.nextTurn } : {}), ...(x.stepsOff ? { off: x.stepsOff } : {}), ...(x.scorecard ? { scorecard: { y: x.scorecard.y, shown: x.scorecard.shown, tally: x.scorecard.tally, secs: x.scorecard.secs } } : {}), ...(x.tempo ? { tempo: x.tempo } : {}), ...(x.blitz ? { blitz: x.blitz } : {}), ...(x.ace ? { ace: x.ace } : {}), ...(x.gammon ? { gammon: x.gammon } : {}), ...(x.prospect ? { prospect: x.prospect } : {}), ...(x.toogood ? { toogood: x.toogood } : {}) };
+    if (fresh && (x.payNow || x.payNowBurst || x.nextTurn || x.stepsOff || x.scorecard || x.tempo || x.blitz || x.ace || x.gammon || x.gammons || x.hitrole || x.cash || x.cubesides || x.prospect || x.toogood || x.waitdouble)) timingPayNow[tid] = { ...(x.waitdouble ? { waitdouble: x.waitdouble } : {}),  ...(x.payNow ? { paynow: x.payNow } : {}), ...(x.payNowBurst ? { paynow_burst: x.payNowBurst } : {}), ...(x.nextTurn ? { nextturn: x.nextTurn } : {}), ...(x.stepsOff ? { off: x.stepsOff } : {}), ...(x.scorecard ? { scorecard: { y: x.scorecard.y, shown: x.scorecard.shown, tally: x.scorecard.tally, secs: x.scorecard.secs } } : {}), ...(x.tempo ? { tempo: x.tempo } : {}), ...(x.blitz ? { blitz: x.blitz } : {}), ...(x.ace ? { ace: x.ace } : {}), ...(x.gammon ? { gammon: x.gammon } : {}), ...(x.gammons ? { gammons: x.gammons } : {}), ...(x.hitrole ? { hitrole: x.hitrole } : {}), ...(x.cash ? { cash: x.cash } : {}), ...(x.cubesides ? { cubesides: x.cubesides } : {}), ...(x.prospect ? { prospect: x.prospect } : {}), ...(x.toogood ? { toogood: x.toogood } : {}) };
     if (!live()) return;
     if (S.res.kind === 'checker') {
       const list = ranked(), sel = list.find((p) => p.name === x.t.sel.name) || list[0], best = list[0], other = sel === best ? list[1] || best : sel, key = xKey(sel, best, other);
-      S.sel = Math.max(0, list.indexOf(sel));              // the selected row stays on the play explained (the rollout re-ranked)
+      S.sel = Math.max(0, list.indexOf(sel));              // (K34) the selected row stays on the play explained (the rollout re-ranked)
       if (key !== x.t.key) {
         delete xcache[x.t.key];
         if (best.name !== x.t.best.name) { x.stale = `The rollout changed the best play from ${x.t.best.name} to ${best.name} after the quick explanation was written, so it was withdrawn. The analysis below uses the rolled-out ranking.`; x.text = ''; x.by = ''; }
         x.t = { ...x.t, key, title: sel === best ? `Why ${best.name} is best` : `Why ${best.name} beats ${sel.name}` };
+        if (best.lv === 5 && other.lv === 5) { x.t.ro = { best: best.name, cost: best.e - other.e }; x.t.close = false; }     // (K39) the rollout's verdict
         xcache[key] = { text: x.text, stale: x.stale || '', check: x.check, prompt: x.prompt, deep: x.deep, by: x.by, secs: x.secs, at: x.at };
       }
     }
@@ -3482,12 +3936,13 @@ async function runDeeper(retryOf, level) {
       }
     }
     mark(`Claude: writer (${d.level})`); step(`${XLEVELS[d.level].name}: Claude is writing the analysis…`);
-    const prompt = deepPrompt(x, q, data);
+    const prompt = deepPrompt(x, q, data), wc = callNote(step.calls, 'writer', prompt);
     const r = await sampleFn(prompt, { ...levelModel(d.level), signal: ctrl.signal, tools: deepTools(log, d),
-      onText: ({ text }) => { if (live()) { d.text = text; updateExplainText(); } } });
+      onText: ({ text }) => { callText(wc); if (live()) { d.text = text; updateExplainText(); } } });
+    wc.r = String((r && r.text) || '').length;
     d.text = r.text || d.text; d.by = whoAnswered(r, levelModel(d.level)); d.model = (r && r.modelApplied) || null; d.tier = (r && r.modelTierApplied) || null;
-    const gridAsked = WD_MARK.test(d.text);     // (step 7.3d, rule 4) the writer asked for the roll grid
     if (!live()) return;
+    if (RV.qx && RV.qx.onDraft) { try { RV.qx.onDraft(x.wdf || WD_MARK.test(d.text) ? wdGridIn(d.text, x.wdf) : d.text); } catch (e) { /* only the draft */ } }
     mark(`Claude: fact verifier (${d.level})`); d.step = 'The fact verifier is checking every statement against the engine…'; d.checking = true; render();
     let check;
     try {
@@ -3495,7 +3950,7 @@ async function runDeeper(retryOf, level) {
       check = await verifyDeep(base, d, q, ctrl, step, live);
     } catch (e) { if (!live()) return; check = { failed: true }; }
     if (!live()) return;
-    if (x.wdf || WD_MARK.test(d.text)) d.text = wdGridIn(d.text, gridAsked, x.wdf, q);
+    if (x.wdf || WD_MARK.test(d.text)) d.text = wdGridIn(d.text, x.wdf);     // (rule 4) the page adds the roll grid
     d.check = check; d.method = METHOD_VERSION; d.checking = false; d.state = 'done'; d.tools = log.length + ((check && check.tools) || 0);
     d.rules = TILE_RULES; d.at = new Date().toISOString(); d.where = xWhere(); d.engine = x.deepEngine || '';     // the stamp's facts (2026-12-02)
     mark(); d.timing = T.map((t) => [t.name, Math.round((t.ms || 0) / 100) / 10]);
@@ -3595,7 +4050,7 @@ function factPrompt(base, draft, lint, vars, d) {
 
 =====
 # Your task now: verify the facts of the analysis below. Do not rewrite it.
-The board, the fact sheet, the engine data, the deep pass and the tool results above are the only source of truth, and you have the engine tools to test a claim the tables don't cover. ${deepWins()}For every checkable statement in the analysis (each number, count of rolls, list of rolls, named point, blot, play, reply, each "hits", "makes", "enters", "dances", each fraction such as "about four fifths", each table cell), find it in the data or test it with a tool. A count of rolls on which a reply hits must come from white_best_reply, the Why groups or a tool, not from shots. The size given for a set of rolls (shots, hits, point-making rolls, dances, return hits) must match the data for the play it is given for. "Every roll", "all" and "always" need 36 of 36 in the data.${String(base).includes(GAMMON_RULES.slice(0, GAMMON_RULES.indexOf('\n'))) ? ' ' + GT_FACT : ''}${vars ? ' Where the analysis rests on a variants test, call \`variants\` once with the same variants and check the figures and the conclusion drawn from them.\n' + GAP_FACT : ''}${lint.length ? `\nA code check flagged these: confirm or clear each.\n${lint.map((l) => '- ' + l).join('\n')}` : ''}
+The board, the fact sheet, the engine data, the deep pass and the tool results above are the only source of truth, and you have the engine tools to test a claim the tables don't cover. ${deepWins()}For every checkable statement in the analysis (each number, count of rolls, list of rolls, named point, blot, play, reply, each "hits", "makes", "enters", "dances", each fraction such as "about four fifths", each table cell), find it in the data or test it with a tool. A count of rolls on which a reply hits must come from white_best_reply, the Why groups or a tool, not from shots. The size given for a set of rolls (shots, hits, point-making rolls, dances, return hits) must match the data for the play it is given for. "Every roll", "all" and "always" need 36 of 36 in the data.${String(base).includes(GAMMON_RULES.slice(0, GAMMON_RULES.indexOf('\n'))) ? ' ' + GT_FACT : ''}${String(base).includes(GAMMONS_RULES.slice(0, GAMMONS_RULES.indexOf('\n'))) ? ' ' + GAMMONS_FACT : ''}${String(base).includes(CASHCOUNT_RULES.slice(0, CASHCOUNT_RULES.indexOf('\n'))) ? ' ' + CASHCOUNT_FACT : ''}${String(base).includes(HITROLE_RULES.slice(0, HITROLE_RULES.indexOf('\n'))) ? ' ' + HITROLE_FACT : ''}${vars ? ' Where the analysis rests on a variants test, call \`variants\` once with the same variants and check the figures and the conclusion drawn from them.\n' + GAP_FACT : ''}${lint.length ? `\nA code check flagged these: confirm or clear each.\n${lint.map((l) => '- ' + l).join('\n')}` : ''}
 Return only JSON, with no other text: {"checked": the number of statements you checked, "problems": [{"claim": "the words quoted", "verdict": "wrong" or "unsupported", "evidence": "what the data or the tool says", "fix": "the corrected words"}]}. An empty problems list means every statement holds.
 
 # Analysis
@@ -3632,7 +4087,8 @@ async function verifyDeep(base, d, q, ctrl, step, live) {
   const vlog = Object.assign([], { names: (d.vnames = []) }), lint1 = [...lintText(d.text, base), ...reasonNotes(d)], opts = { ...levelModel(d.level), signal: ctrl.signal };
   // one after the other, not together: a page's calls to Claude can be rate-limited, and a refused verifier is a lost check
   const soft = (e) => { if (e && (e.name === 'AbortError' || e.code === 'aborted')) throw e; return null; };
-  const ftools = deepTools(vlog), fv = await sampleFn(factPrompt(base, d.text, lint1, ftools.some((t) => t.name === 'variants'), d), { ...opts, tools: ftools }).catch(soft);
+  const ftools = deepTools(vlog), fp = factPrompt(base, d.text, lint1, ftools.some((t) => t.name === 'variants'), d), fc = callNote(step.calls, 'verifier', fp);
+  const fv = await sampleFn(fp, { ...opts, tools: ftools, onText: () => callText(fc) }).catch(soft); if (fv) fc.r = String(fv.text || '').length;
   // No logic verifier (the user's decision, 2026-11-29); logicPrompt stays for a later request.
   const facts = fv ? parseObj(fv.text) : { failed: true }, logic = { problems: [] };
   if (facts.failed) return { failed: true };
@@ -3647,7 +4103,8 @@ async function verifyDeep(base, d, q, ctrl, step, live) {
   if (!wrong.length && !issues.length && !lintR.length) return out;
   if (step.mark) step.mark(`Claude: revision (${d.level})`);
   if (live()) step('The writer is revising from the verifier’s report…');
-  const rv = await sampleFn(revisePrompt(base, d.text, wrong, issues, lintR), opts);
+  const rp = revisePrompt(base, d.text, wrong, issues, lintR), rc = callNote(step.calls, 'revision', rp);
+  const rv = await sampleFn(rp, { ...opts, onText: () => callText(rc) }); rc.r = String((rv && rv.text) || '').length;
   const text = String((rv && rv.text) || '').trim().replace(/^```(?:markdown)?\n/, '').replace(/\n```$/, '');
   if (text.length > 80) { d.text = text; out.revised = true; }
   out.lintLeft = lintText(d.text, base).filter((l) => !l.startsWith('CHECK: ')).length;
@@ -3665,6 +4122,7 @@ function verifyFoot(c, retry) {
 // A flaw in an analysis: the note and the position's packet, for a chat in the project ("flaw:" is routed by START-HERE).
 async function copyFlaw() {
   const x = S.explain; if (!x) return;
+  if (x.lazy && !(await posReady(x))) return;
   const note = String(($('deepQ') && $('deepQ').value) || x.qDraft || '').trim();
   if (!note) { toast('Type what was wrong in the box first, then Report a flaw', 3000); return; }
   const text = `flaw: ${note}\n\n${maxEffortText('')}`;
@@ -3680,16 +4138,18 @@ function deepHtml() {
   const x = S.explain; if (!x || !x.deep || !x.deep.length) return '';
   return x.deep.map((d, i) => d.kept ? rvKeptHtml(d) : d.h1 ? rvH1Html(d) : `<div class="deep"><div class="dq">${d.level && XLEVELS[d.level] ? XLEVELS[d.level].name : 'Deeper'}${d.q ? `: <i>${esc(d.q)}</i>` : ''}${d.tag ? ` <span class="muted" style="font-weight:400">· ${esc(d.tag)}</span>` : ''}</div>${md(d.text || '') || `<p class="muted">${d.step}</p>`}
     ${d.state === 'err' ? `<div class="xfoot close">${esc(d.err)} <button style="min-height:28px;margin-left:4px" onclick="retryDeep(${i})">Try again</button></div>`
-      : d.state === 'run' ? `<div class="xfoot"><span class="status"><span class="run">${d.step}</span></span></div>`
+      : d.state === 'run' ? `<div class="xfoot"><span class="status"><span class="run">${d.step}</span></span>${rvH1No(d)}</div>`
       : stampHtml(deepStamp(d), `retryDeep(${i})`) + timingFoot(d.timing, d.secs, d.toolSecs)}</div>`).join('');
 }
 function deepFoot() {
   const x = S.explain; if (!x || x.state !== 'done') return '';
-  if (!x.prompt) return rvKeptRank(x) ? '<div class="xfoot muted">One moment: the engine\'s facts for questions and the copy…</div>' : '';
-  if (x.deep.some((d) => d.state === 'run')) return `<div class="xfoot">${maxBtn('Copy data for Max effort')} <span class="muted">copies what's done so far</span></div>`;
+  if (x.prep) return `<div class="xfoot"><span class="status"><span class="run">${esc(x.prep)}</span></span></div>`;
+  if (!x.prompt && !x.lazy) return rvKeptRank(x) ? '<div class="xfoot muted">One moment: the engine\'s facts for questions and the copy…</div>' : '';
+  if (x.deep.some((d) => d.state === 'run' && !(POS && d.h1))) return `<div class="xfoot">${maxBtn('Copy data for Max effort')} <span class="muted">copies what's done so far</span></div>`;
   const again = x.deep.some((d) => d.state === 'done');
-  const lv = (l, ask) => `<button class="${ask ? 'primary' : ''}" onclick="runDeeper(null,'${l}')" style="min-height:30px" title="The standard analysis with the writer and the fact verifier at ${l} effort">${ask ? 'Ask at ' : ''}${XLEVELS[l].name}</button>`;
-  if (x.asking) return `<div class="xfoot deepform"><textarea id="deepQ" rows="2" placeholder="${x.flaw ? 'What was wrong with the explanation? Type it, then press Report a flaw' : again ? 'Your follow-up question' : 'What did the explanation miss? Ask a question (optional)'}" oninput="S.explain.qDraft=this.value">${esc(x.qDraft || '')}</textarea>
+  // (K14, the user's pick) in the question form, Ask at Medium and Ask at High wait for a question: greyed until one is typed
+  const lv = (l, ask) => `<button class="${ask ? 'primary' : ''}" onclick="runDeeper(null,'${l}')" style="min-height:30px" title="The standard analysis with the writer and the fact verifier at ${l} effort"${ask ? ` data-asklv${String(x.qDraft || '').trim() ? '' : ' disabled'}` : ''}>${ask ? 'Ask at ' : ''}${XLEVELS[l].name}</button>`;
+  if (x.asking) return `<div class="xfoot deepform"><textarea id="deepQ" rows="2" placeholder="${x.flaw ? 'What was wrong with the explanation? Type it, then press Report a flaw' : again ? 'Your follow-up question' : 'What did the explanation miss? Ask a question'}" oninput="S.explain.qDraft=this.value;document.querySelectorAll('[data-asklv]').forEach((b)=>{b.disabled=!this.value.trim();})">${esc(x.qDraft || '')}</textarea>
     <div class="row" style="flex-wrap:wrap">${lv('medium', true)}${lv('high', true)}${maxBtn('Copy data for Max effort')}<button onclick="copyFlaw()" title="Copies what you typed as a flaw report, with the position, for a chat in the project">Report a flaw</button><button onclick="S.explain.asking=false;S.explain.flaw=false;render()">Cancel</button></div>
     <div class="muted" style="margin-top:3px">Copy data for Max effort: your question, the XGID and the engine's results so far, for a new chat in the project. Report a flaw: type what was wrong, then paste the copy into a chat there.</div></div>`;
   return `<div class="xfoot"><div class="row" style="flex-wrap:wrap">${rvLv(x, lv, 'medium')}${rvLv(x, lv, 'high')}<button onclick="deepAsk()" style="min-height:30px">${again ? 'Ask a follow-up…' : 'Ask a question…'}</button>${maxBtn('Copy data for Max effort…')}<button onclick="flawAsk()" style="min-height:30px" title="Type what was wrong; the copy goes into a chat in the project">Report a flaw…</button></div>
@@ -3761,7 +4221,7 @@ function sideExplain() {
   if (!('pv0' in x)) x.pv0 = S.preview;
   if (x.pv != null) { const r = S.res.kind === 'checker' ? ranked().find((p) => p.name === x.pv) : null; if (r) S.preview = { after: r.b, name: r.name }; }
   let foot;
-  if (S.res.kind === 'checker') foot = t.close
+  if (S.res.kind === 'checker') foot = t.ro ? `<div class="xfoot">Rollout verdict: ${t.ro.best} better by ${t.ro.cost.toFixed(3)}.</div>` : t.close
     ? `<div class="xfoot close">Close call (${t.cost.toFixed(3)}${t.changed ? '; the order changed between 3- and 4-ply' : ''}): a rollout could change the order. <button style="min-height:28px;margin-left:4px" onclick="S.explain=null;startRollout()">Roll out</button></div>`
     : `<div class="xfoot">Clear-cut at 4-ply (${t.cost.toFixed(3)}); a rollout is unlikely to change the order.</div>`;
   else foot = `<div class="xfoot">${S.res.rollout && S.res.rollout.done ? 'Rollout verdict.' : '4-ply verdict. A rollout would firm up the size of the error, rarely the action.'}</div>`;
@@ -3983,6 +4443,8 @@ function impChecked() {
 // --- the hidden test line (U6): ⋯ menu, Import, "Import test": space-separated key=value, saved in its own key.
 // size=840 (the straightened image's width, its height width/1.4; after Skip the long side), q=0.7 (JPEG quality),
 // model=… (names a model, with effort=), effort=low (on the tier when no model names one), tier=fast|careful.
+// Without it every read is Careful (the most capable tier) at low effort (the analyzer speed build, 2026-12-17: Fast and
+// the menu's Reading switch dropped); the line still wins: tier=fast is the everyday tier with no effort sent.
 // Empty: the usual read. It reaches the call, it is shown in the import's line, and every record carries it.
 function impTestRaw() { try { return localStorage.getItem('bgpa-imptest') || ''; } catch (e) { return ''; } }
 function impTestSet(v) { try { v = String(v || '').trim(); if (v) localStorage.setItem('bgpa-imptest', v); else localStorage.removeItem('bgpa-imptest'); } catch (e) {} }
@@ -4004,8 +4466,8 @@ const impTestText = (T) => Object.keys(T || {}).map((k) => `${k}=${T[k]}`).join(
 // reading is shown ('read') and again, with the same id, at the check step's Done ('checked'), at Analyze ('analyzed'),
 // or when the read is cancelled or fails. Never awaited: it is never in the way of the import.
 function impJob(via, file, prev) {
-  const T = prev ? prev.test : impTest(), mode = prev ? prev.mode : T.tier || (S.impMode === 'careful' ? 'careful' : 'fast');
-  return { id: timingId(), via: prev ? prev.via : via || 'other', mode, tier: mode === 'careful' ? 'complex' : 'default', test: T, ms: {}, n: prev ? prev.n + 1 : 1, first: prev ? prev.first || prev.id : null,
+  const T = prev ? prev.test : impTest(), mode = prev ? prev.mode : T.tier || 'careful', effort = prev ? prev.effort : T.effort || (mode === 'careful' && !T.model ? 'low' : null);
+  return { id: timingId(), via: prev ? prev.via : via || 'other', mode, tier: mode === 'careful' ? 'complex' : 'default', effort, test: T, ms: {}, n: prev ? prev.n + 1 : 1, first: prev ? prev.first || prev.id : null,
     file: prev ? prev.file : { bytes: (file && file.size) || 0, type: (file && file.type) || '' }, rect: prev ? prev.rect : null, img: prev ? prev.img : null };
 }
 // The points (and bars) the user changed, against Claude's reading under the corner and roll now chosen (so Rotate and Swap
@@ -4018,10 +4480,10 @@ function impChanged(o = IMP) {
 }
 function impDoc(j, state) {
   const ms = {}, c = navigator.connection; Object.keys(j.ms).forEach((k) => { ms[k] = j.ms[k] == null ? null : Math.round(j.ms[k]); });
-  return { v: 1, kind: 'import', state, tile: timingTile(), at: new Date().toISOString(), first: j.first, n: j.n, via: j.via, mode: j.mode, tier: j.tier,
+  return { v: 1, kind: 'import', state, tile: timingTile(), at: new Date().toISOString(), first: j.first, n: j.n, via: j.via, mode: j.mode, tier: j.tier, effort: j.effort || null,
     modelTierApplied: j.tierApplied || null, modelApplied: j.modelApplied || null, truncated: !!j.truncated, rect: j.rect == null ? null : j.rect ? 'corners' : 'skip',
     file: j.file, img: j.img ? { w: j.img.w, h: j.img.h, bytes: j.img.blob.size } : null, prompt: j.prompt || 0, reply: j.reply || 0, ms, recount: j.recount || null,
-    totals: j.totals || null, miss: j.miss || [], unsure: j.unsure == null ? null : j.unsure, changed: j.changed == null ? null : j.changed, error: j.error || '', errorText: j.errorText || '',
+    first_totals: j.firstTotals || null, totals: j.totals || null, miss: j.miss || [], unsure: j.unsure == null ? null : j.unsure, changed: j.changed == null ? null : j.changed, error: j.error || '', errorText: j.errorText || '',
     test: j.test, device: String(navigator.userAgent || '').slice(0, 160), cores: navigator.hardwareConcurrency || 0, net: (c && c.effectiveType) || '' };
 }
 function impLog(j, state, err) {
@@ -4043,12 +4505,21 @@ function impProgress(msg, cancel) {
   $('ovImport').classList.add('open');
 }
 function impCancel() { const j = impCtrl && impCtrl.job; try { impCtrl && impCtrl.abort(); } catch (e) {} impCtrl = null; closeOv(); if (j) impLog(j, 'cancelled', { code: 'cancelled' }); }
+// The JPEG of a canvas, encoded in the call (the analyzer speed build, 2026-12-17): canvas.toBlob is encoded in the
+// main thread's idle time, and on the phone it waited about 4 s for it; toDataURL encodes at once, the same pixels and
+// quality. Gives the image and the encode's time (ms).
+function jpegNow(cv, q) {
+  const t = performance.now(), u = cv.toDataURL('image/jpeg', q), b = atob(u.slice(u.indexOf(',') + 1)), a = new Uint8Array(b.length);
+  for (let i = 0; i < b.length; i++) a[i] = b.charCodeAt(i);
+  return { blob: new Blob([a], { type: 'image/jpeg' }), enc: performance.now() - t };
+}
 async function shrinkImage(bmp, T = {}) {
   // The image as decoded (EXIF rotation applied); long side at most 1568 px (what Claude reads at full detail), or the
-  // test line's size; JPEG. Gives the image and its size.
-  const k = Math.min(1, (T.size || 1568) / Math.max(bmp.width, bmp.height)), w = Math.round(bmp.width * k), h = Math.round(bmp.height * k);
+  // test line's size; JPEG. Gives the image, its size and the times of the pixels (warp) and the encode (enc).
+  const t = performance.now(), k = Math.min(1, (T.size || 1568) / Math.max(bmp.width, bmp.height)), w = Math.round(bmp.width * k), h = Math.round(bmp.height * k);
   const cv = document.createElement('canvas'); cv.width = w; cv.height = h; cv.getContext('2d').drawImage(bmp, 0, 0, w, h);
-  return { blob: await new Promise((res) => cv.toBlob(res, 'image/jpeg', T.q || 0.88)), w, h };
+  const warp = performance.now() - t, { blob, enc } = jpegNow(cv, T.q || 0.88);
+  return { blob, w, h, warp, enc };
 }
 function parseRead(text) {
   const lines = {}; String(text || '').split(/\n/).forEach((l) => { const m = l.match(/^\s*[*-]?\s*([a-z0-9]+)\s*:\s*(.*)$/i); if (m) lines[m[1].toLowerCase()] = m[2].trim(); });
@@ -4094,7 +4565,7 @@ function homography(dst, src) {   // maps dst (x, y) -> src (u, v)
 }
 const RW = 1120, RH = 800;   // the straightened board (the test line's size: that width, the height width/1.4)
 async function warpBoard(bmp, pts, T = {}) {
-  const W = T.size || RW, H = T.size ? Math.round(T.size / 1.4) : RH;
+  const t = performance.now(), W = T.size || RW, H = T.size ? Math.round(T.size / 1.4) : RH;
   const k = Math.min(1, 1800 / Math.max(bmp.width, bmp.height)), sw = Math.round(bmp.width * k), sh = Math.round(bmp.height * k);
   const sc = document.createElement('canvas'); sc.width = sw; sc.height = sh; const sx = sc.getContext('2d'); sx.drawImage(bmp, 0, 0, sw, sh);
   const src = sx.getImageData(0, 0, sw, sh).data;
@@ -4106,7 +4577,8 @@ async function warpBoard(bmp, pts, T = {}) {
     const si = (v * sw + u) * 4; o[di] = src[si]; o[di + 1] = src[si + 1]; o[di + 2] = src[si + 2]; o[di + 3] = 255;
   }
   dx.putImageData(out, 0, 0);
-  return { blob: await new Promise((res) => dc.toBlob(res, 'image/jpeg', T.q || 0.85)), w: W, h: H };
+  const warp = performance.now() - t, { blob, enc } = jpegNow(dc, T.q || 0.85);
+  return { blob, w: W, h: H, warp, enc };
 }
 // The two checker colours for the screen and for the names in explanations: the colour word in the reading, else the
 // family of a colour value Claude gave. Always shown as clean shades: the photo's own pixels are darker and greyer than
@@ -4163,10 +4635,20 @@ function impDefaultsRect(rd) {
   const tot = (K) => { const [a, b] = pips(impBoard(rd, K, 'A')); return a + b; };
   return tot('BR') <= tot('TR') ? { K: 'BR', roll: 'A', why: 'from your corners' } : { K: 'TR', roll: 'B', why: 'from your corners' };
 }
+// A colour can have borne checkers off (the analyzer speed build, 2026-12-17) when all its checkers on the points lie in
+// one home board, whatever is on the bar (a checker hit after the bear-off began; the user's photo of 17 December): the six points at one end of one row of the reading (the bar divides
+// each row 6 and 6, whichever way it runs in the image). With corners the homes are the right-hand ends: the straightened
+// board has the on-roll side's home at the bottom right and the other side's at the top right. After Skip, either end.
+function impMayBeOff(rd, k, rect) {
+  const q = new Set();
+  [rd.row1, rd.row2].forEach((row, r) => row.forEach((e, c) => { if (e && e[1] === k && +e[0] > 0) q.add(r * 2 + (c < 6 ? 0 : 1)); }));
+  return q.size === 0 || (q.size === 1 && (!rect || [...q][0] % 2 === 1));
+}
 // One read of the prepared image (U6: no cached answer, each call timed for the record). Careful mode only: if a colour
-// doesn't come to 15, a recount with the first reading in hand.
+// comes to more than 15, or to fewer while it can't have borne off (impMayBeOff: its checkers on the points not in one home), a recount with the first reading in hand;
+// a colour short of 15 that can have checkers off is taken as read (recount: {skipped: 'off'}).
 async function impRead(j, my) {
-  const T = j.test, opts = (c) => ({ images: [j.img.blob], modelTier: j.tier, signal: my.signal, cache: false, ...(T.model ? { model: T.model } : {}), ...(T.effort ? { effort: T.effort } : {}),
+  const T = j.test, opts = (c) => ({ images: [j.img.blob], modelTier: j.tier, signal: my.signal, cache: false, ...(T.model ? { model: T.model } : {}), ...(j.effort ? { effort: j.effort } : {}),
     onText: () => { const t = performance.now(); if (c.first == null) c.first = t; c.last = t; } });
   const prompt = j.rect ? IMP_PROMPT_RECT : IMP_PROMPT_RAW, c1 = { t0: performance.now() };
   j.prompt = prompt.length;
@@ -4176,8 +4658,10 @@ async function impRead(j, my) {
   let rd = parseRead(r.text);
   if (my !== impCtrl) return null;
   const tot = (x) => { const t = impTotals(x); return { A: t.A + (+x.trays.A || 0), B: t.B + (+x.trays.B || 0), onA: t.A, onB: t.B }; };
-  const t = tot(rd);
-  if (j.mode === 'careful' && (t.A !== 15 || t.B !== 15)) {
+  const t = tot(rd); j.firstTotals = { A: t.A, B: t.B };
+  const doubt = (k) => t[k] > 15 || (t[k] < 15 && !impMayBeOff(rd, k, j.rect));
+  if (j.mode === 'careful' && (t.A !== 15 || t.B !== 15) && !doubt('A') && !doubt('B')) j.recount = { skipped: 'off' };
+  else if (j.mode === 'careful' && (t.A !== 15 || t.B !== 15)) {
     j.say = j.msg('Recounting (the totals didn\'t come to 15)');
     const again = `${prompt}\n\nA first reading of this image was:\n${r.text}\nIts totals (points + bar + trays): A ${t.A}, B ${t.B}; each should be 15 (spare checkers can lie in a tray). Look again point by point, recount the tall and overlapping stacks, and answer in the same format.`;
     const c2 = { t0: performance.now() }; j.recount = { kept: false, prompt: again.length };
@@ -4195,7 +4679,7 @@ async function impReadShow(j) {
   impCtrl = new AbortController(); impCtrl.job = j;
   const my = impCtrl, t0 = performance.now();
   j.msg = (m) => () => { if (my === impCtrl) impProgress(`${m} · ${((performance.now() - t0) / 1000).toFixed(0)} s`, true); };
-  j.say = j.msg(`Claude is reading the board${j.mode === 'careful' ? ' (careful)' : ''}`); j.say();
+  j.say = j.msg(`Claude is reading the board${j.mode === 'fast' ? ' (fast)' : ''}`); j.say();
   const tick = setInterval(() => j.say(), 1000);
   try {
     const rd = await impRead(j, my);
@@ -4207,7 +4691,7 @@ async function impReadShow(j) {
     if (j.n === 1) IMP_OPEN = null;                  // a new import: the last one's record is no longer waiting for Analyze
     Object.assign(IMP, { read: rd, edit: null, K: d.K, roll: d.roll, why: d.why, secs, job: j });
     S.dice = null;                                   // a new position: its dice come from the photo or from you
-    S.mode = 'check';
+    S.mode = 'check'; if (POS) POS.from = 'photo';
     const ta = performance.now();
     impApply(`Read in ${secs.toFixed(1)} s: check it against the image`);
     j.ms.apply = performance.now() - ta; j.tShown = performance.now(); j.shown = true;
@@ -4224,8 +4708,9 @@ async function impReadShow(j) {
 }
 // `via`: where the image came from (camera, gallery, clipboard, paste, drop), for the record.
 async function importImage(file, via) {
-  if (!sampleFn) { toast('Import needs Claude: open the analyzer in the Claude app and allow it to ask Claude'); return; }
+  if (!sampleFn) { toast(`Import needs Claude: open ${POS ? 'BG Play' : 'the analyzer'} in the Claude app and allow it to ask Claude`); return; }
   try { if (sampleFn.limits && !(await sampleFn.limits()).images) { toast('Claude can\'t read images in this view'); return; } } catch (e) {}
+  rankLog('left');                                    // a ranking still running: the player moved on
   const j = impJob(via, file);
   let t = performance.now(), bmp;
   try { bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch (e) { try { bmp = await createImageBitmap(file); } catch (e2) { toast('That file isn\'t an image'); return; } }
@@ -4234,9 +4719,8 @@ async function importImage(file, via) {
   j.ms.corners = performance.now() - t;                          // the user's own time
   if (!pts) { impLog(j, 'cancelled', { code: 'corners' }); return; }
   j.rect = pts !== 'skip';
-  t = performance.now();
   try { j.img = j.rect ? await warpBoard(bmp, pts, j.test) : await shrinkImage(bmp, j.test); } catch (e) { impLog(j, 'failed', e); toast('Couldn\'t prepare that image'); return; }
-  j.ms.prep = performance.now() - t;
+  j.ms.warp = j.img.warp; j.ms.enc = j.img.enc; j.ms.prep = j.img.warp + j.img.enc;     // prep: the pixels and the encode
   await impReadShow(j);
 }
 // Read again (the check step): the same prepared image, sent again; a record of its own (the first read's id in it).
@@ -4276,13 +4760,15 @@ function tryFull(ev) {
   Promise.resolve(p).catch((e) => { fsArmed = true; fsLastErr = (e && e.message) || String(e); });
 }
 // (BG Play's review: no automatic full screen inside the game's frame)
+window.addEventListener('pagehide', () => rankLog('left'));
 document.addEventListener('visibilitychange', () => { if (!document.hidden && !document.fullscreenElement) fsArmed = true; });
 document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) fsArmed = true; render(); if ($('ovMenu').classList.contains('open')) openMenu(); });   // keep the menu's Full screen label true
-function saveState() { try { localStorage.setItem('bgplay-rv', JSON.stringify({ v: 2, workers: S.workersSet ? S.workers : 0, roPreset: S.roPreset })); } catch (e) {} }
+function saveState() { if (POS) return posSave(); try { localStorage.setItem('bgplay-rv', JSON.stringify({ v: 2, workers: S.workersSet ? S.workers : 0, roPreset: S.roPreset })); } catch (e) {} }
 // Opens on the starting position; only the settings carry over. The last analysed position is kept
 // under its own key (editing the board doesn't overwrite it), offered under Clear at start-up and in the ⋯ menu.
-function saveLast() {}
+function saveLast() { if (POS) posAt(); }
 function savedState() {
+  if (POS) return posLast();
   const ok = (s) => s && s.board && s.board.length === 26 ? s : null;
   try { return ok(JSON.parse(localStorage.getItem('bgpa-last') || 'null')) || ok(JSON.parse(localStorage.getItem('bgpa-state') || 'null')); } catch (e) { return null; }
 }
@@ -4291,10 +4777,10 @@ function loadState() {
   // workers: one chosen in this menu, else BG Play's choice for the review (six), else the analyzer's default
   if (r && r.v === 2 && r.workers) { S.workers = r.workers; S.workersSet = true; } else S.workers = (RVX && RVX.workers) || S.workers;
   if (r && r.roPreset) S.roPreset = r.roPreset;
-  S.offerLast = false; applyLook(); return;
+  S.offerLast = false; if (POS) posLoad(); applyLook(); return;
   let s = null; try { s = JSON.parse(localStorage.getItem('bgpa-state') || 'null'); } catch (e) {}
   try { const v = JSON.parse(localStorage.getItem('bgpa-view') || 'null'); S.flipView = !!(v && v.flipView); } catch (e) {}
-  if (s) { if (s.game) S.game = s.game; if (s.workers && s.workersSet) { S.workers = s.workers; S.workersSet = true; }   /* an older saved number was only the old default */ if (s.roPreset) S.roPreset = s.roPreset; S.colorSwap = !!s.colorSwap; S.mirror = !!s.mirror; S.impMode = s.impMode || 'fast'; S.palette = fixPalette(s.palette); }
+  if (s) { if (s.game) S.game = s.game; if (s.workers && s.workersSet) { S.workers = s.workers; S.workersSet = true; }   /* an older saved number was only the old default */ if (s.roPreset) S.roPreset = s.roPreset; S.colorSwap = !!s.colorSwap; S.mirror = !!s.mirror; S.palette = fixPalette(s.palette); }
   applyLook();
   const last = savedState();
   S.offerLast = !!(last && JSON.stringify(last.board) !== JSON.stringify(START) && last.board.some((v) => v));
@@ -4319,7 +4805,7 @@ function hoverPlay(i) {
 }
 let keyDie = null;
 document.addEventListener('keydown', (ev) => {
-  if (!DESKTOP || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+  if (!(DESKTOP || POS) || ev.ctrlKey || ev.metaKey || ev.altKey) return;
   const t = ev.target, typing = t && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT' || t.isContentEditable);
   if (typing) { if (ev.key === 'Escape') t.blur(); return; }
   const open = document.querySelector('.ov.open'), k = ev.key.toLowerCase();
@@ -4344,7 +4830,7 @@ document.addEventListener('keydown', (ev) => {
 });
 // A screenshot pasted anywhere (Ctrl+V) or an image file dropped on the page is imported (phone and desktop).
 document.addEventListener('paste', (ev) => {
-  if (REVIEW) return;
+  if (REVIEW || !RVX.claude) return;
   const t = ev.target; if (t && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT' || t.id === 'pasteBox')) return;
   const f = [...((ev.clipboardData && ev.clipboardData.files) || [])].find((x) => x.type.startsWith('image/'));
   if (f) { ev.preventDefault(); importImage(f, 'paste'); }
@@ -4352,16 +4838,18 @@ document.addEventListener('paste', (ev) => {
 document.addEventListener('dragover', (ev) => { if ([...(ev.dataTransfer && ev.dataTransfer.types || [])].includes('Files')) { ev.preventDefault(); document.body.classList.add('dragging'); } });
 document.addEventListener('dragleave', (ev) => { if (!ev.relatedTarget) document.body.classList.remove('dragging'); });
 document.addEventListener('drop', (ev) => {
-  if (REVIEW) return;
+  if (REVIEW || !RVX.claude) return;
   document.body.classList.remove('dragging');
   const f = [...((ev.dataTransfer && ev.dataTransfer.files) || [])].find((x) => x.type.startsWith('image/'));
   if (f) { ev.preventDefault(); importImage(f, 'drop'); }
 });
 
 function render() {
+  if (POS && posRender()) return;
   $('board').classList.toggle('flipv', !!S.flipView);
   document.body.classList.toggle('results', S.mode === 'results'); document.body.classList.toggle('explain', !!S.explain); document.body.classList.toggle('check', S.mode === 'check');
-  if (S.mode === 'setup') sideSetup(); else if (S.mode === 'check') sideCheck(); else if (S.explain) sideExplain(); else sideResults();
+  if (S.mode === 'setup') sideSetup(); else if (S.mode === 'check') sideCheck(); else if (S.explain) rvSide(); else sideResults();
+  rvFit();
   drawBoard();
 }
 const svg = $('board');
@@ -4390,6 +4878,9 @@ const rvWho = (s) => { const it = S.rvItem; if (!it) return s === 1 ? 'You' : 'O
 function rvBoot() {
   const X = RVX || {}, errs = RV.items.filter((x) => x.err);
   RV.mode = X.mode === 'all' || !errs.length ? 'all' : X.mode === 'blunders' && errs.some((x) => x.blunder) ? 'blunders' : 'errors';
+  if (X.at && RV.items.some((x) => x.id === X.at) && !rvList().some((x) => x.id === X.at)) RV.mode = 'all';       // (the inbox: a decision that was no error)
+  if (X.at && X.open) RV.want = { id: X.at, how: X.open };
+  if (rvIb()) { rvMarks(); RVX.ib.page = { at: rvAt, go: rvGoTo, push: rvPush, look: rvLook, close: rvClose, back: rvBack, sleep: rvSleep, wake: rvWake }; }
   const list = rvList(), i = X.at ? list.findIndex((x) => x.id === X.at) : 0;
   RV.idx = Math.max(0, i);
   rvShow(rvList()[RV.idx]);
@@ -4425,8 +4916,13 @@ function rvLoad() {
   const it = rvList()[RV.idx]; if (!it) { render(); return; }
   rvShow(it);
   const c = RV.cache.get(rvKey(it));
-  if (c) { gen++; S.mode = 'results'; S.explain = null; S.pos = c.pos; S.res = c.res; S.sel = 0; pickPreview(); render(); return; }
-  analyze();
+  if (c) {
+    gen++; S.mode = 'results'; S.explain = null; S.pos = c.pos; S.res = c.res; S.sel = 0; pickPreview(); render();
+    // (hand-off chat 4) a checker play left before the background pass ended gets it again, so Explain's rows are the same
+    if (c.res.kind === 'checker' && !c.res.book && c.res.plays.length > 1 && c.res.plays.some((p) => p.e3 == null)) { c.res.run = gen; bgDeepen(gen, c.pos.board, c.pos.g); }
+    rvWanted(it); return;
+  }
+  analyze(); rvWanted(it);
 }
 // A finished analysis is kept, so going back to a position shows it at once.
 function rvStash() { const it = S.rvItem, r = S.res; if (it && r && r.done && !r.waiting && (!r.rollout || r.rollout.done) && S.pos) RV.cache.set(rvKey(it), { pos: S.pos, res: r }); }
@@ -4461,10 +4957,150 @@ const rvTag = (p) => (S.rvPlayed && p.b && sameB(p.b, S.rvPlayed) ? `<span class
 function rvBar() {
   const list = rvList(), it = list[RV.idx], nE = RV.items.filter((x) => x.err).length, nB = RV.items.filter((x) => x.blunder).length, nA = RV.items.length;
   const seg = (m, text, n, title) => `<button class="${RV.mode === m ? 'on' : ''}" ${n ? '' : 'disabled'} onclick="rvMode('${m}')" title="${title}">${text}</button>`;
-  return `<div class="rvbarbox"><div class="rvbar"><button class="icon" onclick="rvClose()" title="Back to the game" aria-label="Back to the game">✕</button>
+  const n = list.length ? RV.idx + 1 : 0, ib = rvIb() ? rvIbBtn() : '';
+  if (RVX && RVX.pfp && nA === 1) return `<div class="rvbarbox"><div class="rvbar rvalone"><button onclick="rvClose()" style="min-height:32px" title="Back to the game">‹ Back to the game</button><span style="flex:1"></span>${ib}</div></div>
+    <div class="rvlabel">${esc(it.base)} · <span class="rvcost ${it.tier || 'small'}">${esc(it.costTxt)}</span>${rvMk(it.id) ? ' ' + rvMk(it.id) : ''}</div>`;
+  return `<div class="rvbarbox"><div class="rvbar${ib ? ' hasib' : ''}"><button class="icon rvx" onclick="rvClose()" title="Back to the game" aria-label="Back to the game">✕</button>${ib}
     <div class="seg">${seg('all', 'All moves', nA, `${nA} positions`)}${seg('errors', `Errors ${nE}`, nE, 'Your errors: 0.020 or more')}${seg('blunders', `Blunders ${nB}`, nB, 'Your blunders: 0.080 or more')}</div>
-    <button class="icon rvprev" ${RV.idx > 0 ? '' : 'disabled'} onclick="rvGo(-1)" aria-label="Previous position">‹</button><span class="rvpos">${list.length ? RV.idx + 1 : 0} / ${list.length}</span><button class="icon" ${RV.idx < list.length - 1 ? '' : 'disabled'} onclick="rvGo(1)" aria-label="Next position">›</button></div></div>
-    <div class="rvlabel">${!it ? 'No positions to review.' : it.base == null ? esc(it.label) : esc(it.base) + (it.costTxt ? (it.costTxt === '(forced)' ? ' (forced)' : ` · <span class="rvcost ${it.tier || 'small'}">${esc(it.costTxt)}</span>`) : '')}</div>`;
+    <button class="icon rvprev" ${RV.idx > 0 ? '' : 'disabled'} onclick="rvGo(-1)" aria-label="Previous position">‹</button>${RVX && RVX.list ? `<button class="rvpos" onclick="rvPlOpen()" ${list.length ? '' : 'disabled'} title="The list of these positions" aria-label="Position ${n} of ${list.length}: open the list">${n} / ${list.length}</button>` : `<span class="rvpos">${n} / ${list.length}</span>`}<button class="icon" ${RV.idx < list.length - 1 ? '' : 'disabled'} onclick="rvGo(1)" aria-label="Next position">›</button></div></div>
+    <div class="rvlabel">${!it ? 'No positions to review.' : it.base == null ? esc(it.label) : esc(it.base) + (it.costTxt ? (it.costTxt === '(forced)' ? ' (forced)' : ` · <span class="rvcost ${it.tier || 'small'}">${esc(it.costTxt)}</span>`) : '')}${it && rvMk(it.id) ? ' ' + rvMk(it.id) : ''}</div>`;
+}
+// ------------------------------------------------------------- the inbox (BG Play, 24 December 2026)
+// The positions of the mode in hand as a list ("3 / 12" opens it): the label, the cost in its colour and, where BG Play gives
+// them (RVX.ib, the tile alone), the mark of its explanation: High or Medium (kept), queued, writing, failed. A tap goes there.
+const rvIb = () => (RVX && RVX.ib && !RV.qx ? RVX.ib : null);
+const RV_MK = { high: 'High', medium: 'Medium', queued: 'queued', writing: 'writing', failed: 'failed' };
+function rvMarks() { let m = {}; try { m = JSON.parse(JSON.stringify(rvIb().marks() || {})); } catch (e) { m = {}; } RV.marks = m; }
+function rvMk(id) { const t = RV.marks && RV.marks[id]; return RV_MK[t] ? `<span class="rvmk ${t}">${RV_MK[t]}</span>` : ''; }
+function rvIbBtn() { let c = null; try { c = RVX.ib.count(); } catch (e) { c = null; } return c && c.any ? `<button class="rvib" onclick="RVX.ib.open()" title="The Mediums and Highs you asked for">Explanations${c.n ? ` <span class="n">${+c.n}</span>` : ''}</button>` : ''; }
+function rvPlHtml() {
+  const list = rvList(), name = { all: 'All moves', errors: 'Errors', blunders: 'Blunders' }[RV.mode];
+  return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><h3 style="margin:0">${name}: ${list.length} position${list.length === 1 ? '' : 's'}</h3><button onclick="closeOv()">Done</button></div>
+    <div class="rvrows" id="rvPl">${list.map((it, i) => `<button class="rvrow${i === RV.idx ? ' on' : ''}" data-i="${i}" onclick="rvPlGo(${i})"${i === RV.idx ? ' aria-current="true"' : ''}><span class="t">${esc(it.base == null ? it.label : it.base)}${it.costTxt === '(forced)' ? ' (forced)' : ''}</span>${it.costTxt && it.costTxt !== '(forced)' ? `<span class="rvcost ${it.tier || 'small'}">${esc(it.costTxt)}</span>` : ''}${rvMk(it.id)}</button>`).join('')}</div>`;
+}
+function rvPlOpen() {
+  $('menu').innerHTML = rvPlHtml(); $('ovMenu').classList.add('open');
+  const on = document.querySelector('#rvPl .rvrow.on'); if (on) on.scrollIntoView({ block: 'center' });
+}
+function rvPlGo(i) { closeOv(); if (i !== RV.idx) rvGo(i - RV.idx); }
+// (25 December 2026, the user's screenshot) A cube decision's results have no list that gives way, so on a phone held upright
+// with a short page (Chrome with its address bar) they ran past the bottom and Explain and Roll out were cut. The board gives
+// up what they lack, down to its size beside an explanation; what is still missing scrolls (.rvtight).
+function rvFit() {
+  const w = $('boardWrap'), s = $('side'); if (!w || !s) return;
+  w.style.height = ''; s.classList.remove('rvtight');
+  if (S.mode !== 'results' || S.explain) return;
+  let over = s.scrollHeight - s.clientHeight; if (over <= 0) return;
+  if (matchMedia('(orientation: portrait)').matches) {
+    const h = w.offsetHeight, least = Math.min(innerWidth * 0.58 + 48, innerHeight * 0.39);
+    if (h > least) { w.style.height = `${Math.max(least, h - over)}px`; over = s.scrollHeight - s.clientHeight; }
+  }
+  if (over > 0) s.classList.add('rvtight');
+}
+// a mark or the number changed: only what shows them is written again
+function rvPush() {
+  rvMarks();
+  const box = document.querySelector('#side > .rvbarbox'), lab = document.querySelector('#side > .rvlabel');
+  if (box && lab) {
+    const t = document.createElement('template'); t.innerHTML = rvBar();
+    const a = t.content.querySelector('.rvbarbox'), b = t.content.querySelector('.rvlabel');
+    if (a.outerHTML !== box.outerHTML) box.replaceWith(a);
+    if (b.outerHTML !== lab.outerHTML) lab.replaceWith(b);
+    rvFit();
+  }
+  if ($('rvPl') && $('ovMenu').classList.contains('open')) {
+    const sh = $('menu'), y = sh.scrollTop, t = document.createElement('template'); t.innerHTML = rvPlHtml();
+    if ($('rvPl').innerHTML !== t.content.querySelector('#rvPl').innerHTML) { $('rvPl').innerHTML = t.content.querySelector('#rvPl').innerHTML; sh.scrollTop = y; }
+  }
+}
+// What is on screen, for BG Play: the item, whether its explanation shows (kept: the time of the analysis shown; fail: a job that
+// failed shows its reason), and whether this page is writing one that leaving would lose
+// the decision on screen, for BG Play to work ahead on (RVX.ib.page.look): what rvH1Ask would say of the game's own decision; null: not one
+function rvLook() {
+  const it = S.rvItem; if (!it || rvCubeView()) return null;
+  const M = !!it.dice, ro = S.res && S.res.done ? rvH1Ro() : null; if (ro === undefined || (M && !(it.played && it.played.after))) return null;
+  return M ? { item: it.id, kind: 'checker', playedB: it.played.after, ro } : { item: it.id, kind: 'cube', ro, parts: Math.min(S.workers, 4) };
+}
+function rvAt() {
+  const it = S.rvItem, x = S.explain, k = x ? rvShown(x) : null;
+  return { id: it && !rvCubeView() ? it.id : '', mode: RV.mode, explain: !!x, kept: k ? String((k.kept ? k.kept.at : k.at) || '') : '', fail: !!(x && x.deep.some((d) => d.h1 && d.h1.ph === 'fail')),
+    run: !!(x && (x.h1Asking || x.deep.some((d) => d.state === 'run' && !d.h1) || (x.state === 'run' && x.prompt))), ro: !!(S.res && S.res.rollout && !S.res.rollout.done) };
+}
+// A decision of this game opened from BG Play's list: gone to, its explanation showing. false: this review does not have it.
+// keep: what is on screen now is what rvBack gives back (25 December 2026).
+function rvGoTo(id, how, keep) {
+  if (!RV.items.some((x) => x.id === id)) return false;
+  if (keep) RV.was = { S: { ...S }, idx: RV.idx, mode: RV.mode, view: RV.view, follow: RV.follow, y: rvScrolls() };
+  closeOv(); const cur = S.rvItem; RV.want = { id, how: String(how || 'kept') };
+  if (cur && cur.id === id && RV.view === 'move') { rvWanted(cur); return true; }
+  rvStash(); if (!rvList().some((x) => x.id === id)) RV.mode = 'all';
+  RV.view = 'move'; RV.idx = rvList().findIndex((x) => x.id === id); rvPreview();
+  return true;
+}
+// ---- (25 December 2026) Return: the decision this page was at before rvGoTo, with its explanation, the row selected and the
+// scrolling as they were; and the whole page asleep while another one stands over it (app.js reviewAside): its engine is stopped
+// and what the engine had in hand goes on when it wakes. A Medium or High being written never gets here (rvAt's run).
+const RV_SCR = ['#side', '#xtext', '#side .list', '#posList'];
+function rvScrolls() { return RV_SCR.map((q) => { const e = document.querySelector(q); return e ? e.scrollTop : 0; }); }
+function rvScrolled(y) { RV_SCR.forEach((q, i) => { const e = document.querySelector(q); if (e) e.scrollTop = y[i]; }); }
+function rvBack() {
+  const w = RV.was; if (!w) return; RV.was = null; rvStash();
+  closeOv(); clearTimeout(RV.timer); RV.want = null; RV.wanting = null; gen++;
+  for (const k of Object.keys(S)) if (!(k in w.S)) delete S[k];
+  Object.assign(S, w.S, { workers: S.workers, workersSet: S.workersSet, roPreset: S.roPreset }); Object.assign(RV, { idx: w.idx, mode: w.mode, view: w.view, follow: w.follow, xid: '' });
+  applyLook(); render(); rvScrolled(w.y); if (engineState === 'ready') rvOn(); if (RVX.ib) RVX.ib.look();
+}
+function rvSleep() { const x = S.explain; RV.y = rvScrolls(); RV.facts = !!(x && x.state === 'run' && !x.early); clearTimeout(RV.timer); gen++; if (pool) try { pool.terminate(); } catch (e) { /* gone */ } pool = null; engineState = 'loading'; engineErr = 'Starting the engine…'; }
+function rvWake() { const y = RV.y; startPool().then((ok) => { if (ok !== false) rvOn(); }); if (y) rvScrolled(y); }
+// what the engine had not finished: the ranking anew (an explanation read meanwhile stays open), or the background pass's rest
+function rvOn() {
+  const r = S.res, x = S.explain, facts = RV.facts; RV.facts = false; if (S.mode !== 'results' || !r || r.error || r.frozen) return;
+  if (r.waiting || !r.done || (x && x.early)) {
+    if (POS) { POS.hold = x || null; analyze(); (async () => { while (S.res === r && engineState === 'ready') await bgSleep(10); POS.hold = null; })(); return; }
+    if (x) RV.want = { id: S.rvItem.id, how: 'kept' }; S.explain = null; return rvLoad();
+  }
+  if (x && facts) { S.explain = null; if (x.asked) RV.asked = true; openExplain(); return; }      // (its facts were being gathered)
+  if (r.kind === 'checker' && !r.book && !r.rollout && r.plays.length > 1 && r.plays.some((p) => p.e3 == null)) { r.run = gen; bgDeepen(gen, S.pos.board, S.pos.g); }
+}
+// The explanation asked for with the position (RV.want): the kept analysis shows at once, while the engine is still at work on
+// the position; then Explain opens as by its button, with nothing asked of Claude (rvOpened), the text where it was being read.
+const rvOpened = (x) => !!(x && x.asked);
+async function rvWanted(it) {
+  const w = RV.want; if (!w || w.id !== it.id) return; RV.want = null;
+  const my = {}; RV.wanting = my; const live = () => RV.wanting === my && S.rvItem === it && RV.view === 'move', wait = () => new Promise((r) => setTimeout(r, 60));
+  const ask = { item: it.id, kind: it.dice ? 'checker' : 'cube', ...(it.played && it.played.after ? { playedB: it.played.after.slice() } : {}) };
+  let k = null; try { k = JSON.parse(JSON.stringify(await RVX.kept(ask) || null)); } catch (e) { k = null; }
+  if (k && k.md) k.rank = k.kind === 'review' ? 2 : RV_RANK[k.level] || 2; else k = null;
+  const settled = () => S.res && !S.res.waiting && (S.res.error || S.res.done);
+  const t0 = Date.now(); while (live() && !(S.res && !S.res.waiting && (S.res.done || S.res.run === gen)) && Date.now() - t0 < 60000) await wait();
+  if (!live()) return;
+  if (S.explain && S.res.done) {                                   // Explain is open on it already: the newest analysis in it
+    if (k) { S.explain.deep.splice(0, S.explain.deep.length, ...S.explain.deep.filter((d) => !(d.kept || d.tag === 'kept'))); rvKeptShow(S.explain, k); }
+    else rvH1Open(S.explain);
+    return;
+  }
+  const early = { early: true, asked: true, t: { key: '', cost: 0, title: k && k.kind === 'review' ? 'Full game review' : k ? XLEVELS[k.level === 'medium' ? 'medium' : 'high'].name : 'Explanation' }, text: '', deep: k ? [rvKeptEntry(k)] : [], check: null, prompt: '', state: 'run', step: 'The engine is working on the position…', err: '' };
+  S.explain = early; render(); if (RVX.ib) RVX.ib.look();
+  while (live() && !settled()) { if (S.explain !== early) return; await wait(); }
+  if (live() && !S.res.error && bgLive()) await bgWait();           // (as Explain itself waits, at most BG_CAP)
+  if (!live() || S.explain !== early || S.res.error) return;
+  if (S.res.kind === 'checker' ? ranked().length < 2 : S.pos.cube.owner === 2) { S.explain = null; render(); return; }
+  RV.follow = true; pickPreview();
+  const hit = xcache[explainTarget().key], top = $('xtext') ? $('xtext').scrollTop : 0;
+  if (hit && k) { hit.deep.splice(0, hit.deep.length, ...hit.deep.filter((d) => !(d.kept || d.tag === 'kept')), rvKeptEntry(k)); }
+  RV.asked = true; RV.xtop = { id: it.id, y: top };
+  openExplain();
+}
+// The text keeps its place while the page under it is drawn again (a kept analysis is read from the first moment on); while
+// the engine is at work (early) the panel is not drawn again at all.
+function rvSide() {
+  const x = S.explain, el = $('xtext');
+  if (x.early) { if (el && RV.drawn === x) return; RV.drawn = x; return sideExplain(); }
+  if (RV.asked && !x.early) { x.asked = true; RV.asked = false; }
+  const id = S.rvItem ? S.rvItem.id : '', y = el && RV.xid === id && rvShown(x) ? Math.max(el.scrollTop, RV.xtop && RV.xtop.id === id && !RV.xtop.used ? RV.xtop.y : 0) : 0;
+  const put = RV.xid === id ? rvHold() : null; sideExplain(); RV.xid = id;
+  if (y && $('xtext')) { $('xtext').scrollTop = y; if (RV.xtop && $('xtext').scrollTop) RV.xtop.used = true; }
+  if (put) put();
 }
 function rvWait() {
   const it = rvList()[RV.idx];
@@ -4498,7 +5134,6 @@ function rvRoBlock() {
   const r = rvRo(), it = S.rvItem; if (!r || !it) return '';
   const ct = (c) => `<span class="ecost ${rvBand(c)}">${c < 0.0005 ? 'best' : '−' + c.toFixed(3)}</span>`, you = ' <span class="mdl played">you</span>';
   const move = r.k === 'M', below = 'Below: this page\'s own 4-ply analysis.';
-  if (r.src === 'rv') return `<div class="rvro"><div class="rvroh">From your full review (rolled out)</div><div>Your ${move ? 'play' : 'decision'}: ${ct(r.c)}${r.c < 0.0005 ? '' : `. Best: <b>${esc(r.b)}</b>`}</div><div class="muted">${below}</div></div>`;
   const n = move ? r.games : r.cube, head = `Rollout when tracked${n ? ` (${n} games${move ? ' a play' : ''}, about XG Roller++)` : ''}`;
   let body = '';
   if (move && r.top) {
@@ -4512,7 +5147,11 @@ function rvRoBlock() {
     else { const dt = e.bv ? e.dt / 2 : e.dt; rows = [['Take', -dt], ['Pass', -e.dp]]; if (it.game && it.game.type === 'money' && it.game.beaver) rows.push(['Beaver', -2 * dt]); }
     body = `<table>${rows.map(([l, v]) => `<tr><td>${esc(l)}</td><td class="r">${eqs(v)}</td></tr>`).join('')}</table><div class="muted">Your equity, per cube before the double.</div>`;
   }
-  return `<div class="rvro"><div class="rvroh">${head}</div>${body}<div>${move && r.top ? '' : `Best: <b>${esc(r.b)}</b>. `}Yours: ${esc(r.p)} ${ct(r.c)}.</div><div class="muted">Your error was counted from this rollout. ${below}</div></div>`;
+  // (K26, hand-off chat 3) a cost from Claude's full review shows the record's list too (its top plays or the cube's
+  // equities): your play's row there takes the review's cost; the other figures are this device's rollout, and it says so
+  if (r.src === 'rv') return `<div class="rvro"><div class="rvroh">From your full review (rolled out)</div><div>Your ${move ? 'play' : 'decision'}: ${ct(r.c)}${r.c < 0.0005 ? '' : `. Best: <b>${esc(r.b)}</b>`}</div>${body ? `${body}<div class="muted">${move ? 'The other rows' : 'These equities'}: this device's rollout when the game was tracked.</div>` : ''}<div class="muted">${below}</div></div>`;
+  // (K27, hand-off chat 3) with the rolled-out list shown, your row is marked there: no "Yours:" line under it
+  return `<div class="rvro"><div class="rvroh">${head}</div>${body}${move && r.top ? '' : `<div>Best: <b>${esc(r.b)}</b>. Yours: ${esc(r.p)} ${ct(r.c)}.</div>`}<div class="muted">Your error was counted from this rollout. ${below}</div></div>`;
 }
 // For Explain and Go deeper: who Blue and White are, and what was played (Blue/White words; the prompt renames them).
 function rvContext() {
@@ -4564,10 +5203,12 @@ function rvHint() { try { if (!localStorage.getItem('bgplay-rv-swipe') && RV.ite
 // ------------------------------------------------------------- kept for the Blunder Quiz (the user's request, 2026-11-29)
 // "When I do a medium or high explain on the review page … it should be saved to the quiz to avoid wasting that effort."
 // A Medium or High that finishes here (not the quiz's own hidden run) is handed to BG Play (RVX.keep), which keeps it
-// for the Blunder Quiz's Explain when the position is one of the quiz's. Only the standard analysis of the game's own
+// for the Blunder Quiz's Explain when the position is one of the quiz's, and for this review otherwise. Only the standard analysis of the game's own
 // decision is handed over: not an answer to a typed question, not another play picked from the list, not the cube view
-// of a roll. BG Play answers 'kept' when it stored it.
+// of a roll. BG Play answers 'kept' when it stored it; 'kept here' for a decision that is no question of the quiz (23 December 2026).
 function rvKeep(d, q) {
+  if (POS) return posKeep(d, q);
+  if (RVX && RVX.pfp && !RV.qx && d && d.state === 'done' && d.text) { try { const e = posEntry(d, q); pfPut(q ? {} : { deep: e }, q ? e : null); } catch (e) { /* never in the way of the answer */ } }
   try {
     const it = S.rvItem, x = S.explain;
     if (!RVX || typeof RVX.keep !== 'function' || RV.qx || q || !it || !x || !d || d.state !== 'done' || !d.text) return;
@@ -4586,9 +5227,10 @@ function rvKeep(d, q) {
     Promise.resolve(RVX.keep(out)).then((r) => {
       // kept: it is this decision's kept analysis now ("· kept"); the one kept before (New Medium or New High's, or one a
       // plain run replaced in BG Play) leaves the list (2026-12-02: the newest wins)
-      if (r === 'kept') {
-        toast('Kept for the Blunder Quiz', 2200); d.keptRank = RV_RANK[d.level] || 2; d.tag = 'kept';
+      if (r === 'kept' || r === 'kept here') {
+        toast(r === 'kept' ? 'Kept for the Blunder Quiz' : RVX.pfp ? 'Kept with this position' : 'Kept with this game', 2200); d.keptRank = RV_RANK[d.level] || 2; d.tag = 'kept';
         const old = x.deep.filter((e) => e !== d && (e.kept || e.tag === 'kept'));
+        if (rvIb()) rvPush();
         if (old.length) { d.replaced = d.was || rvWas(old[0]); for (const e of old) x.deep.splice(x.deep.indexOf(e), 1); }
       } else if (r === 'a higher level is kept' || r === 'the full review is kept') d.keptRank = 2;
       if (d.keptRank && S.explain === x) render();
@@ -4626,7 +5268,8 @@ async function rvKept(t, min) {
       ask.playedB = S.rvPlayed.slice(); ask.bestB = t.best.b.slice();
     } else { ask.you = /^(Double|Redouble)$/.test(t.v.you) ? 'Double' : 'No double'; ask.opp = String(t.v.opp || ''); }
     const k0 = await Promise.race([Promise.resolve(RVX.kept(ask)), new Promise((r) => setTimeout(() => r(null), 3000))]);
-    const k = k0 && typeof k0 === 'object' ? JSON.parse(JSON.stringify(k0)) : null;
+    let k = k0 && typeof k0 === 'object' ? JSON.parse(JSON.stringify(k0)) : null;
+    if (RVX.pfp) { if (k && k.md) k.pos = k.quiz === false || !!k.pos; else k = await pfKept(t); }
     if (!k || !k.md) return null;
     k.rank = k.kind === 'review' ? 2 : RV_RANK[k.level] || 2;
     return k.rank >= (RV_RANK[min] || 1) ? k : null;
@@ -4639,7 +5282,7 @@ function rvKeptEntry(k) {
     secs: +k.secs || 0, timing: Array.isArray(k.timing) ? k.timing.map((s) => (Array.isArray(s) ? [String(s[0]), +s[1] || 0] : [String(s.n), +s.s || 0])) : null,
     toolSecs: k.toolSecs || null, tools: +k.tools || 0, kept: k, keptRank: k.rank };
 }
-function rvKeptShow(x, k) { x.deep.push(rvKeptEntry(k)); x.state = 'done'; x.step = ''; render(); }
+function rvKeptShow(x, k) { x.deep.push(rvKeptEntry(k)); x.state = 'done'; x.step = ''; render(); if (rvIb()) RVX.ib.look(); }
 // The kept analysis as the stamp takes it (2026-12-02: one stamp in every tile; quiz.js keptForReview hands its facts)
 function rvKeptStamp(d) {
   const k = d.kept;
@@ -4652,7 +5295,7 @@ function rvKeptStamp(d) {
     method: d.method || '', rules: k.rules || '', engine: k.engine || stampEngine(d.timing), replaced: k.replaced || null };
 }
 function rvKeptHtml(d) {
-  const k = d.kept, same = '<div class="xfoot muted">The Blunder Quiz shows the same text; nothing new was asked of Claude.</div>', tag = ' <span class="muted" style="font-weight:400">· kept</span>';
+  const k = d.kept, same = `<div class="xfoot muted">${k.pos ? 'Kept with this position' : k.quiz === false ? 'Kept with this game' : 'The Blunder Quiz shows the same text'}; nothing new was asked of Claude.</div>`, tag = ' <span class="muted" style="font-weight:400">· kept</span>';
   if (k.kind === 'review') {
     const r = k.rev || {};
     return `<div class="deep"><div class="dq">Full game review${tag}</div>${r.cm ? '<p class="muted">This review analysed the cash game as a match at 0-0, so its numbers come from match play.</p>' : ''}${r.note ? `<p class="muted">${esc(r.note)}</p>` : ''}${k.other ? '<p class="muted">The same position, in the same kind of game, came up in that reviewed game: this is its analysis.</p>' : ''}${k.n > 1 ? `<p class="muted">This part of the review covers ${k.n} positions together.</p>` : ''}
@@ -4663,7 +5306,7 @@ function rvKeptHtml(d) {
 }
 // The kept analysis shown in this explanation (BG Play's, or one kept from here this visit), and what a New Medium or
 // New High would replace
-const rvShown = (x) => (x && x.deep ? x.deep.find((d) => d.state === 'done' && (d.kept || d.tag === 'kept')) || null : null);
+const rvShown = (x) => (x && x.deep ? x.deep.find((d) => d.state === 'done' && !d.q && (d.kept || d.tag === 'kept')) || null : null);
 function rvWas(d) {
   if (!d) return null;
   const k = d.kept;
@@ -4672,72 +5315,124 @@ function rvWas(d) {
 }
 // Medium and High always (2026-12-02); over a kept analysis New Medium and New High (rvRenew)
 function rvLv(x, lv, l) {
+  if (POS && x.deep.some((d) => d.h1 && !d.q && d.state === 'run')) return '';       // (positions) one is in the queue already
   if (!rvShown(x)) return lv(l);
   return `<button onclick="rvRenew('${l}')" style="min-height:30px" title="Writes this decision's analysis again at ${l} effort with the current method and tile rules; it replaces the kept one when it finishes">New ${XLEVELS[l].name}</button>`;
 }
-function rvRenew(l) { const x = S.explain; if (!x || x.deep.some((d) => d.state === 'run')) return; x.renew = true; runDeeper(null, l); }
+function rvRenew(l) { const x = S.explain; if (!x || x.deep.some((d) => d.state === 'run' && !d.h1)) return; x.renew = true; runDeeper(null, l); }
 function rvLevelNote(x) {
+  if (POS && x.deep.some((d) => d.h1 && !d.q && d.state === 'run')) return 'A question gets its own answer.';
   const e = rvShown(x), times = `Medium: ${levelTime('medium')}. High: ${levelTime('high')}.`;
-  if (e) return `${stampNewNote(rvWas(e), 'leaving before it finishes keeps it')} ${times} A question gets its own answer.`;
-  return `Medium and High: the standard analysis (rollout, 3-ply why, Opus 5.5 writer and fact verifier) at that effort. ${times}`;
+  if (e) return `${stampNewNote(rvWas(e), rvGoes() ? 'you can leave the page meanwhile; Cancel keeps the kept one' : 'leaving before it finishes keeps it')} ${times} A question gets its own answer.`;
+  return `${posOther()}Medium and High: the standard analysis (rollout, 3-ply why, Opus 5.5 writer and fact verifier) at that effort. ${times}`;
 }
 // ------------------------------------------------------------- sent to a computer (step 8, H1-B; the user, 12 December 2026)
-// On a phone, a Medium or High of the game's own decision on a pay-now position is written by a computer that is ready:
+// On a phone, a Medium or High of a decision of the game (the play made or the cube action, yours or the opponent's; since
+// 23 December 2026 every one, not only pay-now positions) is written by a computer that is ready:
 // BG Play is asked first (RVX.h1; only BG Play's review page opened from Progress has it). On 'sent' an entry stands in
-// x.deep with where it is (it does no work here: no engine pass, no Claude): "Sent to <name>: …", the seconds, Cancel; on
-// 'done' the kept analysis is shown in its place, as rvKeep replaces an old kept entry; on 'fell' (refused there, not
-// taken in time, gone silent) it is run here as before. Any other answer: run here at once. A typed question, another
-// play from the list and a cube decision are never sent. Leaving the review does not cancel it.
-async function rvH1(x, level) {
+// x.deep with where it is (it does no work here: no engine pass, no Claude); on 'done' the kept analysis is shown in its
+// place, as rvKeep replaces an old kept entry; on 'fell' it is run here as before. Any other answer: run here at once. A
+// typed question, another play from the list and the cube view of a roll are never sent. Leaving the review does not cancel it.
+// (the queue, 23 December 2026) It is a job in a queue: BG Play gives the line ("Queued for …", "Writing on …"), the entry
+// has Cancel and "Write it here instead"; one that failed there says why, with Retry and "Write it here"; Explain opened
+// again shows a job still going (rvH1Open); with no computer ready it is written here, with the offer to queue it.
+function rvH1Entry(arr, lv, renew, key) {
+  const d = { q: '', level: lv, text: '', state: 'run', step: '', h1: { ph: '', name: '', line: '' }, t0: Date.now() };
+  const live = () => !!(S.explain && S.explain.deep === arr && arr.includes(d));
+  const state = (s0) => {
+    try {
+      const s = JSON.parse(JSON.stringify(s0 || {}));
+      if (s.ph === 'can') return live() && !!S.explain.prompt && !arr.some((e) => e !== d && e.state === 'run');       // (the inbox: not before the engine's facts are in: the run needs them)
+      if (['wait', 'run', 'quiet', 'fail'].includes(s.ph)) {
+        const re = s.ph !== d.h1.ph || (s.draft || '') !== (d.h1.draft || ''); d.h1 = s; if (XLEVELS[s.level]) d.level = s.level; d.state = s.ph === 'fail' ? 'err' : 'run';
+        if (live()) { if (re) render(); else rvH1Paint(d); } return true;
+      }
+      const was = live(); if (arr.includes(d)) arr.splice(arr.indexOf(d), 1);
+      if (s.ph === 'done') {
+        if (!was) { if (key) delete xcache[key]; return true; }          // (opened again later: the kept analysis is looked up then)
+        rvKept(explainTarget()).then((k) => {
+          if (S.explain && S.explain.deep === arr && k) { for (const e of arr.filter((e) => e.kept || e.tag === 'kept')) arr.splice(arr.indexOf(e), 1); rvKeptShow(S.explain, k); } else render();
+        });
+        return true;
+      }
+      if (s.ph === 'fell' && was) { if (s.why) toast(s.why, 3500); S.explain.renew = renew || !!rvShown(S.explain); S.explain.h1Local = true; runDeeper(null, d.level); return true; }
+      if (was) render();
+      return s.ph !== 'fell';
+    } catch (e) { return false; }
+  };
+  return { d, state };
+}
+// What was rolled out by hand here first (null: nothing): it is in what Claude is sent, so the computer rolls the same out
+// before it writes: the preset, and the plays. undefined: a state the computer can't make again (two presets mixed, or a
+// rollout started before the list was at 3-ply throughout): such a decision is written here.
+function rvH1Ro() {
+  const r = S.res, nm = (n) => Object.keys(RO_PRESETS).find((k) => RO_PRESETS[k].preset === n);
+  if (!r.rollout || !r.rollout.done) return null;
+  if (r.kind !== 'checker') return { preset: nm(r.rollout.preset) };
+  const L = ranked().filter((p) => p.ref.ro), n = [...new Set(L.map((p) => p.ref.roPreset))];
+  return n.length === 1 && nm(n[0]) && r.plays.every((p) => p.e3 != null) ? { preset: nm(n[0]), plays: L.map((p) => p.name) } : undefined;
+}
+// the decision on screen as BG Play is asked about it, or null: not one that is sent
+function rvH1Ask() {
+  const it = S.rvItem;
+  if (!RVX || typeof RVX.h1 !== 'function' || RV.qx || !it || !S.res || rvCubeView() || (S.res.kind === 'checker') !== !!it.dice) return null;
+  const t = explainTarget(), ro = rvH1Ro(); if (ro === undefined) return null;
+  if (S.res.kind !== 'checker') return { item: it.id, kind: 'cube', you: /^(Double|Redouble)$/.test(t.v.you) ? 'Double' : 'No double', opp: String(t.v.opp || ''), ro, parts: Math.min(S.workers, 4) };
+  if (!S.rvPlayed || !t.sel || !t.best || !sameB(t.sel.b, S.rvPlayed)) return null;
+  return { item: it.id, kind: 'checker', playedB: S.rvPlayed.slice(), bestB: t.best.b.slice(), ro };
+}
+async function rvH1(x, level, any) {
   try {
-    const it = S.rvItem;
-    if (!RVX || typeof RVX.h1 !== 'function' || RV.qx || !it || !x || !S.res || S.res.kind !== 'checker' || !it.dice || rvCubeView()) return false;
-    const t = explainTarget();
-    if (!S.rvPlayed || !t.sel || !t.best || !sameB(t.sel.b, S.rvPlayed)) return false;
-    const lv = levelOf(level), renew = !!x.renew, arr = x.deep, key = x.t && x.t.key;
-    const d = { q: '', level: lv, text: '', state: 'run', step: '', h1: { ph: 'wait', name: '', secs: 0 }, t0: Date.now() };
-    const live = () => !!(S.explain && S.explain.deep === arr && arr.includes(d));
-    const state = (s0) => {
-      try {
-        const s = JSON.parse(JSON.stringify(s0 || {}));
-        if (s.ph === 'can') return live() && !arr.some((e) => e !== d && e.state === 'run');
-        if (s.ph === 'wait' || s.ph === 'run') { d.h1 = s; if (live()) rvH1Paint(d); return true; }
-        const was = live(); if (arr.includes(d)) arr.splice(arr.indexOf(d), 1);
-        if (s.ph === 'done') {
-          if (!was) { if (key) delete xcache[key]; return true; }          // (opened again later: the kept analysis is looked up then)
-          rvKept(explainTarget()).then((k) => {
-            if (S.explain && S.explain.deep === arr && k) { for (const e of arr.filter((e) => e.kept || e.tag === 'kept')) arr.splice(arr.indexOf(e), 1); rvKeptShow(S.explain, k); } else render();
-          });
-          return true;
-        }
-        if (s.ph === 'fell' && was) { if (s.why) toast(`${s.why} Written on this phone instead.`, 3500); S.explain.renew = renew; S.explain.h1Local = true; runDeeper(null, lv); return true; }
-        if (was) render();
-        return s.ph !== 'fell';
-      } catch (e) { return false; }
-    };
+    const ask = x && rvH1Ask(); if (!ask) return false;
+    const lv = levelOf(level), renew = !!x.renew, arr = x.deep, { d, state } = rvH1Entry(arr, lv, renew, x.t && x.t.key);
     x.h1Asking = true;
     let r = '';
-    try { r = await Promise.race([Promise.resolve(RVX.h1({ item: it.id, kind: 'checker', playedB: S.rvPlayed.slice(), bestB: t.best.b.slice(), level: lv, replace: renew }, { state })), new Promise((res) => setTimeout(() => res('no answer'), 5000))]); }
+    try { r = await Promise.race([Promise.resolve(RVX.h1({ ...ask, level: lv, replace: renew, any: !!any }, { state })), new Promise((res) => setTimeout(() => res('no answer'), 5000))]); }
     finally { x.h1Asking = false; }
+    for (const e of arr.filter((e) => e.h1 && e !== d)) arr.splice(arr.indexOf(e), 1);         // (one that failed there: this one takes its place)
+    x.h1No = r === 'no computer';
     if (r !== 'sent') return false;
     if (S.explain !== x) return true;
     x.renew = false; arr.push(d); x.asking = false; render(); scrollDeep();
     return true;
   } catch (e) { x.h1Asking = false; return false; }
 }
-function rvH1Line(d) {
-  const s = d.h1 || {}, nm = esc(s.name || 'the computer'), n = Math.max(0, Math.round(+s.secs || 0));
-  return s.ph === 'run' ? `Writing on ${nm} (${n} s) · this phone can be closed: ${nm} carries on` : `Sent to ${nm}: waiting for it to start (${n} s)`;
+// Explain opened: a job of this decision still going, or one that failed there
+async function rvH1Open(x) {
+  try {
+    const ask = rvH1Ask(); if (!ask || x.deep.some((e) => e.h1)) return;
+    const arr = x.deep, { d, state } = rvH1Entry(arr, 'high', false, x.t && x.t.key);
+    if (await RVX.h1({ ...ask, op: 'state' }, { state }) === 'sent' && S.explain && S.explain.deep === arr && !arr.some((e) => e.h1)) { arr.push(d); render(); }
+  } catch (e) { /* as if there were none */ }
 }
+const rvGoes = () => { try { return !!(RVX && RVX.goes && !RV.qx && RVX.goes()); } catch (e) { return false; } };      // (25 December 2026) a Medium or High goes on without this page
+const rvH1Line = (d) => esc((d.h1 && d.h1.line) || 'Sent to a computer');
 function rvH1Html(d) {
-  return `<div class="deep" id="rvH1"><div class="dq">${XLEVELS[d.level].name} <span class="muted" style="font-weight:400">· sent to ${esc((d.h1 && d.h1.name) || 'a computer')}</span></div>
-    <div class="xfoot"><span class="status"><span class="run" id="rvH1s">${rvH1Line(d)}</span></span> <button style="min-height:28px;margin-left:4px" onclick="rvH1Cancel()">Cancel</button></div></div>`;
+  if (POS) return posJobHtml(d);
+  const s = d.h1 || {}, b = (op, label) => `<button style="min-height:28px;margin-left:4px" onclick="rvH1Op('${op}')">${label}</button>`;
+  return `<div class="deep" id="rvH1"><div class="dq">${XLEVELS[d.level].name} <span class="muted" style="font-weight:400">· ${s.own ? 'on' : 'sent to'} ${esc(s.name || 'a computer')}</span></div>
+    <div class="xfoot${s.ph === 'fail' ? ' close' : ''}"><span class="status"><span class="${s.ph === 'fail' ? '' : 'run'}" id="rvH1s">${rvH1Line(d)}</span></span> ${s.ph === 'fail' ? b('retry', 'Retry') + b('here', 'Write it here') : b('cancel', 'Cancel') + (s.own && s.ph !== 'quiet' ? '' : b('here', s.ph === 'quiet' ? 'Write it here' : 'Write it here instead'))}</div>${rvDraft(s)}</div>`;
+}
+// (24 December 2026) the writer's text of a job a computer is checking, under its line, until the checked one takes its place
+const rvDraft = (s) => (s.draft ? `<div class="rvdraft"><div class="xfoot"><b>Draft, not checked yet.</b> The checked version replaces it.</div>${md(s.draft)}</div>` : '');
+// the reader's place kept when the text is drawn again with a draft in it, before or after: BG Play's (RVX.hold)
+function rvHold() {
+  const el = $('xtext'); if (!el || !RVX || !RVX.hold || !(document.querySelector('.rvdraft') || (S.explain && (S.explain.deep || []).some((d) => d.h1 && d.h1.draft)))) return null;
+  const put = RVX.hold(el); return put && (() => { const e2 = $('xtext'); if (e2) put(e2); });
 }
 function rvH1Paint(d) { const el = $('rvH1s'); if (el) el.innerHTML = rvH1Line(d); }
-function rvH1Cancel() {
+function rvH1Op(op) {
   const x = S.explain, d = x && x.deep.find((e) => e.h1); if (!d) return;
-  x.deep.splice(x.deep.indexOf(d), 1); render();
-  try { Promise.resolve(RVX.h1({ op: 'cancel', item: S.rvItem ? S.rvItem.id : '' }, {})).catch(() => {}); } catch (e) { /* the host is gone */ }
+  if (op === 'cancel') { x.deep.splice(x.deep.indexOf(d), 1); render(); }
+  try { Promise.resolve(RVX.h1({ op, item: S.rvItem ? S.rvItem.id : '' }, {})).catch(() => {}); } catch (e) { /* the host is gone */ }
+}
+// under a run made here because no computer was ready
+const rvH1No = (d) => (d.h1No ? `<div class="muted" id="rvH1no" style="margin-top:3px">No computer is ready: writing here; keep this screen open. <button style="min-height:28px" onclick="rvH1Queue()">Queue it for a computer instead</button></div>` : (REVIEW || POS) && !RV.qx && RVX && RVX.goes ? `<div class="muted" id="rvStay" style="margin-top:3px">${d.q ? 'An answer to a question' : 'This one'} is written on this page: leaving the explanation stops it.</div>` : '');
+function rvH1Queue() {
+  if (POS) return posQueue();
+  const x = S.explain, d = x && x.deep.find((e) => e.h1No && e.state === 'run'); if (!d) return;
+  x.deep.splice(x.deep.indexOf(d), 1); if (d.abort) d.abort();
+  x.renew = !!d.renew; rvH1(x, d.level, true).then((ok) => { if (!ok) render(); });
 }
 // ------------------------------------------------------------- the Blunder Quiz's Explain (BG Play, 2026-11-28)
 // BG Play opens this page hidden for one quiz position (RVX.qx) and reuses its explanation code: mode 'deeper' runs Go
@@ -4754,25 +5449,34 @@ async function rvQx() {
   const copy = () => { try { return S.explain ? maxEffortText(X.q || '') : ''; } catch (e) { return ''; } };
   X.copyNow = copy;                                         // Copy data for Max effort while it runs: what's done so far
   try {
+    if (POS) posJobStart(X);
     say('Analysing the position on this device (1- to 4-ply)…');
     await until(() => engineState === 'error' || (S.res && !S.res.waiting && (S.res.done || S.res.error)), 300000, 'The analysis took too long');
     if (engineState === 'error') throw new Error(engineErr || 'The engine failed to start');
     if (S.res.error) throw new Error(S.res.error);
     if (S.res.kind === 'checker' && S.res.plays.length < 2) throw new Error('This roll has only one legal play');
-    if (S.res.kind === 'checker') { RV.follow = true; rvSync(); pickPreview(); }      // the game's play is the one explained
-    if (X.mode === 'deeper' && X.rollout && S.res.kind !== 'checker' && S.pos.cube.owner !== 2) {
-      say('Rolling out the cube decision on this device, as the quiz did…');
-      S.roPreset = 'standard'; await startRollout();
+    if (POS) await posJobSel(X);
+    else if (S.res.kind === 'checker') { RV.follow = true; rvSync(); pickPreview(); }      // the game's play is the one explained
+    if (X.mode === 'deeper' && X.rollout && (S.res.kind === 'checker' ? X.rollout.plays : S.pos.cube.owner !== 2)) {
+      if (X.rollout.preset) { if (bgLive()) await bgWait(); say(`Rolling out ${S.res.kind === 'checker' ? 'the plays' : 'the cube decision'} on this device, as the review page did…`); }
+      else say('Rolling out the cube decision on this device, as the quiz did…');
+      S.roPreset = RO_PRESETS[X.rollout.preset] ? X.rollout.preset : 'standard'; await startRollout();
       if (RV.qxStop) throw new Error('Stopped');
       if (!(S.res.rollout && S.res.rollout.done)) throw new Error('The rollout stopped');
     }
     if (!(await rulesReady(true))) throw new Error(RULES_MISSING);      // (S4, item 7: 3 tries, then this message)
+    let bgw = null;                                         // (hand-off chat 4) the background pass ends first, as the analyzer's Explain waits
+    if (bgLive()) { say('Finishing the engine’s list…'); bgw = await bgWait(); if (RV.qxStop) throw new Error('Stopped'); }
     say('Gathering the facts on this device…');
     const tq0 = performance.now();
     const t = explainTarget();
     const prompt = nameSwap(S.res.kind === 'checker' ? promptChecker(t, await gatherChecker(t)) : promptCube(t, await gatherCube()));
     if (RV.qxStop) throw new Error('Stopped');
-    x = S.explain = { t, text: String(X.quick || ''), by: '', check: null, prompt, deep: [], state: 'done', step: '', err: '', qDraft: X.q || '' };
+    x = S.explain = { bgw, t, text: String(X.quick || ''), by: '', check: null, prompt, deep: [], ...(POS ? posJobSaid(t) : {}), state: 'done', step: '', err: '', qDraft: X.q || '' };
+    if (X.mode === 'ahead') {                               // (24 December 2026) the engine's part of a Medium or High alone, its answers kept by BG Play (X.jobs)
+      const st = (m) => say(m); st.calls = []; await deepEnginePass(x, st); if (RV.qxStop) throw new Error('Stopped');
+      X.onDone({ ahead: true }); return;
+    }
     if (X.mode === 'copy') { X.onDone({ title: t.title, copy: copy() }); return; }
     if (!sampleFn) throw new Error('Claude is not available to this tile here');
     if (X.mode === 'quick') {                               // the quick explanation: one call, as the analyzer's Explain makes it
@@ -4787,10 +5491,11 @@ async function rvQx() {
       return;
     }
     let lastStep = '', lastText = '';
-    poll = setInterval(() => { const d = x.deep[0]; if (!d) return; if (d.step !== lastStep) { lastStep = d.step; say(d.step); } if (d.text && d.text !== lastText) { lastText = d.text; try { X.onText(d.text); } catch (e) {} } }, 300);
+    const n0 = x.deep.length;                               // (positions) what was said before a question
+    poll = setInterval(() => { const d = x.deep[n0]; if (!d) return; if (d.step !== lastStep) { lastStep = d.step; say(d.step); } if (d.text && d.text !== lastText) { lastText = d.text; try { X.onText(d.text); } catch (e) {} } }, 300);
     await runDeeper(null, X.level);                         // Medium or High: the writer and the fact verifier at that effort
     clearInterval(poll);
-    const d = x.deep[0];
+    const d = x.deep[n0];
     if (!d || d.state !== 'done') throw new Error((d && d.err) || 'The deeper analysis did not finish');
     const ck = rvCheckCopy(d.check);
     // what the analysis is about (the play explained and the best play after the deep pass, or the cube actions), so a
@@ -4801,18 +5506,575 @@ async function rvQx() {
       if (S.res.kind === 'checker') { if (S.rvPlayed && t2.sel && sameB(t2.sel.b, S.rvPlayed)) Object.assign(dec, { played: t2.sel.name, best: t2.best.name, playedB: S.rvPlayed.slice(), bestB: t2.best.b.slice() }); }
       else Object.assign(dec, { you: /^(Double|Redouble)$/.test(t2.v.you) ? 'Double' : 'No double', opp: String(t2.v.opp || '') });
     } catch (e) { dec = null; }
-    X.onDone({ title: t.title, md: String(d.text || ''), by: String(d.by || ''), model: d.model || null, tier: d.tier || null, method: d.method || null, level: d.level || null, secs: d.secs || 0, timing: d.timing || null, toolSecs: d.toolSecs || null, check: ck, tools: d.tools || 0, copy: copy(), dec, rules: d.rules || null, engine: d.engine || null, at: d.at || null });
+    X.onDone({ title: t.title, md: String(d.text || ''), by: String(d.by || ''), model: d.model || null, tier: d.tier || null, method: d.method || null, level: d.level || null, secs: d.secs || 0, timing: d.timing || null, toolSecs: d.toolSecs || null, check: ck, tools: d.tools || 0, copy: POS ? '' : copy(), dec, rules: d.rules || null, engine: d.engine || null, at: d.at || null, ...(POS ? { pos: POS.made || null } : S.rvItem && S.rvItem.pf ? { pos: pfMade(d, X.q) } : {}) });
   } catch (e) {
     clearInterval(poll);
     try { X.onError(String((e && e.message) || e), copy()); } catch (e2) {}
   }
 }
 document.addEventListener('keydown', (ev) => {
+  if (POS) { if (ev.key === 'Escape' && S.mode === 'recent' && !document.querySelector('.ov.open')) posClose(); return; }
   if (document.querySelector('.ov.open') || S.explain || (ev.target && /INPUT|TEXTAREA/.test(ev.target.tagName))) return;
   if (ev.key === 'ArrowRight') { rvGo(1); ev.preventDefault(); } else if (ev.key === 'ArrowLeft') { rvGo(-1); ev.preventDefault(); } else if (ev.key === 'Escape') rvClose();
 });
+
+// ------------------------------------------------------------- positions: "Analyze a position" in BG Play (24 December 2026)
+// RVX.pos (app.js posHost) keeps each position in BG Play's database, `pos/<id>`: on(), watch(next, err) (the last 50, newest
+// first, live) -> stop, get(id), put(id, fields, answer, base), del(id). The id comes from the XGID (the board, the roll or
+// cube, the cube, the score), so the same position analysed again is the same document. A document:
+//   {v, id, xgid, kind, dice: '3-1' | '', score, from: 'photo' | 'xgid' | 'hand', made, at (its last change: the list's order),
+//    view: {swap, mirror, flip, pal}, best, rank (posRankNow), quick, deep, ans: [...]}      (as BG Play gives it: app.js posAns; in the store ans is an object by id)
+// No photo and no copy text is kept; no list stands inside a list (a play's board and chances are text).
+// A kept position opens as it was shown (S.res.frozen): nothing is asked of the engine or of Claude until a button needs it;
+// then the engine analyses it again first (posThaw), and the rollouts kept come back into the ranking (the same dice would
+// give the same figures).
+const POS_ROWS = 12, posNum = (a) => a.map((v) => String(v)).join(' '), posNums = (t) => String(t || '').split(' ').filter(Boolean).map(Number);
+const posCopy = (x) => JSON.parse(JSON.stringify(x));
+function posHash(t) {          // 106 bits of the text, as letters and digits
+  const one = (seed) => { let a = 0xdeadbeef ^ seed, b = 0x41c6ce57 ^ seed; for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); }
+    a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909); b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909); return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36); };
+  return `${one(0)}${one(7)}`;
+}
+const posId = (xgid) => posHash(String(xgid).replace(/^XGID=/, ''));
+const posScore = (g) => (g.type === 'money' ? `Cash${g.jacoby ? '' : ', no Jacoby'}` : `${g.me}–${g.opp} to ${g.len}${g.crawford ? ', Crawford' : ''}`);
+const posWhen = (at) => { const d = new Date(at || 0), n = new Date(); return d.toDateString() === n.toDateString() ? `today ${stampWhen(at).split(', ')[1] || ''}` : stampWhen(at); };
+// ---- this browser's own settings: the game type and score last set, the workers, the rollout; the colours and the side of
+// the home board are BG Play's each time
+function posLoad() {
+  let r = null; try { r = JSON.parse(localStorage.getItem('bgplay-pos') || 'null'); } catch (e) {}
+  if (r && r.game && r.game.type) S.game = { ...S.game, ...r.game };
+  if (r && r.workers) { S.workers = r.workers; S.workersSet = true; }
+  if (r && r.roPreset) S.roPreset = r.roPreset;
+  POS.game = { ...S.game }; posLook();
+}
+function posSave() {
+  if (RVX.qx) return;                                 // (a job's page leaves this browser's settings alone)
+  if (S.mode !== 'recent' && !(S.res && S.res.frozen)) POS.game = { ...S.game };
+  try { localStorage.setItem('bgplay-pos', JSON.stringify({ v: 1, game: POS.game, workers: S.workersSet ? S.workers : 0, roPreset: S.roPreset })); } catch (e) {}
+}
+function posLook() { const o = RVX.opts || {}; S.colorSwap = !!o.swapColour; S.mirror = !!o.mirror; S.flipView = false; S.palette = null; applyLook(); }
+function posLast() { try { const s = JSON.parse(localStorage.getItem('bgplay-pos-last') || 'null'); return s && s.board && s.board.length === 26 ? s : null; } catch (e) { return null; } }
+// (the user, 24 December 2026) in the Claude app on Android the page's camera button opens the gallery: its web view does not
+// pass on `capture`
+const posCam = () => (POS && /; wv\)/.test(navigator.userAgent) ? '<div class="small muted" id="posCam" style="margin-top:5px">In the Claude app this opens your gallery. Take the picture with your camera first.</div>' : '');
+// ---- the list
+function posBoot() {
+  if (RVX.qx) return;                                 // (a job's position, written out of sight: posJobStart)
+  const st = RVX.pos.start ? posCopy(RVX.pos.start) : null; POS.play = !!st;
+  if (RVX.pos.only) { document.body.classList.add('pos'); return posStart(st || {}); }
+  RVX.pos.page = { at: posShown, tell: posTold, go: posGo, push: posPush, look: posLookAt, close: posClose, end: posOver, sleep: rvSleep, wake: rvWake };
+  POS.tick = setInterval(() => { if (S.explain && S.explain.deep && S.explain.deep.some((d) => d.h1)) posSync();
+    if (POS.chips && S.mode === 'setup' && !IMP && RVX.pos.from && JSON.stringify(RVX.pos.from.chips()) !== JSON.stringify(POS.chips)) render(); }, 1000);      // (your past positions come in while the screen is open)
+  S.mode = 'recent'; document.body.classList.add('pos');
+  const el = document.createElement('div'); el.id = 'posList'; el.innerHTML = '<div id="posIn"></div>'; document.body.appendChild(el);
+  const late = setTimeout(() => { if (POS.state === 'load') { POS.state = 'late'; render(); } }, 10000);
+  POS.stop = RVX.pos.watch((L) => {
+    clearTimeout(late); POS.state = 'ok'; POS.list = posCopy(L).filter((d) => d && d.v === 1 && d.xgid);
+    const mine = POS.doc && POS.list.find((d) => d.id === POS.doc.id); if (mine && String(mine.at) > String(POS.doc.at || '')) { POS.doc = mine; posNewer(); }      // (another device's newer one)
+    if (S.mode === 'recent') render();
+  }, (why) => { clearTimeout(late); if (POS.state !== 'ok') { POS.state = why === 'none' ? 'none' : 'err'; if (S.mode === 'recent') render(); } });
+  if (st) { posStart(st); if (st.again && RVX.pos.from && RVX.pos.from.ask && posSrc().w) { posOdOpen(); posOdAsk(); } }      // (New position of an On demand start)
+}
+// ---- Play From Position (25 December 2026): this screen sets a game's start up too. RVX.pos: play(position) -> '' (the page then
+// closes and BG Play starts the game) or why it can't be played; start: the setup screen at once, with that position (Edit
+// position: { board, cube, dice, game, flip }) or a new one ({}); only (the offline app): setup alone, no list, no analysis.
+function posStart(st) {
+  posNew(); if (!st.board) return;
+  Object.assign(S, { board: st.board, cube: st.cube, dice: st.dice, decision: st.dice ? 'checker' : 'cube', game: { ...S.game, ...st.game }, flipView: !!st.flip });
+  if (st.flip) { S.colorSwap = !S.colorSwap; applyLook(); }      // (the user at the bottom keeps the colour of the game)
+  const f = st.src; if (f && ['xgid', 'photo', 'game'].includes(f.k)) POS.from = f.k; else if (f && f.k !== 'hand') { POS.src = f; POS.src0 = f.ed ? '' : posAsIs(); }
+  render();
+}
+// ---- (chat 6, 26 December 2026) the block "Start from", on a setup screen opened to play: RVX.pos.from (app.js pfFrom): chips()
+// -> what there is, draw(chip, the start on screen) -> a start, recent() -> the last starting positions. POS.src: the chip
+// (or the On demand words) what is on screen came from, POS.src0 the position as it was drawn, to tell one changed by hand.
+const posAsIs = () => { const p = posPlayBase(); return JSON.stringify([p.board, p.cube, p.dice, p.game, p.flip]); };
+function posSrc() {
+  if (S.mode === 'setup' && isEmpty()) POS.src = null;
+  if (POS.from !== 'hand' || !POS.src) return { k: POS.from || 'hand' };
+  const { ed, ...f } = POS.src; return posAsIs() === POS.src0 ? f : { ...f, ed: 1 };
+}
+// A start onto the setup screen. The side at the bottom is the user's and keeps its colour, also when they had turned the board
+function posPutStart(st) {
+  const light = () => S.colorSwap !== S.flipView, was = light(); posStart(posCopy(st));
+  if (light() !== was) { S.colorSwap = !S.colorSwap; applyLook(); render(); }
+}
+function posPick(k, x) {
+  const src = k === 'taco' ? { k, n: x } : k === 'past' ? { k, c: x } : { k }, st = RVX.pos.from.draw(src, posCopy(posPlayBase()));
+  if (!st) return toast('None of these yet', 2500); posPutStart(st); const l = $('posLine'); if (l) l.scrollIntoView({ block: 'nearest' });
+}
+let posFold = false; try { posFold = localStorage.getItem('bgplay-pf-fold') === '1'; } catch (e) {}
+function posFolded(open) { if (open === !posFold) return; posFold = !open; try { localStorage.setItem('bgplay-pf-fold', posFold ? '1' : ''); } catch (e) {} }
+function posFromHtml() {
+  const F = POS && POS.play && posPlayable() && RVX.pos.from; if (!F) return '';
+  const c = POS.chips = posCopy(F.chips()), f = posSrc(), b = (label, js, on, dis, t) => `<button class="${on ? 'on' : ''}" onclick="${js}" ${dis ? 'disabled' : ''} ${t ? `title="${esc(t)}"` : ''}>${label}</button>`;
+  const line = f.line ? `${esc(f.line)}${f.ed ? ' Changed by hand.' : ['taco', 'ace', 'past'].includes(f.k) ? ' <span class="muted">Tap again for another.</span>' : ''}` : '';
+  return `<details class="pfrom" id="posFrom" ${posFold ? '' : 'open'} ontoggle="posFolded(this.open)"><summary><b>Start from</b>${posFold && line ? ` <span class="small">${line}</span>` : ''}</summary>
+      <div class="pfr pfn"><span>TACO</span>${[8, 7, 6, 5, 4, 3, 2, 1, 0].map((n) => b(n, `posPick('taco', ${n})`, f.k === 'taco' && f.n === n, false, `TACO-${n}`)).join('')}</div>
+      <div class="pfr">${b('Ace-point bear-off', "posPick('ace')", f.k === 'ace')}${c.od ? b('On demand', 'posOdOpen()', f.k === 'od') : ''}${b('Recent starts', 'posStarts()', false, !F.recent().length)}</div>
+      ${c.past ? `<div class="small muted">Your past positions</div><div class="pfr">${c.past.map((x) => b(`${esc(x.name)} <span class="n">${x.n}</span>`, `posPick('past', '${x.c}')`, f.k === 'past' && f.c === x.c, !x.n, `${x.n} position${x.n === 1 ? '' : 's'} from your games`)).join('')}</div>` : ''}
+      ${line ? `<div class="small" id="posLine">${line}</div>` : ''}
+      <label class="pfread"><input type="checkbox" id="posRead" ${F.read() ? 'checked' : ''} onchange="RVX.pos.from.setRead(this.checked)"><span><b>Read it first</b>: name its kind and the favourite</span></label>
+    </details>`;
+}
+// The sheet over the setup screen: the recent starts
+function posSheet(h) {
+  let o = $('ovFrom'); if (!o) { o = document.createElement('div'); o.className = 'ov'; o.id = 'ovFrom'; o.innerHTML = '<div class="sheet" id="fromSheet"></div>'; o.addEventListener('click', (e) => { if (e.target === o) closeOv(); }); document.body.appendChild(o); }
+  $('fromSheet').innerHTML = h; o.classList.add('open'); $('fromSheet').scrollTop = 0;
+}
+// On demand: the words, one call to Claude (app.js pfAsk), the position on the setup screen. POS.od: { w, busy, msg, job }
+const posOdLive = (J) => !!(POS.od && POS.od.job === J && $('ovFrom') && $('ovFrom').classList.contains('open') && $('odText'));
+function posOdOpen() { const f = posSrc(); POS.od = { w: (POS.od && POS.od.w) || f.w || '', busy: false, msg: '', job: null }; posOdHtml(); setTimeout(() => { const t = $('odText'); if (t && !POS.od.busy) t.focus(); }, 60); }
+function posOdHtml() {
+  const o = POS.od;
+  posSheet(`<div class="bar-top"><h3 style="flex:1;margin:0">On demand</h3><button class="icon" onclick="closeOv()" aria-label="Close">✕</button></div>
+    <p class="small" style="margin:6px 0">Say in your own words what you want to play. Claude sets it up, and you see it before you play.</p>
+    <textarea id="odText" rows="3" maxlength="400" ${o.busy ? 'disabled' : ''} oninput="POS.od.w = this.value" onkeydown="if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); posOdAsk(); }" placeholder="e.g. my 20 point anchor against their stacked board, I'm 20 pips behind">${esc(o.w)}</textarea>
+    ${o.busy ? '<p class="status"><span class="run">Asking Claude…</span></p>' : o.msg ? `<p class="small" id="odMsg" role="alert">${esc(o.msg)}</p>` : ''}
+    <div class="row"><button onclick="closeOv()">Cancel</button><button class="primary go" id="odGo" ${o.busy ? 'disabled' : ''} onclick="posOdAsk()">Set it up</button></div>`);
+}
+async function posOdAsk() {
+  const o = POS.od; if (!o || o.busy) return; const w = String(o.w || '').trim(), f = posSrc(), J = {}; if (!w) { o.msg = 'Write what you want first.'; return posOdHtml(); }
+  Object.assign(o, { busy: true, msg: '', job: J }); posOdHtml(); let r;
+  try { r = posCopy(await RVX.pos.from.ask({ words: w, you: S.flipView ? oppName() : meName(), opp: S.flipView ? meName() : oppName(), last: f.k === 'od' && f.w === w ? posPlayBase() : null })); } catch (e) { r = { no: 'Claude can\'t answer just now: try again in a moment.' }; }
+  if (!posOdLive(J)) return; o.busy = false; o.job = null;            // (closed meanwhile: nothing changes)
+  if (r && r.st) { const was = posPlayOf(), sel = POS.from; posPutStart(r.st); const p = problems().filter((x) => x !== 'Set the dice'); if (!p.length) return; posPutStart(was); POS.from = sel; r = { no: `Claude's position could not be used: ${p[0]}.` }; o.w = w; }
+  o.msg = (r && r.no) || 'That did not work: try again.'; posOdHtml(); $('odText').focus();
+}
+const posStartName = (e) => (e.k === 'od' ? `On demand: “${e.w || ''}”` : ['taco', 'ace', 'past'].includes(e.k) ? RVX.pos.from.name(e) : { xgid: 'From an XGID', photo: 'From a photo', game: 'From a game' }[e.k] || 'Set up by hand') + (e.ed ? ', changed by hand' : '');
+function posStarts() {
+  const L = POS.starts = posCopy(RVX.pos.from.recent()), swap = !!(RVX.opts || {}).swapColour;
+  const row = (e, i) => { let x; try { x = parseXgid(e.x); } catch (err) { return ''; }
+    return `<div class="prow"><button class="pgo" onclick="posStartAt(${i})">${posMini({ xgid: e.x, view: { flip: !!e.f, swap: swap !== !!e.f, mirror: S.mirror } })}<span class="pt1"><b>${esc(posStartName(e))}</b><br>${esc(posScore(x.game))} · ${e.f ? 'Open Sage' : 'you'} ${x.dice ? `to play ${x.dice[0]}-${x.dice[1]}` : 'to roll'}${e.k === 'past' && e.l ? `<br>${esc(e.l)}` : ''}<br><span class="muted">${esc(posWhen(e.at))}</span></span></button></div>`; };
+  posSheet(`<div class="bar-top"><h3 style="flex:1;margin:0">Recent starts</h3><button class="icon" onclick="closeOv()" aria-label="Close">✕</button></div><div class="pstarts">${L.map(row).join('')}</div>`);
+}
+function posStartAt(i) {
+  const e = (POS.starts || [])[i]; if (!e) return; let x; try { x = parseXgid(e.x); } catch (err) { return toast('This start can\'t be read'); }
+  posPutStart({ ...x, flip: !!e.f, src: { k: e.k, ...(e.n != null ? { n: e.n } : {}), ...(e.c ? { c: e.c } : {}), ...(e.w ? { w: e.w } : {}), ...(e.l ? { line: e.l } : {}), ...(e.ed ? { ed: 1 } : {}) } });
+}
+const posPlayable = () => !!(POS && RVX.pos.play && !RVX.qx);
+const posPlayBase = () => { const P = S.mode === 'results' && S.pos ? S.pos : { board: S.board, cube: S.cube, dice: S.decision === 'checker' ? S.dice : null, game: S.game }; return { board: P.board, cube: P.cube, dice: P.dice || null, game: P.game, flip: !!S.flipView }; };
+const posPlayOf = () => ({ ...posPlayBase(), src: posSrc() });
+function posPlay() {
+  const p = posCopy(posPlayOf()); let why = ''; try { why = String(RVX.pos.play(p) || ''); } catch (e) { why = String((e && e.message) || e); }
+  if (why) { POS.no = { k: JSON.stringify(p), why }; render(); return; }
+  impAnalyzed(); posClose();
+}
+const posNoHtml = () => (POS.no && POS.no.k === JSON.stringify(posPlayOf()) ? `<div class="small" id="posNo" role="alert">${esc(POS.no.why)}</div>` : '');
+// the foot of the setup screen: Analyze, and Play from here beside it (the one the screen was opened for in colour)
+function posGoHtml(analyzeBtn) {
+  if (!posPlayable()) return analyzeBtn;
+  const play = `<button class="${POS.play ? 'primary ' : ''}go" id="posPlay" onclick="posPlay()">Play from here</button>`, a = POS.play ? analyzeBtn.replace('class="primary go"', 'class="go"') : analyzeBtn;
+  return `${RVX.pos.only ? play : `<div class="row">${POS.play ? play + a : a + play}</div>`}${posNoHtml() || `<div class="small muted" id="posSide">${POS.play ? 'You' : 'From here you'} play ${esc(S.flipView ? oppName() : meName())}, at the bottom; ${posFirst()}. Swap sides to play ${esc(S.flipView ? meName() : oppName())}.</div>`}`;
+}
+const posFirst = () => { const d = S.decision === 'checker' && S.dice, w = S.flipView ? esc(meName()) : 'you'; return d ? `${w} play${S.flipView ? 's' : ''} ${d[0]}-${d[1]} first` : `${w} roll${S.flipView ? 's' : ''} first`; };
+const posProb = (t) => (POS && POS.play && t === 'Set the dice' ? 'no dice set' : t);
+const posPlayRow = () => (posPlayable() ? `<div style="display:flex;flex:none"><button id="posPlay" style="flex:1" onclick="posPlay()">Play from here</button></div>${posNoHtml()}` : '');
+function posRender() {
+  const el = $('posList'); if (!el) return false;
+  const on = S.mode === 'recent'; el.classList.toggle('open', on); if (!on) return false;
+  const h = posListHtml(); if (POS.html !== h) { POS.html = h; $('posIn').innerHTML = h; }
+  return true;
+}
+// what the queue has of a position, for its row: being written, queued, failed, and an explanation not opened yet
+function posMarks(d, J) {
+  const L = J.filter((j) => j.ref === d.id), mk = (c, t) => ` <span class="rvmk ${c}">${esc(t)}</span>`, run = L.find((j) => j.ph === 'run'), n = L.filter((j) => j.ph === 'wait').length, q = L.find((j) => j.ph === 'quiet');
+  return (run ? mk('writing', `writing on ${run.name}`) : '') + (q ? mk('failed', `${q.name} stopped reporting`) : '') + (n ? mk('queued', n > 1 ? `${n} queued` : 'queued') : '')
+    + (L.some((j) => j.ph === 'fail' && (j.isNew || !j.q) && !posSince(j, d)) ? mk('failed', 'failed') : '') + (L.some((j) => j.ph === 'done' && j.isNew) ? mk('new', 'New') : '');
+}
+function posState(d) {
+  const lv = d.deep ? (d.deep.level === 'medium' ? 'medium' : 'high') : '', n = (d.ans || []).length;
+  const a = lv ? `<span class="rvmk ${lv}">${XLEVELS[lv].name}</span>` : d.quick ? '<span class="rvmk">Quick only</span>' : '<span class="muted">Not explained</span>';
+  return a + (n ? ` <span class="muted">${n} answer${n === 1 ? '' : 's'}</span>` : '');
+}
+function posListHtml() {
+  const L = POS.list || [], J = posJobs();
+  const note = POS.state === 'load' ? 'Loading your positions…' : POS.state === 'late' || POS.state === 'err' ? 'Your kept positions can\'t be reached now. You can still analyze a new one.'
+    : POS.state === 'none' ? 'Positions can\'t be kept on this device now. You can still analyze one.' : L.length ? '' : 'None yet. Every position you analyze is kept here, with its explanations.';
+  return `<div class="ptop"><b>Analyze a position</b><button class="icon rvx" onclick="posClose()" title="Back to BG Play" aria-label="Back to BG Play">✕</button></div>
+    <button class="primary pnew" onclick="posNew()">New position</button>
+    <h3>Recent positions</h3>${note ? `<div class="muted" id="posNote">${note}</div>` : ''}
+    ${L.map((d) => (POS.ask === d.id ? `<div class="prow" data-id="${esc(d.id)}"><div class="pask">Delete this position and its explanations? This can't be undone.<div class="row" style="margin-top:8px"><button onclick="posDel('${esc(d.id)}', true)" style="color:var(--bad)">Delete</button><button onclick="posDel('')">Keep it</button></div></div></div>`
+    : `<div class="prow" data-id="${esc(d.id)}"><button class="pgo" onclick="posOpen('${esc(d.id)}')">${posMini(d)}<span class="pt1"><b>${d.dice ? `To play ${esc(d.dice)}` : 'Cube'}</b> <span class="muted">${esc(d.score || '')}</span><br>${esc(d.best || '')}<br><span class="muted">${esc(posWhen(d.at))}</span> · ${posState(d)}${posMarks(d, J)}</span></button><button class="pdel" onclick="posDel('${esc(d.id)}')" aria-label="Delete this position">Delete</button></div>`)).join('')}`;
+}
+// A small board: the points, the checkers (a number from the sixth on), the bar; the way it lay on screen, in its colours
+function posMini(d) {
+  let b = null; try { b = parseXgid(d.xgid).board; } catch (e) { return ''; }
+  const v = d.view || {}, P = fixPalette(v.pal), hx = (c, f) => (P && /^#[0-9a-f]{6}$/i.test(c.fill) ? [c.fill, edgeOf(hexRgb(c.fill)), lumOf(hexRgb(c.fill)) > 0.6 ? '#222' : '#fff'] : [`var(--c-${f})`, `var(--c-${f}-edge)`, `var(--c-${f}-ink)`]);
+  const blue = hx(P && P.dark, 'blue'), white = hx(P && P.light, 'white'), me = v.swap ? white : blue, op = v.swap ? blue : white;
+  const W = 140, H = 100, w = 10.5, bw = 8, x0 = 3, X = (c) => x0 + c * w + (c > 5 ? bw : 0);
+  let s = `<rect width="${W}" height="${H}" fill="var(--felt)"/><rect x="${x0 + 6 * w}" width="${bw}" height="${H}" fill="var(--frame)"/>`;
+  const pile = (cx, top, n, mine) => { const c = mine ? me : op, k = Math.min(n, 5), r = 4.6; for (let i = 0; i < k; i++) s += `<circle cx="${cx}" cy="${top ? 5.6 + i * 8.9 : H - 5.6 - i * 8.9}" r="${r}" fill="${c[0]}" stroke="${c[1]}" stroke-width=".9"/>`;
+    if (n > 5) s += `<text x="${cx}" y="${(top ? 5.6 + 4 * 8.9 : H - 5.6 - 4 * 8.9) + 2.7}" font-size="7.6" font-weight="700" text-anchor="middle" fill="${c[2]}">${n}</text>`; };
+  for (let p = 1; p <= 24; p++) {
+    let c = p >= 13 ? p - 13 : 12 - p, top = p >= 13; if (v.mirror) c = 11 - c; if (v.flip) top = !top;
+    const x = X(c); s += `<path d="${top ? `M${x} 0h${w}l${-w / 2} 42z` : `M${x} ${H}h${w}l${-w / 2} -42z`}" fill="${p % 2 ? 'var(--pt1)' : 'var(--pt2)'}"/>`;
+    if (b[p]) pile(x + w / 2, top, Math.abs(b[p]), b[p] > 0);
+  }
+  const bx = x0 + 6 * w + bw / 2, bar = (n, mine, top) => { if (!n) return; const c = mine ? me : op, y = top ? 38 : 62; s += `<circle cx="${bx}" cy="${y}" r="4.6" fill="${c[0]}" stroke="${c[1]}" stroke-width=".9"/>${n > 1 ? `<text x="${bx}" y="${y + 2.7}" font-size="7.6" font-weight="700" text-anchor="middle" fill="${c[2]}">${n}</text>` : ''}`; };
+  bar(b[25], true, !!v.flip); bar(b[0], false, !v.flip);
+  return `<svg viewBox="0 0 ${W} ${H}" aria-hidden="true">${s}</svg>`;
+}
+function posDel(id, sure) {
+  if (!sure) { POS.ask = id; render(); return; }
+  POS.ask = ''; if (POS.doc && POS.doc.id === id) { POS.doc = null; POS.id = ''; }
+  const L = POS.list; POS.list = (L || []).filter((d) => d.id !== id); render();
+  RVX.pos.del(id).then((ok) => { if (!ok) { POS.list = L; render(); toast('It could not be deleted: try again when you are online', 3500); } });
+}
+// ---- going between the screens
+function posBtn(k) { if (POS && RVX.pos.only && k !== 'x') return ''; return !POS ? '' : k === 'x' ? '<button class="icon rvx" onclick="posClose()" title="Back to BG Play" aria-label="Back to BG Play">✕</button>' : '<button class="prec" onclick="posHome()">Recent</button>'; }
+function posEnd() {            // what is on screen ends: an import, an explanation, an analysis (kept as far as it got)
+  closeOv(); if (S.explain) closeExplain();
+  if (S.mode === 'results') backToSetup();
+  if (IMP) { impFree(); IMP = null; }
+}
+function posHome() { posEnd(); posLook();      // (a photo's checker colours are its own position's)
+  POS.ask = ''; S.res = null; S.mode = 'recent'; render(); $('posList').scrollTop = 0; }
+function posNew() {
+  posEnd(); posLook(); S.board = START.slice(); S.dice = null; S.decision = 'checker'; S.placing = 1; S.cube = { value: 1, owner: 0 }; S.game = { ...POS.game };
+  S.res = null; POS.doc = null; POS.id = ''; POS.from = 'hand'; POS.src = null; S.mode = 'setup'; render();
+}
+function posOver() { try { if (S.mode === 'results') posKeepRank(true); if (IMP) impFree(); if (POS.stop) POS.stop(); clearInterval(POS.tick); } catch (e) { /* closing all the same */ } }
+function posClose() { posOver(); rvClose(); }
+function posXgid() { POS.from = 'xgid'; if (S.mode !== 'setup') { const b = S.board, c = S.cube, d = S.dice, k = S.decision, g = S.game; backToSetup(); Object.assign(S, { board: b, cube: c, dice: d, decision: k, game: g }); } }
+// ---- a kept position on screen, as it was shown
+function posOpen(id) {
+  const d0 = (POS.list || []).find((d) => d.id === id); if (!d0) return;
+  const j = posJobs(id).filter((o) => o.isNew).pop();                      // one not opened yet: its explanation at once, as from the list of explanations
+  if (posShow(posCopy(d0), j ? j.sel : null) && j) posOpenX();
+}
+// Explain, where there is something to read: never a new quick explanation by itself
+function posOpenX() { const t = explainTarget(); if (!posKept(t) && !posJobs(POS.id, posTgt(t).sel).some((j) => j.ph !== 'done')) return false; POS.opened = openExplain(); return true; }
+// sel: the play to select ('' for a cube decision; null: the one the kept explanation is about). -> on the results screen
+function posShow(d, want) {
+  const id = d.id; let x = null; try { x = parseXgid(d.xgid); } catch (e) { toast('This position can\'t be read'); return false; }
+  gen++; POS.doc = d; POS.id = id; POS.src = null; POS.from = d.from || 'hand'; POS.ask = ''; POS.fin = null; POS.got = null;
+  Object.assign(S, { board: x.board, cube: x.cube, dice: x.dice, decision: x.dice ? 'checker' : 'cube', game: x.game, placing: 1, explain: null, preview: null, sel: 0 });
+  const v = d.view || {}; S.colorSwap = !!v.swap; S.mirror = !!v.mirror; S.flipView = !!v.flip; S.palette = fixPalette(v.pal); applyLook();
+  if (!d.rank) { S.res = null; S.mode = 'setup'; render(); return false; }
+  S.pos = { board: S.board.slice(), dice: S.dice ? S.dice.slice() : null, cube: { ...S.cube }, game: { ...S.game }, g: gameG() };
+  S.res = posRes(d); S.mode = 'results';
+  const e = d.deep || posNewest(d); if (S.res.kind === 'checker') selKeep(want || (e && e.sel) || d.rank.sel);
+  pickPreview(); render(); return true;
+}
+const posNewest = (d) => [d.quick, d.deep, ...(d.ans || [])].filter(Boolean).sort((a, b) => (String(a.at) < String(b.at) ? 1 : -1))[0] || null;
+const posL = (t) => { const [nd, dt, dp, bv, p0, p1, p2, p3, p4, se1, se2] = posNums(t); return { equity_nd: nd, equity_dt: dt, equity_dp: dp, is_beaver: !!bv, probs: [p0, p1, p2, p3, p4], ...(se1 != null ? { nd_se: se1, dt_se: se2 } : {}) }; };
+const posLt = (L) => posNum([L.equity_nd, L.equity_dt, L.equity_dp, L.is_beaver ? 1 : 0, ...L.probs, ...(L.nd_se != null ? [L.nd_se, L.dt_se] : [])]);
+const posRo = (r) => ({ e: r.roe, se: r.rose, p: posNums(r.rop) });
+function posRes(d) {
+  const k = d.rank, out = { kind: d.kind, depth: k.lv, t: [], plays: [], levels: {}, rollout: null, done: true, run: gen, frozen: { at: d.at, n: k.n || 0, done: !!k.done } };
+  if (k.ro) out.rollout = { done: true, prog: {}, label: k.ro.label, preset: k.ro.preset, ...(k.ro.L ? { L: posL(k.ro.L) } : {}) };
+  if (d.kind === 'cube') { for (const n of [1, 2, 3, 4]) if (k['l' + n]) out.levels[n] = posL(k['l' + n]); return out; }
+  const bk = k.book ? JSON.parse(k.book) : null; if (bk) out.book = bk; if (k.floor) out.bookFloored = k.floor;
+  out.plays = k.rows.map((r) => { const p = { name: r.n, b: keyBoard(r.b), lv: r.lv, e: r.e, own: r.own, err: r.err, probs: posNums(r.p) }; if (r.roe != null) { p.ro = posRo(r); p.roPreset = r.rops; }
+    if (r.un) p.unlisted = true; if (bk && r.bi != null) p.book = bk.plays[r.bi]; p.ref = p; return p; });
+  if (bk) bk.plays.forEach((x, i) => { x.ref = out.plays.find((p) => p.book === x) || out.plays[0]; });
+  return out;
+}
+function posStatus(r) {
+  const f = r.frozen, how = r.rollout ? `✓ Rollout</b> · ${esc(r.rollout.label)}` : r.book ? `✓ ${r.book.turn < 3 ? 'XG opening book' : 'Stored 3-ply'}</b>` : r.kind === 'checker' && f.n < 2 ? 'Only one legal play</b>' : `✓ ${f.done ? 4 : r.depth}-ply</b>`;
+  return `<div class="status"><b>${how} · kept</div>`;
+}
+function posNote(r) {
+  if (!POS || !r.frozen) return '';
+  const more = r.kind === 'checker' && r.frozen.n > r.plays.length ? ` The first ${r.plays.length} of ${r.frozen.n} plays.` : '';
+  return `<p class="booknote" id="posKept">Kept ${esc(posWhen(r.frozen.at))}.${more} <button style="min-height:28px;margin-left:4px" onclick="posAgain()">Analyze again</button></p>`;
+}
+// The Explain button over a play (or cube decision) whose explanation is kept
+function posRead() { if (!POS || !S.res || !(S.res.frozen || S.res.done) || (S.res.kind === 'checker' && ranked().length < 2)) return ''; const K = posKept(explainTarget()); return !K ? '' : K.deep ? `Read the ${XLEVELS[levelOf(K.deep.level)].name}` : 'Read the explanation'; }
+// ---- what is kept
+function posAt() {             // an analysis starts: its document, if there is one (the list has it, or the database)
+  if (RVX.qx) return;
+  const id = posId(toXgid(S.pos)); try { localStorage.setItem('bgplay-pos-last', JSON.stringify({ board: S.board, dice: S.dice, decision: S.decision, cube: S.cube })); } catch (e) {}
+  if (POS.id === id && POS.doc) return;
+  POS.id = id; POS.last = ''; POS.doc = posCopy((POS.list || []).find((d) => d.id === id) || null); POS.got = null;
+  if (!POS.doc) POS.got = RVX.pos.get(id).then((d) => { if (d && POS.id === id && !POS.doc) POS.doc = posCopy(d); }).catch(() => {});
+}
+// The ranking as it is shown now, small: the first 12 plays (and any other one rolled out, or selected), or the cube's levels
+function posRankNow(part) {
+  const r = S.res; if (!r || r.frozen || r.error || !S.pos || S.mode !== 'results' || (part ? !(r.depth >= 2) : !r.done)) return null;
+  const ro = r.rollout && r.rollout.done ? { label: r.rollout.label, preset: r.rollout.preset, ...(r.rollout.L ? { L: posLt(r.rollout.L) } : {}) } : null;
+  const k = { lv: r.depth, done: !!r.done, ...(ro ? { ro } : {}) };
+  if (r.kind === 'cube') { const L = cubeLevel(); if (!L) return null; for (const n of [1, 2, 3, 4]) if (r.levels[n]) k['l' + n] = posLt(r.levels[n]); return { rank: k, best: cubeVerdict(L, S.pos.cube, S.pos.game).title }; }
+  const L = ranked(); if (!L.length) return null;
+  const bk = r.book && !r.plays.some((p) => p.ro) ? r.book : null, sel = L[S.sel];
+  k.n = L.length; k.sel = sel ? sel.name : ''; if (r.bookFloored) k.floor = String(r.bookFloored);
+  if (bk) k.book = JSON.stringify({ ...bk, plays: bk.plays.map(({ ref, ...p }) => p) });
+  k.rows = L.filter((p, i) => i < POS_ROWS || p.ref.ro || p === sel).map((p) => ({ n: p.name, b: posKey(p.b), lv: p.lv, e: p.e, own: p.own, err: p.err, p: posNum(p.probs || []),
+    ...(p.ref.ro ? { roe: p.ref.ro.e, rose: p.ref.ro.se || 0, rop: posNum(p.ref.ro.p || []), rops: p.ref.roPreset } : {}), ...(p.unlisted ? { un: 1 } : {}), ...(bk && p.book ? { bi: bk.plays.indexOf(p.book) } : {}) }));
+  return { rank: k, best: L[0].name };
+}
+function posFields(R) { const D = POS.doc && POS.doc.id === POS.id ? POS.doc : null; return posFieldsOf(R, POS.id, (D && D.from) || POS.from, D && D.made); }
+function posFieldsOf(R, id, from, made) {
+  const p = S.pos, now = new Date().toISOString();
+  return { v: 1, id, xgid: toXgid(p), kind: S.res.kind, dice: p.dice ? `${p.dice[0]}-${p.dice[1]}` : '', score: posScore(p.game), from, made: made || now, at: now,
+    view: { swap: !!S.colorSwap, mirror: !!S.mirror, flip: !!S.flipView !== rvFlip(), pal: S.palette ? { light: { name: S.palette.light.name, fill: S.palette.light.fill }, dark: { name: S.palette.dark.name, fill: S.palette.dark.fill } } : null }, best: R.best, rank: R.rank };
+}
+// kept, and in this page's own copy at once; ans: an answer added to those kept. Resolves to true when it is stored
+function posPut(f, ans) {
+  const id = POS.id, base = POS.doc && POS.doc.id === id ? POS.doc : null;
+  POS.doc = { ...(base || {}), ...f, ...(ans ? { ans: [...((base && base.ans) || []), ans] } : {}) };
+  return Promise.resolve(RVX.pos.put(id, f, ans || null, base)).then((r) => { POS.unkept = r !== true; if (r !== true && r !== 'none' && !POS.told) { POS.told = true; toast('This position could not be kept: ' + String(r || 'the database did not answer').slice(0, 80), 4000); } return r === true; }, () => false);
+}
+// part: the analysis is left before its end: kept as far as it got, never over a finished one
+function posKeepRank(part) {
+  if (!POS || !POS.id) return;
+  const R = posRankNow(part); if (!R) return;
+  const D = POS.doc && POS.doc.id === POS.id ? POS.doc : null, key = POS.id + JSON.stringify([R, S.colorSwap, S.mirror, S.flipView]);
+  if (part && (S.res.done || (D && D.rank))) return;
+  if (key === POS.last) return; POS.last = key; posPut(posFields(R));
+}
+// The ranking is done: kept; then, once the background pass (bgDeepen) has ended, the rollouts kept with the position come
+// back into it, and it is kept again if it changed
+async function posFinish(my) {
+  if (POS.got) await POS.got; await bgSleep(0);
+  const D = POS.doc, had = D && D.id === POS.id && D.rank && (D.rank.ro || (D.rank.rows || []).some((r) => r.roe != null));
+  if (my !== gen) return;
+  if (!had) posKeepRank();
+  while (my === gen && bgLive()) await bgSleep(40);
+  if (my !== gen || !S.res || S.res.run !== my) return;
+  if (had && !S.res.rollout) posRoBack(D.rank);
+  posKeepRank();
+}
+function posRoBack(k) {
+  const r = S.res, was = (ranked()[S.sel] || {}).name;
+  if (r.kind === 'checker') for (const x of k.rows || []) { const p = x.roe != null && r.plays.find((y) => y.name === x.n); if (p) { p.ro = posRo(x); p.roPreset = x.rops; } }
+  if (k.ro && (r.kind !== 'checker' || r.plays.some((p) => p.ro))) r.rollout = { done: true, prog: {}, label: k.ro.label, preset: k.ro.preset, ...(k.ro.L ? { L: posL(k.ro.L) } : {}) };
+  if (r.kind === 'checker') selKeep(was); pickPreview(); render();
+}
+async function posSettled() { if (POS.fin) await POS.fin; }
+// The engine's own analysis under what is on screen: a kept ranking is analysed again first (the explanation stays open).
+// true: there now; false: left meanwhile, or it failed
+async function posThaw() {
+  const x = S.explain;
+  if (S.res && S.res.frozen) {
+    const r0 = S.res, name = (ranked()[S.sel] || {}).name;
+    while (engineState === 'loading' && S.res === r0 && S.explain === x) await bgSleep(100);
+    if (engineState !== 'ready') throw new Error(engineErr || 'the engine is not running'); if (S.res !== r0 || S.explain !== x) return false;
+    POS.hold = x; let p; try { p = analyze(); while (S.res === r0 && engineState === 'ready') await bgSleep(10); } finally { POS.hold = null; } await p;
+    if (S.res && S.res.error) throw new Error(S.res.error);
+    if (!S.res || !S.res.done || S.res.run !== gen || S.mode !== 'results' || S.explain !== x) return false;
+    if (S.res.kind === 'checker') { selKeep(name); pickPreview(); }
+    if (x && bgLive()) x.bgw = await bgWait();
+  }
+  const g0 = gen; await posSettled(); return gen === g0 && S.explain === x && S.mode === 'results';
+}
+function posAgain() { if (engineState !== 'ready') return toast(engineState === 'error' ? engineErr : 'The engine is still starting: try again in a moment', 2500); analyze(); }
+async function posLive() { try { return await posThaw(); } catch (e) { toast(String((e && e.message) || e), 3500); return false; } }
+// ---- the explanations
+// what an explanation is about, and whether a kept one is about t: the same play against the same best one, or the same verdict
+const posTgt = (t) => (S.res.kind === 'cube' ? { sel: '', best: t.v.title, title: t.title } : { sel: t.sel.name, best: t.best.name, title: t.title });
+function posKept(t) {
+  const D = POS.doc; if (!D || D.id !== POS.id) return null;
+  const T = posTgt(t), on = (e) => !!(e && e.md && e.sel === T.sel && e.best === T.best), K = { quick: on(D.quick) ? D.quick : null, deep: on(D.deep) ? D.deep : null, ans: (D.ans || []).filter(on) };
+  return K.quick || K.deep || K.ans.length ? K : null;
+}
+// Explain opened. What is kept for it shows at once, with nothing asked of Claude or the engine; its buttons get the
+// engine's facts when one is pressed (x.lazy, posReady). Nothing kept: over a kept ranking the engine works first.
+function posExplain(t) {
+  const x = S.explain, K = posKept(t) || (posJobs(POS.id, posTgt(t).sel).some((j) => j.ph !== 'done') ? { quick: null, deep: null, ans: [] } : null);       // (one in the queue, or failed there: its state, no quick one unasked)
+  if (K) {
+    const q = K.quick, L = [...(K.deep ? [K.deep] : []), ...K.ans].sort((a, b) => (String(a.at) < String(b.at) ? -1 : 1));
+    Object.assign(x, { text: q ? q.md : '', by: q ? q.by : '', at: q ? q.at : '', secs: q ? { facts: +q.facts || 0, claude: +q.claude || 0 } : null, state: 'done', lazy: true, prompt: '' });
+    if (q) x.deep.qs = { method: q.method, rules: q.rules };
+    for (const e of L) x.deep.push(e === K.deep ? rvKeptEntry({ ...e, kind: 'deeper', rank: RV_RANK[e.level] || 2, pos: true }) : posAnswer(e));
+    render(); posSync(); return true;
+  }
+  if (!S.res.frozen) return false;
+  x.step = 'Analysing the position again first…'; render();
+  posThaw().then((ok) => { if (S.explain !== x) return; if (!ok) { S.explain = null; render(); return; } S.explain = null; openExplain(); },
+    (e) => { if (S.explain !== x) return; x.state = 'err'; x.err = esc(String((e && e.message) || e)); render(); });
+  return true;
+}
+const posAnswer = (e) => ({ q: e.q, level: levelOf(e.level), text: e.md, state: 'done', step: '', tag: 'kept', h1id: e.h1 || '', check: e.check ? { ...e.check, errors: e.check.errors || [] } : null, checking: false, by: e.by || '', method: e.method || '', rules: e.rules || '', at: e.at, where: e.where || '',
+  engine: e.engine || '', secs: +e.secs || 0, timing: (e.timing || []).map((s) => [String(s.n), +s.s || 0]), toolSecs: e.toolSecs || null, tools: +e.tools || 0 });
+// The engine's facts and the prompt for an explanation that was opened from what is kept: as Explain itself makes them
+async function posReady(x, claude) {
+  if (x.prep) return false;
+  const say = (m) => { x.prep = m; if (S.explain === x) render(); };
+  try {
+    say(S.res.frozen ? 'Analysing the position again first…' : 'Gathering the facts on this device…');
+    if (claude && !sampleFn) throw new Error('Claude can\'t be reached from here');
+    if (!(await posThaw())) return false;
+    say('Gathering the facts on this device…');
+    if (!(await rulesReady(false))) throw new Error(RULES_MISSING);
+    const t = explainTarget(), prompt = nameSwap(S.res.kind === 'checker' ? promptChecker(t, await gatherChecker(t)) : promptCube(t, await gatherCube()));
+    if (S.explain !== x) return false;
+    x.t = t; x.prompt = prompt; x.lazy = false; xcache[t.key] = { text: x.text, check: null, prompt, deep: x.deep, by: x.by, secs: x.secs, at: x.at };
+    return true;
+  } catch (e) { x.renew = false; toast(String((e && e.message) || e), 4000); return false; }
+  finally { x.prep = ''; if (S.explain === x) render(); }
+}
+// ---- written by a computer (the second half, 24 December 2026)
+// On a phone, a Medium, a High and a typed question go to BG Play's queue (RVX.pos.send: quiz.js "positions in the queue"), and this
+// screen is free at once. What stands in x.deep for one is an entry with h1 { id, ph, line, ... }, made from the queue's own
+// list (posSync), so it is the same on every device and after a reload; when it is done, the kept text takes its place.
+function posJobs(id, sel) { if (!POS || RV.qx || !RVX.pos.jobs) return []; try { return posCopy(RVX.pos.jobs(id) || []).filter((j) => sel == null || j.sel === sel); } catch (e) { return []; } }
+const posLook1 = () => { const k = JSON.stringify(posShown()); if (k === POS.look) return; POS.look = k; try { if (RVX.pos.look) RVX.pos.look(); } catch (e) { /* the host is gone */ } };      // (only when it changed)
+const posSel = () => (S.res && S.res.kind === 'cube' ? '' : S.explain && S.explain.t && S.explain.t.sel ? S.explain.t.sel.name : '');
+// what a computer needs to send Claude what this page would: never the photo, nor what is in the position's document
+// (what was said before goes into a question's prompt: it is read there)
+function posAsk(level, q, quiet) {
+  const t = explainTarget(), T = posTgt(t), cube = S.res.kind === 'cube', D = POS.doc && POS.doc.id === POS.id ? POS.doc : null, R = S.res.frozen ? null : posRankNow(), k = S.res.frozen ? D && D.rank : R && R.rank; if (!k) return null;
+  const rows = (k.rows || []).filter((r) => r.roe != null).map(({ n, roe, rose, rop, rops }) => ({ n, roe, rose, rop, rops })), ro = k.ro || rows.length ? { ...(k.ro ? { ro: k.ro } : {}), ...(rows.length ? { rows } : {}) } : null;
+  const p = S.palette, score = posScore(S.pos.game), what = cube ? `Cube: ${T.best}` : `${S.pos.dice.join('-')}: ${T.sel}`;
+  if (R && POS.unkept && !quiet) posPut(posFields(R));                                  // (the computer writes into this document)
+  return { id: `x-${POS.id}-${posHash(`${T.sel}|${q}`).slice(0, 10)}`, ref: POS.id, xgid: toXgid(S.pos), sel: T.sel, best: T.best, level: levelOf(level), q, replace: !!(D && D.deep), ro, ...(cube ? { parts: Math.min(S.workers, 4) } : {}),
+    sw: !!S.colorSwap, pal: p ? { light: { name: p.light.name, fill: p.light.fill }, dark: { name: p.dark.name, fill: p.dark.fill } } : null,
+    title: `${what}${q ? `, your question: “${q.length > 40 ? `${q.slice(0, 38).trim()}…` : q}”` : ''} · Position, ${score.charAt(0).toLowerCase()}${score.slice(1)}` };
+}
+// the position whose Explain is open, for BG Play to work ahead on: what its High would be asked with; null: a High is kept, or something runs
+function posLookAt() {
+  const x = S.explain; if (S.mode !== 'results' || !S.res || !x || !x.t || !x.deep || x.state === 'err' || x.prep || x.deep.some((d) => d.state === 'run')) return null;
+  const K = posKept(explainTarget()); return K && K.deep && levelOf(K.deep.level) === 'high' ? null : posAsk('high', '', true);
+}
+// true: a computer writes it (or has it in its queue already); false: it is written here
+async function posSend(x, retryOf, level, any) {
+  if (RV.qx || !RVX.pos.send || retryOf || x.h1Local || x.prep || x.state !== 'done' || !S.res) return false;
+  const q = String(($('deepQ') && $('deepQ').value) || x.qDraft || '').trim(), a = posAsk(level, q); if (!a) return false;
+  let r = ''; try { r = RVX.pos.send(a, !!any); } catch (e) { r = ''; }
+  x.h1No = r === 'no computer';
+  if (r !== 'sent' && r !== 'asked') return false;
+  if (r === 'asked') toast('It is in the queue already', 2500);
+  x.renew = false; x.asking = false; x.qDraft = ''; x.h1No = false; posSync(); render(); scrollDeep();
+  return true;
+}
+// the explanation on screen brought up to date with the queue
+function posSync() {
+  const x = S.explain; if (!POS || RV.qx || !x || !x.t || !x.deep || x.state !== 'done' || !S.res || S.mode !== 'results') return;
+  const L = posJobs(POS.id, posSel()), was = JSON.stringify(x.deep.filter((d) => d.h1).map((d) => [d.h1.id, d.h1.ph, d.h1.draft])); let came = false;
+  for (const d of x.deep.filter((d) => d.h1)) { const j = L.find((o) => o.id === d.h1.id); if (!j || j.ph === 'done') { if (j) came = true; if (!j || !d.h1.draft) x.deep.splice(x.deep.indexOf(d), 1); } }        // (its draft stays until the checked text is here: posCame)
+  for (const j of L) {
+    if (j.ph === 'done') { if (j.isNew && !POS.came.has(j.id) && !posHas(j)) came = true; POS.came.add(j.id); continue; }
+    let d = x.deep.find((e) => e.h1 && e.h1.id === j.id);
+    if (!d) { if (j.ph === 'fail' && j.id !== POS.want && ((!j.isNew && j.q) || posSince(j, POS.doc))) continue; d = { q: j.q, text: '', step: '', t0: Date.now() }; x.deep.push(d); }
+    d.h1 = j; d.level = j.level; d.state = j.ph === 'fail' ? 'err' : 'run'; d.err = '';
+  }
+  if (came) posCame();
+  if (JSON.stringify(x.deep.filter((d) => d.h1).map((d) => [d.h1.id, d.h1.ph, d.h1.draft])) !== was) posDraw(); else for (const d of x.deep) if (d.h1) { const el = $(`rvH1s-${d.h1.id}`); if (el && el.innerHTML !== esc(d.h1.line)) el.innerHTML = esc(d.h1.line); }
+  posLook1();
+}
+// drawn again, but never the box under a question being typed
+function posDraw() { if (S.explain && S.explain.asking && $('deepQ')) { const put = rvHold(); updateExplainText(); if (put) put(); } else render(); }
+// the text of a finished job is on screen: its own, or for a Medium or High a newer one of the same play
+const posHas = (j) => !!(S.explain && S.explain.deep.some((d) => d.state === 'done' && (d.kept ? d.kept.h1 === j.id || (!j.q && String(d.kept.at) >= String(j.at)) : d.h1id === j.id || (!j.q && !d.q && String(d.at) >= String(j.at)))));
+// ... kept since it was asked for (a failed one is then no news)
+function posSince(j, D) { const e = !D || D.id !== j.ref ? null : j.q ? (D.ans || []).find((a) => a.q === j.q && a.sel === j.sel) : D.deep && D.deep.sel === j.sel ? D.deep : null; return !!(e && String(e.at) > String(j.at)); }
+// One is done: the position's document read again. Nothing being typed or written here: the position as it is kept now, its
+// explanation open at the same play. Else the text is put in beside it.
+async function posCame() {
+  if (POS.coming) return; POS.coming = true;
+  try {
+    const id = POS.id, sel = posSel(); let d = null; try { d = await RVX.pos.get(id); } catch (e) { POS.came.clear(); return; }
+    if (!d || POS.id !== id || S.mode !== 'results') return;
+    POS.doc = posCopy(d); const x = S.explain; if (!x || posSel() !== sel) return posNewer();
+    for (const k of Object.keys(xcache)) delete xcache[k];
+    if (!x.asking && !x.prep && !posBusy()) { const f = x.fold, n = x.foldN, put = rvHold(); if (posShow(posCopy(d), sel) && posOpenX()) { await POS.opened; if (S.explain && f != null) { S.explain.fold = f; S.explain.foldN = n; } if (put) put(); } return; }
+    { const J = posJobs(id); for (const o of x.deep.filter((o) => o.h1 && J.some((j) => j.id === o.h1.id && j.ph === 'done'))) x.deep.splice(x.deep.indexOf(o), 1); }
+    const on = (e) => e && e.sel === sel, mine = (a) => x.deep.some((o) => o.h1id === a.h1 || o.at === a.at);
+    if (on(d.deep) && !x.deep.some((o) => !o.q && o.state === 'done' && String((o.kept || o).at) >= String(d.deep.at))) { for (const o of x.deep.filter((o) => !o.q && o.state === 'done')) x.deep.splice(x.deep.indexOf(o), 1); x.deep.unshift(rvKeptEntry({ ...d.deep, kind: 'deeper', rank: RV_RANK[d.deep.level] || 2, pos: true })); }
+    for (const a of (d.ans || []).filter((a) => on(a) && a.h1 && !mine(a))) { const i = x.deep.findIndex((o) => o.state !== 'done'); x.deep.splice(i < 0 ? x.deep.length : i, 0, posAnswer(a)); }
+    posDraw();
+  } finally { POS.coming = false; posLook1(); }
+}
+// something of this page's own is being written, rolled out or read from a photo
+const posBusy = () => !!((S.explain && (S.explain.state === 'run' || S.explain.prep || (S.explain.deep || []).some((d) => d.state === 'run' && !d.h1))) || (S.res && S.res.rollout && !S.res.rollout.done) || impCtrl);
+// the position's document changed on another device, with the results on screen: rollouts made there come into the list
+function posNewer() {
+  const r = S.res, k = POS.doc && POS.doc.id === POS.id && POS.doc.rank; if (S.mode !== 'results' || !r || !r.done || S.explain || !k || posBusy()) return;
+  if (r.frozen) { const s = (ranked()[S.sel] || {}).name; S.res = posRes(POS.doc); selKeep(s); pickPreview(); return render(); }
+  if (k.ro ? !r.rollout : (k.rows || []).some((x) => x.roe != null && !r.plays.some((p) => p.name === x.n && p.ro))) posRoBack(k); else render();
+}
+function posJobHtml(d) {
+  const j = d.h1, b = (op, label) => `<button style="min-height:28px;margin-left:4px" onclick="posJobOp('${op}','${esc(j.id)}')">${label}</button>`;
+  return `<div class="deep" data-job="${esc(j.id)}"><div class="dq">${XLEVELS[levelOf(d.level)].name}${d.q ? `: <i>${esc(d.q)}</i>` : ''} <span class="muted" style="font-weight:400">· ${j.own ? 'on' : 'sent to'} ${esc(j.name || 'a computer')}</span></div>
+    <div class="xfoot${j.ph === 'fail' ? ' close' : ''}"><span class="status"><span class="${j.ph === 'fail' ? '' : 'run'}" id="rvH1s-${esc(j.id)}">${esc(j.line)}</span></span> ${j.ph === 'fail' ? b('retry', 'Retry') + b('here', 'Write it here') : b('cancel', 'Cancel') + (j.own && j.ph !== 'quiet' ? '' : b('here', j.ph === 'quiet' ? 'Write it here' : 'Write it here instead'))}</div>${rvDraft(j)}</div>`;
+}
+function posJobOp(op, id) {
+  const x = S.explain, d = x && x.deep.find((e) => e.h1 && e.h1.id === id); if (op === 'cancel' && d) { x.deep.splice(x.deep.indexOf(d), 1); render(); }
+  try { RVX.pos.op(op, id); } catch (e) { /* the host is gone */ }
+}
+// under a run made here because no computer was ready: "Queue it for a computer instead"
+function posQueue() {
+  const x = S.explain, d = x && x.deep.find((e) => e.h1No && e.state === 'run'); if (!d) return;
+  x.deep.splice(x.deep.indexOf(d), 1); if (d.abort) d.abort(); x.renew = !!d.renew; x.qDraft = d.q || '';
+  posSend(x, null, d.level, true).then((ok) => { if (!ok) render(); });
+}
+// ---- what BG Play asks of this page
+function posShown() {
+  const x = S.explain, on = S.mode === 'results' && !!x && !!x.t && !!x.deep, sel = on ? posSel() : '';
+  return { id: S.mode === 'results' ? POS.id : '', sel, explain: on, run: posBusy(), shown: on ? [...posJobs(POS.id, sel).filter((j) => j.ph === 'done' && posHas(j)).map((j) => j.id), ...x.deep.filter((d) => d.h1 && d.h1.ph === 'fail').map((d) => d.h1.id)] : [] };
+}
+function posTold(id, s) {
+  const x = S.explain, d = x && x.deep && x.deep.find((e) => e.h1 && e.h1.id === id);
+  if (s.ph === 'can') return !!d && x.state === 'done' && !posBusy() && engineState === 'ready' && !!sampleFn;
+  if (s.ph === 'fell') {                      // taken back: written here
+    if (!d) return false;
+    x.deep.splice(x.deep.indexOf(d), 1); if (s.why) toast(s.why, 3500);
+    x.renew = !d.q && !!rvShown(x); x.h1Local = true; x.asking = false; x.qDraft = d.q || ''; render(); runDeeper(null, d.level); return true;
+  }
+  posSync(); return true;
+}
+function posPush() { if (S.mode === 'recent') render(); else posSync(); }
+// one opened from the list of explanations, or its toast: w { doc, sel, job }
+function posGo(w0) { const w = posCopy(w0); if (!w.doc || !w.doc.xgid) return false; posEnd(); POS.want = w.job || ''; if (!posShow(w.doc, w.sel)) return false; posOpenX(); return true; }
+// ---- a job's position, on the computer (rvQx): set up from the job alone, as its own page there would have it
+function posJobStart(X) {
+  const j = posCopy(X.pos), p = parseXgid(j.xgid), D = X.doc ? posCopy(X.doc) : {};
+  POS.id = posId(j.xgid); POS.doc = { id: POS.id, rank: j.ro || null, quick: D.quick || null, deep: D.deep || null, ans: D.ans || [] };
+  S.colorSwap = !!j.sw; S.palette = fixPalette(j.pal); S.mirror = false; S.flipView = false; applyLook();
+  Object.assign(S, { board: p.board, cube: p.cube, dice: p.dice, decision: p.dice ? 'checker' : 'cube', game: p.game, sel: 0 });
+  analyze();
+}
+async function posJobSel(X) {
+  if (bgLive()) await bgWait(); await posSettled(); if (S.res.kind !== 'checker') return;
+  const i = ranked().findIndex((p) => p.name === X.pos.sel); if (i < 0) throw new Error('its play is not in the list');
+  S.sel = i; pickPreview();
+}
+// what a question's prompt carries of what is kept about its play, as posExplain shows it
+function posJobSaid(t) {
+  const K = posKept(t); if (!K || !RV.qx.q) return {};
+  return { text: K.quick ? K.quick.md : '', deep: [...(K.deep ? [K.deep] : []), ...K.ans].sort((a, b) => (String(a.at) < String(b.at) ? -1 : 1)).map((e) => (e === K.deep ? rvKeptEntry({ ...e, kind: 'deeper', rank: RV_RANK[e.level] || 2, pos: true }) : posAnswer(e))) };
+}
+function posKeepQuick(x) {
+  const R = posRankNow(); if (!R || !x.text || !POS.id) return;
+  posPut({ ...posFields(R), quick: posQuick(x) });
+}
+const posQuick = (x) => ({ md: x.text, by: x.by || '', at: x.at || '', method: METHOD_VERSION, rules: TILE_RULES, where: xWhere(), facts: x.secs ? x.secs.facts : 0, claude: x.secs ? x.secs.claude : 0, ...posTgt(explainTarget()) });
+// a Medium, a High or an answer as a position keeps it
+const posEntry = (d, q, was) => ({ md: String(d.text), level: levelOf(d.level), by: String(d.by || ''), model: d.model || null, tier: d.tier || null, at: d.at, where: d.where || xWhere(), method: d.method || '', rules: d.rules || '', engine: d.engine || '', secs: Math.round((d.secs || 0) * 10) / 10,
+  timing: (d.timing || []).map(([n, s]) => ({ n, s })), toolSecs: d.toolSecs || null, tools: d.tools || 0, check: rvCheckCopy(d.check), ...(q ? { q: String(q) } : {}), ...(was ? { replaced: was } : {}), ...posTgt(explainTarget()) });
+// ---- (Play From Position, 25 December 2026) a decision of its game is shown as a game's review shows it, and what is explained of it
+// is a position of the user's as well (RVX.pfp: put(fields, answer), get(id)); what a position keeps of the same play shows here
+function pfPut(f, ans) {
+  const R = posRankNow(); if (!R) return; const all = { ...posFieldsOf(R, posId(toXgid(S.pos)), 'game'), ...f };
+  RV.pfLine = (RV.pfLine || Promise.resolve()).then(() => RVX.pfp.put(all, ans || null)).catch(() => {});
+}
+function pfMade(d, q) { try { const R = posRankNow(); return R ? { f: posFieldsOf(R, posId(toXgid(S.pos)), 'game'), e: posEntry(d, q) } : null; } catch (e) { return null; } }
+async function pfKept(t) {
+  const D = posCopy((await Promise.race([RVX.pfp.get(posId(toXgid(S.pos))), new Promise((r) => setTimeout(() => r(null), 3000))])) || null), T = posTgt(t), e = D && D.deep; if (!e || !e.md || e.sel !== T.sel || e.best !== T.best) return null;
+  return { kind: 'deeper', md: e.md, level: e.level === 'medium' ? 'medium' : 'high', by: e.by || '', method: e.method || '', check: e.check || null, secs: +e.secs || 0, timing: e.timing || null, toolSecs: e.toolSecs || null, tools: e.tools || 0, at: e.at || '', where: e.where || '', rules: e.rules || '', engine: e.engine || '', replaced: e.replaced || null, quiz: false, pos: true };
+}
+// A Medium or High that finished replaces the one kept (what it replaced is noted in its stamp); an answer to a typed
+// question is added to those kept
+function posKeep(d, q) {
+  try {
+    const x = S.explain, R = posRankNow(); if (!x || !R || !POS.id || d.state !== 'done' || !d.text) return;
+    const old = POS.doc && POS.doc.id === POS.id ? POS.doc.deep : null, was = q ? null : d.was || (old ? stampWas({ level: old.level, at: old.at, method: old.method, rules: old.rules }) : null);
+    const e = posEntry(d, q, was);
+    if (RV.qx) { POS.made = { e, rank: R.rank, best: R.best }; return; }      // (a job: BG Play keeps it)
+    posPut(q ? posFields(R) : { ...posFields(R), deep: e }, q ? e : null).then((ok) => {
+      if (!ok) return;
+      toast('Kept with this position', 2200); d.tag = 'kept';
+      if (!q) { d.keptRank = RV_RANK[d.level] || 2; if (was) d.replaced = was; for (const o of x.deep.filter((o) => o !== d && !o.q && (o.kept || o.tag === 'kept'))) x.deep.splice(x.deep.indexOf(o), 1); }
+      if (S.explain === x) render();
+    });
+  } catch (e) { /* never in the way of the answer */ }
+}
+// under Medium and High: one of them kept about another play would be replaced too
+function posOther() { const D = POS && POS.doc && POS.doc.id === POS.id ? POS.doc.deep : null; return D ? `This position has a kept ${XLEVELS[levelOf(D.level)].name} (${esc(D.title || '')}): a new Medium or High replaces it. ` : ''; }
 loadState();
-rvBoot();
+rvBoot(); if (POS) posBoot();
 render();
 loadEngine();
 rvHint();

@@ -65,28 +65,72 @@
     let rear = b[25] > 0 ? 25 : 0; for (let p = 24; p >= 1 && !rear; p--) if (b[p] > 0) rear = p;
     return { blitz, prime, back, holding, in12: rear <= 12, pips: R.pips(b)[0] };
   }
-  // b: your view. Back game: 2+ points in their home board and 30+ pips behind; holding game: an anchor on their 4, 5,
-  // 6 or bar point and behind in the race; bearing in: none of your checkers beyond your 12 point, with contact.
-  // The game plan decides, in this order: a blitz, a back game, a bear-in, primes, a holding game (each yours, then
-  // theirs). So bearing in against a back game counts as against a back game, a bear-in with your board in front of
+  // b: your view. The game plan decides, in this order: a blitz, a back game, a bear-in, primes, a holding game (each yours,
+  // then theirs). So bearing in against a back game counts as against a back game, a bear-in with your board in front of
   // their ace anchor is a bear-in, and your anchor behind their prime is being primed.
-  function posType(b, turn) {
-    if (turn <= 4) return 'opening';
-    if (R.noContact(b)) return R.allHome(b) ? 'bearoff' : 'race';
-    const me = feats(b), op = feats(R.flip(b));
-    if (me.blitz) return 'blitz';
-    if (op.blitz) return 'vs-blitz';
-    if (me.back >= 2 && me.pips >= op.pips + 30) return 'backgame';
-    if (op.back >= 2 && op.pips >= me.pips + 30) return 'vs-backgame';
-    if (me.in12) return 'bearin';
-    if (op.in12) return 'vs-bearin';
-    if (me.prime && op.prime) return 'primevprime';
-    if (me.prime) return 'priming';
-    if (op.prime) return 'vs-priming';
-    if (me.holding && me.pips > op.pips) return 'holding';
-    if (op.holding && op.pips > me.pips) return 'vs-holding';
-    return 'middle';
+  function posType(b, turn) { return turn <= 4 ? 'opening' : fitsOf(b)[0] || 'middle'; }
+  // (the reading drill, 24 December 2026) Every type whose OWN test fits the board, in posType's order; often several, and
+  // none for "other middle game". Each type's own test (yours; theirs is the same with the sides exchanged):
+  //   race         no contact left                                     bearoff  the same, with all your checkers home
+  //   (all the others: there is still contact)
+  //   blitz        3+ home points, the other side on the bar or with 2+ blots in your home board, and no anchor there
+  //   backgame     2+ points in their home board, and 30+ pips behind
+  //   bearin       none of your checkers beyond your 12 point (nor on the bar)
+  //   primevprime  both sides have a prime: 4+ points in a row with an opposing checker behind it (or on the bar)
+  //   priming      you have a prime (with both, all three fit: prime against prime, yours and theirs)
+  //   holding      an anchor on their 4, 5, 6 or bar point, and behind in the race
+  // The turn is no part of it: "opening" (turns 1-4) is posType's alone, and an opening-turn board gives what its checkers
+  // give, most often nothing (the starting position fits none).
+  function fitsOf(b) {
+    if (R.noContact(b)) return [R.allHome(b) ? 'bearoff' : 'race'];
+    const me = feats(b), op = feats(R.flip(b)), out = [], add = (k, on) => { if (on) out.push(k); };
+    add('blitz', me.blitz); add('vs-blitz', op.blitz);
+    add('backgame', me.back >= 2 && me.pips >= op.pips + 30); add('vs-backgame', op.back >= 2 && op.pips >= me.pips + 30);
+    add('bearin', me.in12); add('vs-bearin', op.in12);
+    add('primevprime', me.prime && op.prime); add('priming', me.prime); add('vs-priming', op.prime);
+    add('holding', me.holding && me.pips > op.pips); add('vs-holding', op.holding && op.pips > me.pips);
+    return out;
   }
+
+  // ------------------------------------------------------------- reading a position (the drill "Read the position first")
+  // The questions and the grade, with nothing of the quiz in them: Play From Position can use them as they are. A side is
+  // 'me' or 'bot'. A kind is asked for by its name and, where it has one, its side: key('holding', 'bot') = 'vs-holding'.
+  const READ = {
+    PLY: 3, BAND: 0.10,
+    // [name in the code, on the button, has a side]
+    KINDS: [['race', 'Race or bear-off', false], ['blitz', 'Blitz', true], ['backgame', 'Back game', true], ['bearin', 'Bearing in', true],
+      ['primevprime', 'Prime against prime', false], ['priming', 'Priming', true], ['holding', 'Holding game', true], ['none', 'None of these', false]],
+    TESTS: {
+      race: 'the two sides have passed each other, so no contact is left',
+      blitz: 'you hold three or more points in your home board, they have a checker on the bar or two or more blots in there, and no anchor',
+      'vs-blitz': 'they hold three or more points in their home board, you have a checker on the bar or two or more blots in there, and no anchor',
+      backgame: 'you hold two or more points in their home board and are 30 or more pips behind',
+      'vs-backgame': 'they hold two or more points in your home board and are 30 or more pips behind',
+      bearin: 'none of your checkers is beyond your 12 point, and there is still contact',
+      'vs-bearin': 'none of their checkers is beyond their 12 point, and there is still contact',
+      primevprime: 'both sides hold four or more points in a row with a checker behind them',
+      priming: 'you hold four or more points in a row with a checker of theirs behind them',
+      'vs-priming': 'they hold four or more points in a row with a checker of yours behind them',
+      holding: 'you hold their 4, 5, 6 or bar point and are behind in the race',
+      'vs-holding': 'they hold your 4, 5, 6 or bar point and are behind in the race',
+    },
+    sided: (kind) => !!(READ.KINDS.find((k) => k[0] === kind) || [])[2],
+    key: (kind, side) => (side === 'bot' && READ.sided(kind) ? 'vs-' : '') + kind,
+    name: (key) => { const k = String(key).replace(/^vs-/, ''), x = READ.KINDS.find((y) => y[0] === k); return x ? x[1] + (x[2] ? (k === key ? ' (yours)' : ' (theirs)') : '') : String(key); },
+    // the kinds that fit a board (your view), as the drill names them: a race and a bear-off are one kind
+    fits: (b) => fitsOf(b).map((k) => (k === 'bearoff' ? 'race' : k)),
+    // the position's value to you before the roll: c, the engine's cube evaluation for the side on roll (roller); can: whether
+    // that side may double now. With the cube in reach it does the better of not doubling and doubling (then you or they
+    // take or pass, whichever costs less).
+    value: (c, roller, can) => { const v = can ? Math.max(c.equity_nd, Math.min(c.equity_dt, c.equity_dp)) : c.equity_nd; return roller === 'bot' ? -v : v; },
+    // o: { board (your view), pick (a key, or 'none'), fav ('me' | 'even' | 'bot'), value (yours; null: not known) } ->
+    // { fits, kindOk, label (what it counts under), side ('me' | 'bot' | 'even'), favOk (null: not graded) }
+    grade: (o) => {
+      const fits = READ.fits(o.board), kindOk = o.pick === 'none' ? !fits.length : fits.includes(o.pick), v = Number.isFinite(o.value) ? r3(o.value) : null;
+      const side = v == null ? null : Math.abs(v) <= READ.BAND ? 'even' : v > 0 ? 'me' : 'bot';
+      return { fits, kindOk, label: kindOk ? o.pick : fits[0] || 'none', side, favOk: side == null ? null : side === 'even' || side === o.fav };
+    },
+  };
 
   // ------------------------------------------------------------- the queue
   function load() { try { const x = JSON.parse(localStorage.getItem(KEY) || 'null'); if (x) { TR.q = x.q || []; TR.out = x.out || []; } } catch (e) { /* start empty */ } for (const r of TR.out) TR.docs.set(r.id, r); }
@@ -498,9 +542,8 @@
   // came from a full review (cd kept), that cost and best play. The record keeps no SE. A decision at 4-ply or from the
   // book has none. The review shows it above its own 4-ply list (review.js rvRoBlock).
   function roOf(r, d) {
-    if (d.cd != null) return { src: 'rv', k: d.k, c: d.c, b: d.b, p: d.p };
-    if (!d.ro) return null;
-    const x = { src: 'ro', k: d.k, c: d.c, b: d.b, p: d.p };
+    if (d.cd == null && !d.ro) return null;
+    const x = { src: d.cd != null ? 'rv' : 'ro', k: d.k, c: d.c, b: d.b, p: d.p };       // (K26) a full review's cost keeps the record's list too
     if (Array.isArray(d.top) && d.top.length) x.top = d.top;
     if (d.eq) x.eq = d.eq;
     if (r.ro && +r.ro.games) x.games = +r.ro.games;
@@ -566,7 +609,7 @@
   const DS = { id: '', typed: false, checked: false, db: null, on: false, started: false, dbAt: 0, others: new Map(), last: '', lastW: 0, due: 0, timer: 0, vt: 0,
     writing: false, force: false, fails: 0, writes: 0, sizes: [], ev: [], gaps: [], err: '', app: 0, up: '', vis: true, visAt: '', scOn: 0, scOnAt: '', scOff: 0, scOffAt: '',
     roLast: '', roN: 0, roSecs: 0, la: '', unsubP: null, behind: 0, resubs: 0, resubAt: 0, since: {}, benchAt: 0, benchVis: true, edit: null,
-    got: false, polls: 0, pollFails: 0, pollAt: 0, polling: null, x: {}, busy: false, ro: null, wAt: 0, chk: null, visN: 0 };   // (2026-12-01, evening: see dvPoll, dsRec)
+    got: false, polls: 0, pollFails: 0, pollAt: 0, polling: null, x: {}, busy: false, ro: null, wAt: 0, chk: null, visN: 0, wp: null };   // (2026-12-01, evening: see dvPoll, dsRec; wp: K35, see dsFlush)
   const iso = (t) => new Date(t == null ? Date.now() : t).toISOString().slice(0, 19) + 'Z';      // to the second (a smaller record)
   const visible = () => document.visibilityState !== 'hidden';
   (function devId() {
@@ -804,10 +847,14 @@
   // one decimal (a record's precision), ties by device id (else peer id): two copies reach the same order from each
   // other's published figures (2026-12-01, evening).
   const r1 = (x) => Math.round(x * 10) / 10, cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  // (the hand-off module, 18 December 2026) the order, shared with quiz.js's pick of a computer (PG.rank): faster first
+  // (to one decimal), then by device id (a copy here: did; PG.devs(): id), else by peer id (two windows of one device)
+  const dvRk = (x) => x.did || x.id || '';
+  const dvRank = (a, b) => r1(+b.sc || 0) - r1(+a.sc || 0) || (dvRk(a) && dvRk(b) && dvRk(a) !== dvRk(b) ? cmp(dvRk(a), dvRk(b)) : cmp(a.peer, b.peer));
   function dvCands(all) {
     const c = DV.peers.filter((p) => p.ready && p.sc > 0 && (all || !p.stalled));
     if (dvOk()) c.push({ peer: DV.me, did: DS.id, label: DV.name, sc: dvScore(), me: true, cur: RO.busy && RO.cur ? RO.cur.id : '' });
-    return c.sort((a, b) => r1(b.sc) - r1(a.sc) || (a.did && b.did && a.did !== b.did ? cmp(a.did, b.did) : cmp(a.peer, b.peer)));   // (two windows of one device: one id)
+    return c.sort(dvRank);   // (two windows of one device: one id)
   }
   // Who leads: a copy rolling out now (the fastest of those) keeps the turn unless the fastest ready copy is over 1.25
   // times as fast; with none rolling out, the fastest. Every copy gets the same answer from the same presence.
@@ -1052,7 +1099,8 @@
     if (key === DS.last && !DS.force) return;
     DS.force = false; DS.writing = true; DS.lastW = Date.now();
     try {
-      await DS.db.doc('devices/' + DS.id).set(rec);
+      const w = DS.db.doc('devices/' + DS.id).set(rec); DS.wp = Promise.resolve(w).then(() => {}, () => {});     // (K35) the write in flight, for dsFlush
+      await w;
       DS.last = key; DS.writes++; DS.fails = 0; DS.wAt = Date.now(); DS.sizes = DS.sizes.concat(JSON.stringify(rec).length).slice(-20); DS.others.set(DS.id, rec);
     } catch (e) {
       // refused three times: no more. (2026-12-01, evening: the records now carry the coordination) a transient failure
@@ -1063,6 +1111,13 @@
       else if (!(c === 'unavailable' || c === 'resource_exhausted' || (!c && navigator.onLine === false)) && ++DS.fails >= 3) DS.off = true;
     }
     finally { DS.writing = false; }
+  }
+  // (K35, hand-off chat 3) The record written now, after a write in flight: before a reload (dvRecover, reloadIdle) the event
+  // just noted must be stored. dsWrite(true) alone returned at once when a write fell due in the same tick (the clock's
+  // watch() runs it just before dvRecover): that write carried the record as it was, and the page reloaded first.
+  async function dsFlush() {
+    for (let i = 0; i < 3 && DS.writing && DS.wp; i++) { await DS.wp; await null; }
+    return dsWrite(true);
   }
   // Every copy listens to the records (the Devices card).
   function dsListen(db) {
@@ -1076,6 +1131,7 @@
     const m = new Map(), now = Date.now();
     for (const d of snap.docs || []) {
       const x = d.data(); if (!x || x.v !== 1 || typeof x.id !== 'string') continue;
+      verSee(x.ver);                                    // (K45) the version of BG Play it runs or ran, whatever the record's age
       if (x.id !== DS.id && now - (Date.parse(x.at) || 0) > DS_OLD) { dsDrop(x.id); continue; }
       m.set(x.id, x);
     }
@@ -1158,11 +1214,14 @@
   // For the Blunder Quiz (2026-12-01, evening): the other devices this copy knows, newest word first.
   function dvDevs() {
     const now = Date.now(), m = new Map();
-    for (const p of DV.peers) if (!p.rec && p.did !== DS.id) { const id = p.did || 'peer:' + p.peer; m.set(id, { id, name: p.label, live: true, fresh: false, ok: !!p.ready, sc: p.sc, vis: p.vis == null ? null : p.vis ? 'on' : 'off', at: 0, x: {}, t: now }); }
+    // visAt (the hand-off module, 18 December 2026): when the device was last shown or hidden (ms), from its record, when
+    // the record's vis agrees with what is known now; else null
+    for (const p of DV.peers) if (!p.rec && p.did !== DS.id) { const id = p.did || 'peer:' + p.peer; m.set(id, { id, name: p.label, live: true, fresh: false, ok: !!p.ready, sc: p.sc, vis: p.vis == null ? null : p.vis ? 'on' : 'off', visAt: null, at: 0, x: {}, t: now }); }
     for (const r of DS.others.values()) {
       if (r.id === DS.id) continue;
       const at = Date.parse(r.at) || 0, fresh = now - at <= REC_FRESH, o = m.get(r.id), x = r.x && typeof r.x === 'object' ? { ...r.x } : {};
-      if (o) { o.fresh = fresh; o.at = at; o.x = x; } else m.set(r.id, { id: r.id, name: r.name, live: false, fresh, ok: r.ok === 1, sc: +r.sc || 0, vis: r.vis === 'on' || r.vis === 'off' ? r.vis : null, at, x, t: at });
+      const rv = r.vis === 'on' || r.vis === 'off' ? r.vis : null, va = Date.parse(r.visAt) || null;
+      if (o) { o.fresh = fresh; o.at = at; o.x = x; o.ver = r.ver; if (rv && (o.vis == null || o.vis === rv)) o.visAt = va; } else m.set(r.id, { id: r.id, name: r.name, live: false, fresh, ok: r.ok === 1, sc: +r.sc || 0, vis: rv, visAt: rv ? va : null, at, x, ver: r.ver, t: at });
     }
     return [...m.values()].sort((a, b) => b.t - a.t).map(({ t, ...o }) => o);
   }
@@ -1208,18 +1267,33 @@
     try { localStorage.setItem('bgplay-reload', JSON.stringify(L.concat(now))); } catch (e) { return; }   // no record of it: no reload
     DS.reloading = true; note('reload:' + why);
     const go = () => { try { (RELOAD || (() => location.reload()))(why); } catch (e) { /* stays */ } };
-    Promise.race([dsWrite(true), sleep(3000)]).then(go, go);
+    Promise.race([dsFlush(), sleep(5000)]).then(go, go);          // (K35: the write in flight first; at most 5 s)
+  }
+  // (held files, 17 December 2026) app.js found a newer version on the server (heldCheck): the page reloads once it is
+  // idle, as above, on a computer's working copy only; at most once in 30 minutes and 3 times a day (a count of its own)
+  function reloadIdle(why) {
+    const now = Date.now();
+    if (DV.mob || DS.reloading || !sole() || !dvIdle(now)) return false;
+    let L = []; try { L = JSON.parse(localStorage.getItem('bgplay-reload-ver') || '[]').filter((t) => now - t < 864e5); } catch (e) { L = []; }
+    if (L.length >= 3 || (L.length && now - L[L.length - 1] < 1800000)) return false;
+    try { localStorage.setItem('bgplay-reload-ver', JSON.stringify(L.concat(now))); } catch (e) { return false; }   // no record of it: no reload
+    DS.reloading = true; note('reload:' + why);
+    const go = () => { try { (RELOAD || (() => location.reload()))(why); } catch (e) { /* stays */ } };
+    Promise.race([dsFlush(), sleep(5000)]).then(go, go);          // (K35: the write in flight first; at most 5 s)
+    return true;
   }
   // (bg-anywhere, 12 December 2026: nor while a background run has its review page open)
   function dvIdle(now) {
     const BQx = window.BQ;
-    return !gameActive() && !$('rvFrame') && !$('rvFrameBg') && !(BQx && (BQx.on || (BQx._PA && BQx._PA.run))) && !RO.busy && !TR.busy && !TR.q.length && !TR.out.length
+    return !gameActive() && !$('rvFrame') && !$('rvFrameBg') && !(BQx && (BQx.on || (BQx._PA && BQx._PA.run) || (BQx.busy && BQx.busy()))) && !RO.busy && !TR.busy && !TR.q.length && !TR.out.length
       && !S.saved.some((x) => ['queued', 'sending', 'error'].includes(x.status)) && (!visible() || now - DV.touch >= UNTOUCHED);
   }
   // Nothing else has the engine (for the speed test's repeat on screen, 2026-12-02): no game, review, Blunder Quiz or
   // Proactive Analysis, no rollout, no game being scored or waiting to be.
   // (bg-anywhere, 12 December 2026: nor a background run's review page)
-  const dvQuiet = () => { const B = window.BQ; return !gameActive() && !$('rvFrame') && !$('rvFrameBg') && !(B && (B.on || (B._PA && B._PA.run))) && !RO.busy && !TR.busy && !TR.q.length; };
+  // (the hand-off module, 18 December 2026: nor a run of the Blunder Quiz's between its steps, BQ.busy(): a morning run
+  // waiting between Highs, a single Medium or High, a hand-off taken here)
+  const dvQuiet = () => { const B = window.BQ; return !gameActive() && !$('rvFrame') && !$('rvFrameBg') && !(B && (B.on || (B._PA && B._PA.run) || (B.busy && B.busy()))) && !RO.busy && !TR.busy && !TR.q.length; };
 
   // ------------------------------------------------------------- the database
   async function store(rec) {
@@ -1600,14 +1674,18 @@
     if (TR.hover >= 0) show(Math.min(TR.hover, S2.length - 1));
   }
   // A tracked game in the review (the analyzer's display), from its record: the game replayed, your costs as scored.
-  async function review(id) {
-    const r = TR.docs.get(id); if (!r || !r.ev) return;
-    if (!ENG.weights || !ENG.pool) return toast('The engine is still loading');
+  // at ('8:M'), open (the inbox): the review on that decision, its explanation showing; resolves to true once it is open, false
+  // when this game's review does not have it
+  async function review(id, at, open) {
+    const r = TR.docs.get(id); if (!r || !r.ev) return false;
+    if (!ENG.weights || (!ENG.pool && !open)) return toast('The engine is still loading');
     let games; try { const ev = typeof r.ev.events === 'string' ? JSON.parse(r.ev.events) : r.ev.events; games = R.replayGames({ games: [{ n: r.ev.n || 1, score: r.ev.score, crawford: r.ev.crawford, events: ev }] }, r.rules); } catch (e) { return toast('This game can\'t be reviewed: ' + (e.message || e), 4000); }
     const n = games[0].n, costs = costMap((r.decs || []).map((d) => decCost(r, n, d)));     // (B2: with the rollout)
     const opp = r.opp && !/^OpenSage-/.test(r.opp) ? r.opp : 'Open Sage';
     const items = reviewItems(games, costs, opp); if (!items.length) return toast('Nothing to review in this game');
-    await showReview(items, `Review: ${r.type === 'cash' ? 'cash game' : `${r.len}-point match, game ${n}`} vs ${opp}, ${when(r.at)}`, undefined, opp, null, { [n]: id });
+    const it = at ? `${n}:${at}` : undefined; if (at && !items.some((x) => x.id === it)) return false;
+    await showReview(items, `Review: ${r.type === 'cash' ? 'cash game' : `${r.len}-point match, game ${n}`} vs ${opp}, ${when(r.at)}`, it, opp, null, { [n]: id }, false, open);
+    return true;
   }
   // The Devices card (2026-12-01): one line per device with a status record (and any open copy without one), this
   // device first, then the others most recently seen first, at most 6: open or not, on screen or in the background,
@@ -1754,10 +1832,10 @@
     document.addEventListener('pointerdown', touched, true); document.addEventListener('keydown', touched, true);
     let rz = 0; window.addEventListener('resize', () => { if (!isOpen()) return; cancelAnimationFrame(rz); rz = requestAnimationFrame(hookChart); });   // turning the phone: the chart takes the new width
   }
-  window.PG = { init, setDb, kick, gameOver, keepMatch, enqueueFile, scan, open, close, setView, metric, vals: (o) => { TR.view.vals = !!o; }, review, endState, isTracked: tracked, posType, TYPES, KINDS, COL, METRICS,
-    recOf, costsFor, erOf, adopt, setRoom, note, held, setApp: (a) => { DS.app = a ? 1 : 0; dsWant(); swWrite(); }, dvRename, dvSave, dvKey, dvEdit: (v) => { DS.edit = v; },
+  window.PG = { init, setDb, kick, gameOver, keepMatch, enqueueFile, scan, open, close, setView, metric, vals: (o) => { TR.view.vals = !!o; }, review, endState, isTracked: tracked, posType, decRec, fitsOf, READ, TYPES, KINDS, COL, METRICS,
+    recOf, recIdOf, costsFor, erOf, adopt, setRoom, note, held, reloadIdle, setApp: (a) => { DS.app = a ? 1 : 0; dsWant(); swWrite(); }, dvRename, dvSave, dvKey, dvEdit: (v) => { DS.edit = v; },
     dev: () => ({ id: DS.id, name: DV.name, sc: DV.per ? Math.round(dvScore() * 10) / 10 : 0, mob: DV.mob, second: second() }),
     WIN_N, recs: all, quiet: dvQuiet,      // (U5, step 10: the morning quiz cuts Progress's window and waits for a quiet copy)
-    sole, second, soleState: () => SOLE.st, soleTake: (why) => soleTake(why === 'quiet' ? 'quiet' : 'user'), soleWhy: () => SOLE.why, _sole: SOLE, devs: dvDevs, need: dvNeed, setX: dsSetX, setBusy: (on) => { DS.busy = !!on; }, poll: dvPoll,   // (2026-12-01, evening: for the Blunder Quiz)
+    rank: dvRank, LEAD_X, sole, second, soleState: () => SOLE.st, soleTake: (why) => soleTake(why === 'quiet' ? 'quiet' : 'user'), soleWhy: () => SOLE.why, _sole: SOLE, devs: dvDevs, need: dvNeed, setX: dsSetX, setBusy: (on) => { DS.busy = !!on; }, poll: dvPoll,   // (2026-12-01, evening: for the Blunder Quiz)
     _ds: DS, _clk: CLK, _dvPeers: dvPeers, _dvBench: dvBench, _dsRec: dsRec, _dvRestart: dvRestart, _tick: tick, _dv: DV, _dvLeader: dvLeader, _dvMine: dvMine, _dvOther: dvOther, _state: TR, _ro: RO, _roJob: roJob, _roWants: roWants, _roKick: roKick, _agg: agg, _series: seriesOf, _metricOf: metricOf, _record: record, _fileGames: fileGames, _persist: persist, _roSave: roSave };
 })();
