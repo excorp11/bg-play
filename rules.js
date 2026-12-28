@@ -401,7 +401,7 @@
       const pos = [], fail = (why) => { throw new Error(`game ${G.n}: ${why}`); };
       G.events.forEach((e, i) => {
         if (over && e.type !== 'win') fail('moves after the end of the game');
-        const s = sideName(e.side), o = s === 'me' ? 'bot' : 'me';
+        const s = sideName(e.side);
         if (pending && !['take', 'drop', 'beaver'].includes(e.type)) fail('a double with no answer');
         if (e.type === 'roll') {
           if (turn === 0 && e.dice[0] === e.dice[1]) fail('a double on the opening roll');

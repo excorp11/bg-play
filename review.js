@@ -72,33 +72,151 @@ function fromXgid(text) {
 }
 
 // ------------------------------------------------------------- board geometry & drawing
-let G = null;
-// Portrait (BG Play's convention, 2026-11-27): the trays leave the side of the board and run along its whole width, the
-// side on roll's along the bottom and the other side's along the top, so the points get the side tray's width (bigger
-// checkers). Landscape keeps the side tray.
+// ---- shared/board.js: the board's drawing, one for every tile that carries it. Change it in shared/board.js only, then: python3 tools/build.py --write
+// Pure: sizes and SVG text from the arguments, nothing of a page is read; every colour is a name of shared/style.css. A tile keeps the sizes (G = BOARD.geo(...)) for its own
+// taps, and hands over what to draw. Boards: +n the checkers of the side at the bottom ("mine"), -n the other side's, [25] and [0] their
+// checkers on the bar. mirror: the home board on the left. flip: "mine" at the top (the review page on Open Sage's turns); the
+// light and dark points stay where they are.
+const BOARD = (() => {
+  // Portrait (the user's request, 2026-11-27): the trays leave the side of the board and run along its bottom (mine) and its top,
+  // so the points get the side tray's width and the tray is a bigger target. Landscape keeps the side tray.
+  // lhMin: the least height of the number strips.
+  function geo(W, H, { port, mirror, flip, lhMin = 14 }) {
+    const m = 3, th = port ? Math.max(24, Math.min(34, H * 0.075)) : 0, lh = Math.max(lhMin, Math.min(20, (H - 2 * th) * 0.055));
+    const pw = (W - 2 * m) / (12 + 0.85 + (port ? 0 : 0.95)), bw = pw * 0.85, tw = port ? 0 : pw * 0.95;
+    const zt = (H - 2 * lh - 2 * m - 2 * th) / 10.6, r = Math.max(6, Math.min(pw * 0.47, zt * 0.5));      // zt: a fifth of a point's length
+    const zh = Math.min(zt, 2 * r + 0.6), ph = zt * 5;                                                    // checkers stack touching; the tap zones follow them
+    const x0 = mirror && !port ? m + tw : m, colX = (c) => x0 + (c < 6 ? c * pw : bw + c * pw);           // column 0..11, left to right
+    const barX = x0 + 6 * pw, trayX = port ? null : mirror ? m - 2 : x0 + 12 * pw + bw, top = m + th + lh, bot = H - m - th - lh;
+    // portrait trays: the strips' rows (trayT at the top, trayB at the bottom), the slabs (sw wide) from the home side
+    const xL = x0, xR = x0 + 12 * pw + bw, sw = Math.min(13, (xR - xL - 60) / 15);
+    return { W, H, m, x0, lh, pw, bw, tw, zh, ph, r, colX, barX, trayX, top, bot, mid: H / 2, port, th, xL, xR, sw, trayT: m, trayB: H - m - th, mirror: !!mirror, flip: !!flip,
+      cs: Math.min(bw - 4, 24) };      // cs: the cube's side
+  }
+  // A point's column and half, and back
+  const col = (p, mirror, flip) => { const r = p >= 13 ? { c: p - 13, top: true } : { c: 12 - p, top: false }; if (mirror) r.c = 11 - r.c; if (flip) r.top = !r.top; return r; };
+  const point = (c, isTop, mirror, flip) => { if (mirror) c = 11 - c; if (flip) isTop = !isTop; return isTop ? 13 + c : 12 - c; };
+  const at = (G, c, top, k) => [G.colX(c) + G.pw / 2, top ? G.top + G.zh * (k + 0.5) : G.bot - G.zh * (k + 0.5)];
+  // The middle of the k-th checker of a point (the fifth stands for all above it)
+  const spot = (G, p, k) => { const { c, top } = col(p, G.mirror, G.flip); return at(G, c, top, Math.max(0, Math.min(4, k))); };
+  const slabX = (G, k) => (G.mirror ? G.xL + 4 + k * G.sw : G.xR - 4 - (k + 1) * G.sw);      // portrait: the k-th borne-off slab
+  const slabH = (G) => Math.min(6, (G.ph - 4) / 15);                                         // landscape: a slab's height
+  const chip = (G) => { const fs = Math.min(13, G.bw * 0.4); return [fs, fs * 1.45]; };      // a pip count: its text's size, its height
+  const barOff = (G) => Math.max(G.zh * 1.9, G.cs / 2 + 3 + chip(G)[1] + G.r + 2);           // a bar checker's distance from the middle
+  const fill = (mine) => (mine ? 'var(--me)' : 'var(--opp)'), edge = (mine) => (mine ? 'var(--me-edge)' : 'var(--opp-edge)'), ink = (mine) => (mine ? 'var(--me-ink)' : 'var(--opp-ink)');
+  // The middle of the bar place of a side's checkers: below the cube for mine, above it for theirs (the other way round, turned over)
+  const bar = (G, mine) => [G.barX + G.bw / 2, G.mid + (mine === G.flip ? -1 : 1) * barOff(G)];
+  // onBar: a checker on the bar has a pale, wider rim (the owner's choice, 27 December 2026), so that it does not sink into the bar's
+  // colour. The rim is drawn inwards: the checker's outer size stays.
+  function checker(G, cx, cy, mine, label, extra = '', onBar = false) {
+    let t = `<circle cx="${cx}" cy="${cy}" r="${onBar ? G.r - 1.35 : G.r - 0.8}" fill="${fill(mine)}" stroke="${onBar ? 'var(--bar-rim)' : edge(mine)}" stroke-width="${onBar ? 2.4 : 1.3}" ${extra}/>`;
+    if (label) t += `<text x="${cx}" y="${cy + G.r * 0.36}" font-size="${G.r * 1.05}" font-weight="700" text-anchor="middle" fill="${ink(mine)}">${label}</text>`;
+    return t;
+  }
+  // A die in the colours of the side that rolled it
+  const PIPS = { 1: [[.5, .5]], 2: [[.27, .27], [.73, .73]], 3: [[.27, .27], [.5, .5], [.73, .73]], 4: [[.27, .27], [.73, .27], [.27, .73], [.73, .73]],
+    5: [[.27, .27], [.73, .27], [.5, .5], [.27, .73], [.73, .73]], 6: [[.27, .25], [.73, .25], [.27, .5], [.73, .5], [.27, .75], [.73, .75]] };
+  const die = (x, y, s, v, mine, dim) => `<g opacity="${dim ? 0.38 : 1}"><rect x="${x}" y="${y}" width="${s}" height="${s}" rx="${s * 0.18}" fill="${fill(mine)}" stroke="${edge(mine)}" stroke-width="1.4"/>` +
+    PIPS[v].map(([a, c]) => `<circle cx="${x + a * s}" cy="${y + c * s}" r="${s * 0.085}" fill="${ink(mine)}"/>`).join('') + '</g>';
+  // Where a roll lies: the middle of the right or the left half; s: a die's side, x1 and x2 the two dice
+  const diceAt = (G, right) => { const s = Math.min(G.zh * 0.95, G.pw * 0.82, 40), gap = s * 0.25, cx = right ? G.colX(9) : G.colX(3); return { s, cx, y: G.mid - s / 2, x1: cx - s - gap / 2, x2: cx + gap / 2 }; };
+  const cube = (G, x, y, size, v, pulse) => `<g${pulse ? ' class="pulse"' : ''}><rect x="${x - size / 2}" y="${y}" width="${size}" height="${size}" rx="4" fill="var(--cube)" stroke="var(--cube-edge)" stroke-width="${pulse ? 2.5 : 1}"/>` +
+    `<text x="${x}" y="${y + size * 0.68}" font-size="${size * 0.48}" font-weight="700" text-anchor="middle" fill="var(--cube-ink)">${v}</text></g>`;
+  // One play's arrows. a: { ends: [[x1, y1, x2, y2], ...], colour, edge (the rim's colour), shade (the rim's opacity), id (its arrowhead's),
+  // offs: per step a sideways shift in checker radii }
+  function arrows(G, a) {
+    let t = `<defs><marker id="${a.id}" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${a.colour}" stroke="${a.edge}" stroke-width="1"/></marker></defs>`;
+    a.ends.forEach(([x1, y1, x2, y2], i) => {
+      const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1, o = a.offs && a.offs[i] ? a.offs[i] * G.r : 0, px = (-dy / len) * o, py = (dx / len) * o;
+      const sx = x1 + (dx / len) * G.r * 0.6 + px, sy = y1 + (dy / len) * G.r * 0.6 + py, ex = x2 - (dx / len) * G.r * 0.95 + px, ey = y2 - (dy / len) * G.r * 0.95 + py;
+      const bend = Math.min(40, len * 0.18), mx = (sx + ex) / 2 - (dy / len) * bend, my = (sy + ey) / 2 + (dx / len) * bend, d = `M${sx},${sy} Q${mx},${my} ${ex},${ey}`;
+      t += `<path d="${d}" fill="none" stroke="${a.edge}" stroke-width="5" stroke-linecap="round" opacity="${a.shade}"/>`;
+      t += `<path d="${d}" fill="none" stroke="${a.colour}" stroke-width="3" stroke-linecap="round" marker-end="url(#${a.id})"/>`;
+    });
+    return t;
+  }
+  function trays(G, mine, n) {      // one side's borne-off checkers and their count
+    const isTop = mine === G.flip; let t = '';
+    if (G.port) {                   // a row of slabs from the home side, the count beyond the last one
+      const y = (isTop ? G.trayT : G.trayB) + 5, hh = G.th - 10;
+      for (let i = 0; i < n; i++) t += `<rect x="${slabX(G, i) + 0.5}" y="${y}" width="${G.sw - 1}" height="${hh}" rx="2" fill="${fill(mine)}" stroke="${edge(mine)}" stroke-width=".7"/>`;
+      if (n) t += `<text x="${G.mirror ? slabX(G, n) + 4 : slabX(G, n - 1) - 4}" y="${y + hh / 2 + 4}" font-size="11" font-weight="700" text-anchor="${G.mirror ? 'start' : 'end'}" fill="var(--num)">${n}</text>`;
+      return t;
+    }
+    const sl = slabH(G), tx = G.trayX + 2 + (G.tw - 2) / 2;
+    for (let i = 0; i < n; i++) t += `<rect x="${tx - G.tw * 0.34}" y="${isTop ? G.top + 2 + i * sl : G.bot - 2 - (i + 1) * sl}" width="${G.tw * 0.68}" height="${sl - 1}" rx="1.5" fill="${fill(mine)}" stroke="${edge(mine)}" stroke-width=".6"/>`;
+    if (n) t += `<text x="${tx}" y="${isTop ? G.top + 2 + n * sl + 11 : G.bot - 2 - n * sl - 4}" font-size="10" font-weight="700" text-anchor="middle" fill="var(--num)">${n}</text>`;
+    return t;
+  }
+  // The whole board. o: { board, off: [mine, theirs] borne off, cube: { at: 0 in the middle, 1 mine, 2 theirs; v: the number on it } or null (no cube in play), pips: [mine, theirs] or null, tag: [lines],
+  // dice: null, { open: [the left die, the right one] } (the opening roll) or { v: [a, b], mine, right (the half they lie on), dim: [a, b], note (under them) },
+  // marks (SVG text drawn under the arrows), arrows: [as arrows() above], targets: [points a lifted checker may go to, 0 = off],
+  // offer: { v, right } the cube being offered, lifted: [x, y] the checker in hand, by: 'opp' when it (and the targets) are the other side's,
+  // numbers: 'opp' numbers the points from the other side (the Opening Trainer), tagMax: the largest text of the tag in a narrow side tray,
+  // cubeLast: the dice lie under the arrows and an owned cube over them (the analyzer), not the other way round (BG Play) }
+  function svg(G, o) {
+    const b = o.board, mid = G.mid, bcx = G.barX + G.bw / 2, cb = o.cube || { at: 0, none: true };
+    let s = `<rect x="0" y="0" width="${G.W}" height="${G.H}" rx="8" fill="var(--frame)"/>`;
+    s += `<rect x="${G.x0}" y="${G.top - 2}" width="${12 * G.pw + G.bw}" height="${G.bot - G.top + 4}" fill="var(--felt)"/>`;
+    s += `<rect x="${G.barX}" y="${G.top - 2}" width="${G.bw}" height="${G.bot - G.top + 4}" fill="var(--bar)" opacity=".85"/>`;
+    if (G.port) for (const y of [G.trayT, G.trayB]) s += `<rect x="${G.xL}" y="${y + 2}" width="${G.xR - G.xL}" height="${G.th - 4}" rx="5" fill="var(--tray)" opacity=".18"/>`;
+    else s += `<rect x="${G.trayX + 2}" y="${G.top - 2}" width="${G.tw - 2}" height="${G.bot - G.top + 4}" fill="var(--frame)" opacity=".6"/>`;
+    let men = '';
+    for (let p = 1; p <= 24; p++) {
+      const { c, top } = col(p, G.mirror, G.flip), x = G.colX(c), n = b[p];
+      s += `<polygon points="${x + 1},${top ? G.top : G.bot} ${x + G.pw - 1},${top ? G.top : G.bot} ${x + G.pw / 2},${top ? G.top + G.ph : G.bot - G.ph}" fill="${(G.flip ? 25 - p : p) % 2 ? 'var(--pt1)' : 'var(--pt2)'}"/>`;
+      s += `<text x="${x + G.pw / 2}" y="${top ? G.m + G.th + G.lh * 0.72 : G.H - G.m - G.th - G.lh * 0.22}" font-size="${Math.min(12, G.lh * 0.7)}" font-weight="600" text-anchor="middle" fill="var(--num)">${o.numbers === 'opp' ? 25 - p : p}</text>`;
+      if (n) for (let cnt = Math.abs(n), show = Math.min(cnt, 5), k = 0; k < show; k++) { const [cx, cy] = at(G, c, top, k); men += checker(G, cx, cy, n > 0, k === show - 1 && cnt > 5 ? cnt : ''); }
+    }
+    const theirs = o.by === 'opp', offTop = theirs !== G.flip;      // whose checker is in hand, and where its tray is
+    for (const p of o.targets || []) {
+      if (p === 0) { s += G.port ? `<rect x="${G.xL + 2}" y="${(offTop ? G.trayT : G.trayB) + 3}" width="${G.xR - G.xL - 4}" height="${G.th - 6}" rx="5" fill="none" stroke="var(--hint)" stroke-width="2.5" stroke-dasharray="5 4"/>`
+        : `<rect x="${G.trayX + 3}" y="${offTop ? G.top + 2 : mid + 4}" width="${G.tw - 4}" height="${G.bot - mid - 6}" rx="4" fill="none" stroke="var(--hint)" stroke-width="2.5" stroke-dasharray="5 4"/>`; continue; }
+      const { c, top } = col(p, G.mirror, G.flip), x = G.colX(c), y1 = top ? G.top : G.bot;
+      s += `<polygon points="${x + 2},${y1} ${x + G.pw - 2},${y1} ${x + G.pw / 2},${top ? G.top + G.ph : G.bot - G.ph}" fill="var(--hint)" opacity=".38"/>`;
+    }
+    s += men;
+    // the bar: the checkers on it, the cube in the middle, the pip counts above and below it (closed up when the cube is owned)
+    if (b[0]) s += checker(G, ...bar(G, false), false, b[0] > 1 ? b[0] : '', '', true);
+    if (b[25]) s += checker(G, ...bar(G, true), true, b[25] > 1 ? b[25] : '', '', true);
+    if (!cb.at && !cb.none) s += cube(G, bcx, mid - G.cs / 2, G.cs, cb.v);
+    if (o.pips) {
+      const [fs, ch] = chip(G), cw = Math.min(G.bw - 4, fs * 2.3), half = cb.at ? 4 : G.cs / 2 + 3;
+      for (const [mine, up] of [[G.flip, true], [!G.flip, false]]) {
+        s += `<rect x="${bcx - cw / 2}" y="${up ? mid - half - ch : mid + half}" width="${cw}" height="${ch}" rx="4" fill="${fill(mine)}" stroke="${edge(mine)}"/>`;
+        s += `<text x="${bcx}" y="${up ? mid - half - ch * 0.27 : mid + half + ch * 0.73}" font-size="${fs}" font-weight="700" text-anchor="middle" fill="${ink(mine)}">${o.pips[mine ? 0 : 1]}</text>`;
+      }
+    }
+    s += trays(G, false, Math.max(0, o.off[1])) + trays(G, true, Math.max(0, o.off[0]));
+    // what the board is being played for (the user's request, 2026-11-28): the middle of the side tray in landscape, the free end
+    // of the upper strip in portrait
+    const tag = o.tag;
+    if (!G.port) s += tag.map((t, i) => `<text class="gtag" x="${G.trayX + 2 + (G.tw - 2) / 2}" y="${mid + 4 + (i - (tag.length - 1) / 2) * 13}" font-size="${Math.min(o.tagMax || 99, t.length <= 3 ? 12 : t.length === 4 ? 10.5 : t.length === 5 ? 9.5 : 8.5)}" font-weight="700" text-anchor="middle" fill="var(--num)" opacity=".92">${t}</text>`).join('');
+    else s += `<text class="gtag" x="${G.mirror ? G.xR - 3 : G.xL + 3}" y="${G.trayT + G.th / 2 + 4}" font-size="10.5" font-weight="700" text-anchor="${G.mirror ? 'end' : 'start'}" fill="var(--num)" opacity=".92">${tag.join(' ')}</text>`;
+    let own = '', dice = '';
+    if (cb.at) own = cube(G, bcx, (cb.at === 1) !== G.flip ? G.bot - G.cs - 4 : G.top + 4, G.cs, cb.v);
+    if (o.dice && o.dice.open) { const { s: ds, y } = diceAt(G); dice = `<g class="dice">${die(G.colX(3) - ds / 2, y, ds, o.dice.open[0], false)}${die(G.colX(9) - ds / 2, y, ds, o.dice.open[1], true)}</g>`; }
+    else if (o.dice) {
+      const D = o.dice, dim = D.dim || [], { s: ds, cx, y, x1, x2 } = diceAt(G, D.right);
+      dice = `<g class="dice">${die(x1, y, ds, D.v[0], D.mine, dim[0])}${die(x2, y, ds, D.v[1], D.mine, dim[1])}</g>`;
+      if (D.note) dice += `<text x="${cx}" y="${y + ds + 13}" font-size="11" font-weight="700" text-anchor="middle" fill="var(--ink)" opacity=".75">${D.note}</text>`;
+    }
+    const plays = (o.marks || '') + (o.arrows || []).map((a) => arrows(G, a)).join('');
+    s += o.cubeLast ? dice + plays + own : own + plays + dice;
+    if (o.offer) { const { s: ds, cx } = diceAt(G, o.offer.right), size = Math.min(ds * 1.15, 44); s += cube(G, cx, mid - size / 2, size, o.offer.v, true); }
+    if (o.lifted) s += checker(G, o.lifted[0], o.lifted[1], !theirs, '', 'opacity=".92"');
+    return s;
+  }
+  return { geo, col, point, spot, bar, slabX, slabH, barOff, checker, die, diceAt, svg };
+})();
+// ---- end of shared/board.js
+let G = null;        // the drawn board's sizes (BOARD.geo), for the taps and the tests: trayY: the strips' rows
 const portrait = () => !!(window.matchMedia && matchMedia('(orientation: portrait)').matches);
-function geometry(W, H) {
-  const port = portrait(), m = 3, th = port ? Math.max(24, Math.min(34, H * 0.075)) : 0;
-  const lh = port ? Math.max(14, Math.min(20, (H - 2 * th) * 0.055)) : Math.max(15, Math.min(20, H * 0.055));
-  const pw = (W - 2 * m) / (12 + 0.85 + (port ? 0 : 0.95));
-  const bw = pw * 0.85, tw = port ? 0 : pw * 0.95;
-  const zt = (H - 2 * lh - 2 * m - 2 * th) / 10.6;   // a fifth of a point's length
-  const r = Math.max(6, Math.min(pw * 0.47, zt * 0.5));
-  const zh = Math.min(zt, 2 * r + 0.6), ph = zt * 5; // checkers stack touching; tap zones follow them
-  const x0 = S.mirror && !port ? m + tw : m;         // mirrored: the tray comes first, on the left
-  const colX = (c) => x0 + (c < 6 ? c * pw : bw + c * pw); // column 0..11 left to right
-  const barX = x0 + 6 * pw, trayX = port ? null : S.mirror ? m - 2 : x0 + 12 * pw + bw;
-  const top = m + th + lh, bot = H - m - th - lh;
-  // portrait trays: the strips' rows (top: the side not on roll; bot: the side on roll), slabs from the home side
-  const xL = x0, xR = x0 + 12 * pw + bw, sw = Math.min(13, (xR - xL - 60) / 15);
-  return { W, H, m, x0, lh, pw, bw, tw, zh, ph, r, colX, barX, trayX, top, bot, port, th, xL, xR, sw, trayY: { top: m, bot: H - m - th } };
-}
-// Portrait trays: the x of the k-th borne-off slab, counted from the home side.
-const slabX = (k) => (S.mirror ? G.xL + 4 + k * G.sw : G.xR - 4 - (k + 1) * G.sw);
+const boardFlip = () => rvFlip();      // the board turned over: BG Play's review page, on Open Sage's turns (mkreview.py)
+function geometry(W, H) { const port = portrait(), g = BOARD.geo(W, H, { port, mirror: S.mirror, flip: boardFlip(), lhMin: port ? 14 : 15 }); g.trayY = { top: g.trayT, bot: g.trayB }; return g; }
 // Home board on the left (BG Play's name; "Swap direction" before 2026-11-27) mirrors the board: Blue's home board and the
 // bear-off tray on the left (in portrait the trays run along the top and bottom, from the home side).
-const pointCol = (p) => { const r = p >= 13 ? { c: p - 13, top: true } : { c: 12 - p, top: false }; if (S.mirror) r.c = 11 - r.c; if (rvFlip()) r.top = !r.top; return r; };
-function colPoint(c, isTop) { if (S.mirror) c = 11 - c; if (rvFlip()) isTop = !isTop; return isTop ? 13 + c : 12 - c; }
+const pointCol = (p) => BOARD.col(p, S.mirror, boardFlip()), colPoint = (c, isTop) => BOARD.point(c, isTop, S.mirror, boardFlip());
 
 function drawBoard() {
   const svg = $('board');
@@ -111,97 +229,13 @@ function drawBoard() {
   if (!R.width) return;
   G = geometry(R.width, R.height);
   svg.setAttribute('viewBox', `0 0 ${G.W} ${G.H}`);
-  const b = S.mode === 'results' && S.preview ? S.preview.after : S.board;
-  let s = `<rect x="0" y="0" width="${G.W}" height="${G.H}" rx="8" fill="var(--frame)"/>`;
-  s += `<rect x="${G.x0}" y="${G.top - 2}" width="${12 * G.pw + G.bw}" height="${G.bot - G.top + 4}" fill="var(--felt)"/>`;
-  s += `<rect x="${G.barX}" y="${G.top - 2}" width="${G.bw}" height="${G.bot - G.top + 4}" fill="var(--frame)" opacity=".85"/>`;
-  if (G.port) for (const y of [G.trayY.top, G.trayY.bot]) s += `<rect x="${G.xL}" y="${y + 2}" width="${G.xR - G.xL}" height="${G.th - 4}" rx="5" fill="#000" opacity=".18"/>`;
-  else s += `<rect x="${G.trayX + 2}" y="${G.top - 2}" width="${G.tw - 2}" height="${G.bot - G.top + 4}" fill="var(--frame)" opacity=".6"/>`;
-  const ph = G.ph;
-  for (let p = 1; p <= 24; p++) {
-    const { c, top } = pointCol(p), x = G.colX(c);
-    const y1 = top ? G.top : G.bot, y2 = top ? G.top + ph : G.bot - ph;
-    s += `<polygon points="${x + 1},${y1} ${x + G.pw - 1},${y1} ${x + G.pw / 2},${y2}" fill="${(rvFlip() ? 25 - p : p) % 2 ? 'var(--pt1)' : 'var(--pt2)'}"/>`;
-    const ly = top ? G.m + G.th + G.lh * 0.72 : G.H - G.m - G.th - G.lh * 0.22;
-    s += `<text x="${x + G.pw / 2}" y="${ly}" font-size="${Math.min(12, G.lh * 0.7)}" font-weight="600" text-anchor="middle" fill="#efe6d2">${p}</text>`;
-  }
-  // checkers
-  const chk = (cx, cy, mine, label, cls) => {
-    let t = `<circle cx="${cx}" cy="${cy}" r="${G.r - 0.8}" fill="${mine ? 'var(--me)' : 'var(--opp)'}" stroke="${mine ? 'var(--me-edge)' : 'var(--opp-edge)'}" stroke-width="1.3" ${cls || ''}/>`;
-    if (label) t += `<text x="${cx}" y="${cy + G.r * 0.36}" font-size="${G.r * 1.05}" font-weight="700" text-anchor="middle" fill="${mine ? 'var(--me-ink)' : 'var(--opp-ink)'}">${label}</text>`;
-    return t;
-  };
-  const step = Math.min(G.zh, 2 * G.r);
-  for (let p = 1; p <= 24; p++) {
-    const n = b[p]; if (!n) continue;
-    const { c, top } = pointCol(p), cx = G.colX(c) + G.pw / 2, cnt = Math.abs(n), show = Math.min(cnt, 5);
-    for (let k = 0; k < show; k++) {
-      const cy = top ? G.top + G.zh * (k + 0.5) : G.bot - G.zh * (k + 0.5);
-      s += chk(cx, cy, n > 0, k === show - 1 && cnt > 5 ? cnt : '');
-    }
-  }
-  // bar: opponent top half, you bottom half
-  const bcx = G.barX + G.bw / 2, mid = G.H / 2;
-  // centre of the bar: the cube when centred, with White's pip count above it and Blue's below
-  const cs = Math.min(G.bw - 4, 24), fs = Math.min(13, G.bw * 0.4), cw = Math.min(G.bw - 4, fs * 2.3), ch = fs * 1.45;
-  const ext = cs / 2 + 3 + ch;                       // how far the cube + chip stack reaches from the middle
-  const barOff = Math.max(G.zh * 1.9, ext + G.r + 2);
-  const fl = rvFlip() ? -1 : 1;
-  if (b[0]) s += chk(bcx, mid - fl * barOff, false, b[0] > 1 ? b[0] : '');
-  if (b[25]) s += chk(bcx, mid + fl * barOff, true, b[25] > 1 ? b[25] : '');
-  { const [pm, po] = pips(b);
-    const cube = (y, v) => `<rect x="${bcx - cs / 2}" y="${y}" width="${cs}" height="${cs}" rx="4" fill="#f4efe2" stroke="#222"/>` +
-      `<text x="${bcx}" y="${y + cs * 0.68}" font-size="${cs * 0.48}" font-weight="700" text-anchor="middle" fill="#222">${v}</text>`;
-    if (!S.cube.owner) s += cube(mid - cs / 2, 64);
-    const half = S.cube.owner ? 4 : cs / 2 + 3;      // with no cube in the middle the chips close up
-    const [rvU, rvUP, rvD, rvDP] = rvFlip() ? ['me', pm, 'opp', po] : ['opp', po, 'me', pm];   // the top chip is the top side's
-    s += `<rect x="${bcx - cw / 2}" y="${mid - half - ch}" width="${cw}" height="${ch}" rx="4" fill="var(--${rvU})" stroke="var(--${rvU}-edge)"/>`;
-    s += `<text x="${bcx}" y="${mid - half - ch * 0.27}" font-size="${fs}" font-weight="700" text-anchor="middle" fill="var(--${rvU}-ink)">${rvUP}</text>`;
-    s += `<rect x="${bcx - cw / 2}" y="${mid + half}" width="${cw}" height="${ch}" rx="4" fill="var(--${rvD})" stroke="var(--${rvD}-edge)"/>`;
-    s += `<text x="${bcx}" y="${mid + half + ch * 0.73}" font-size="${fs}" font-weight="700" text-anchor="middle" fill="var(--${rvD}-ink)">${rvDP}</text>`;
-    G.cubeBox = S.cube.owner ? null : [mid - cs / 2, mid + cs / 2];
-    if (S.cube.owner) G.ownedCube = cube; }
-  // trays: borne-off (inferred)
-  const c = counts(b), offMe = Math.max(0, 15 - c.me), offOpp = Math.max(0, 15 - c.opp);
-  const tx = G.port ? 0 : G.trayX + 2 + (G.tw - 2) / 2, slab = Math.min(6, (ph - 4) / 15);
-  const tray = (n, isTop, mine) => {
-    let t = '';
-    if (G.port) {                                     // a row of slabs from the home side, the count beyond the last one
-      const y = G.trayY[isTop ? 'top' : 'bot'] + 5, hh = G.th - 10;
-      for (let i = 0; i < n; i++) t += `<rect x="${slabX(i) + 0.5}" y="${y}" width="${G.sw - 1}" height="${hh}" rx="2" fill="${mine ? 'var(--me)' : 'var(--opp)'}" stroke="${mine ? 'var(--me-edge)' : 'var(--opp-edge)'}" stroke-width=".7"/>`;
-      if (n) t += `<text x="${S.mirror ? slabX(n) + 4 : slabX(n - 1) - 4}" y="${y + hh / 2 + 4}" font-size="11" font-weight="700" text-anchor="${S.mirror ? 'start' : 'end'}" fill="#efe6d2">${n}</text>`;
-      return t;
-    }
-    for (let i = 0; i < n; i++) {
-      const y = isTop ? G.top + 2 + i * slab : G.bot - 2 - (i + 1) * slab;
-      t += `<rect x="${tx - G.tw * 0.34}" y="${y}" width="${G.tw * 0.68}" height="${slab - 1}" rx="1.5" fill="${mine ? 'var(--me)' : 'var(--opp)'}" stroke="${mine ? 'var(--me-edge)' : 'var(--opp-edge)'}" stroke-width=".6"/>`;
-    }
-    if (n) t += `<text x="${tx}" y="${isTop ? G.top + 2 + n * slab + 11 : G.bot - 2 - n * slab - 4}" font-size="10" font-weight="700" text-anchor="middle" fill="#efe6d2">${n}</text>`;
-    return t;
-  };
-  s += rvFlip() ? tray(offOpp, false, false) + tray(offMe, true, true) : tray(offOpp, true, false) + tray(offMe, false, true);
-  const tag = gameTag();
-  if (!G.port) s += tag.map((t, i) => `<text class="gtag" x="${tx}" y="${mid + 4 + (i - (tag.length - 1) / 2) * 13}" font-size="${t.length <= 3 ? 12 : t.length === 4 ? 10.5 : t.length === 5 ? 9.5 : 8.5}" font-weight="700" text-anchor="middle" fill="#efe6d2" opacity=".92">${t}</text>`).join('');
-  else s += `<text class="gtag" x="${S.mirror ? G.xR - 3 : G.xL + 3}" y="${G.trayY.top + G.th / 2 + 4}" font-size="10.5" font-weight="700" text-anchor="${S.mirror ? 'end' : 'start'}" fill="#efe6d2" opacity=".92">${tag.join(' ')}</text>`;
-  // the roll on the board, under the arrows, in setup and in the results (BG Play's convention)
-  if (S.decision === 'checker' && S.dice) s += diceOnBoard(mid);
-  if (S.mode === 'results' && S.preview) s += previewMarks(S.board, b) + arrows(S.board, b, S.preview.name);
-  // an owned cube sits at its owner's end of the bar
-  if (S.cube.owner) s += G.ownedCube((S.cube.owner === 1) !== rvFlip() ? G.bot - cs - 4 : G.top + 4, S.cube.value);
-  svg.innerHTML = s;
-}
-// The roll (BG Play's convention): in the colours of the side on roll (it follows Swap colours), the higher number first,
-// on the right half of the board whichever side the home boards are on.
-function diceOnBoard(mid) {
-  const ds = Math.min(G.zh * 0.95, G.pw * 0.82, 40), gap = ds * 0.25, cx = rvFlip() ? G.colX(3) : G.colX(9), y = mid - ds / 2;   // Open Sage's roll on the left half
-  const hi = Math.max(S.dice[0], S.dice[1]), lo = Math.min(S.dice[0], S.dice[1]);
-  return `<g class="dice">${dieSvg(cx - ds - gap / 2, y, ds, hi)}${dieSvg(cx + gap / 2, y, ds, lo)}</g>`;
-}
-function dieSvg(x, y, s, v) {
-  const P = { 1: [[.5, .5]], 2: [[.27, .27], [.73, .73]], 3: [[.27, .27], [.5, .5], [.73, .73]], 4: [[.27, .27], [.73, .27], [.27, .73], [.73, .73]],
-    5: [[.27, .27], [.73, .27], [.5, .5], [.27, .73], [.73, .73]], 6: [[.27, .25], [.73, .25], [.27, .5], [.73, .5], [.27, .75], [.73, .75]] }[v];
-  return `<rect x="${x}" y="${y}" width="${s}" height="${s}" rx="${s * 0.18}" fill="var(--me)" stroke="var(--me-edge)" stroke-width="1.4"/>` +
-    P.map(([a, c]) => `<circle cx="${x + a * s}" cy="${y + c * s}" r="${s * 0.085}" fill="var(--me-ink)"/>`).join('');
+  // the roll on the board, under the arrows, in setup and in the results (BG Play's convention): in the colours of the side on roll (it
+  // follows Swap colours), the higher number first, on the right half whichever side the home boards are on (the left, turned over)
+  const res = S.mode === 'results' && S.preview, b = res ? S.preview.after : S.board, c = counts(b), own = S.cube.owner, right = !G.flip;
+  const dice = S.decision === 'checker' && S.dice ? { v: [Math.max(S.dice[0], S.dice[1]), Math.min(S.dice[0], S.dice[1])], mine: true, right } : null;
+  G.cubeBox = own ? null : [G.mid - G.cs / 2, G.mid + G.cs / 2];
+  svg.innerHTML = BOARD.svg(G, { board: b, off: [15 - c.me, 15 - c.opp], cube: { at: own, v: own ? S.cube.value : 64 }, pips: pips(b), tag: gameTag(), dice,
+    marks: res ? previewMarks(S.board, b) : '', arrows: res ? [arrows(S.board, b, S.preview.name)] : [], cubeLast: true });
 }
 function parseMove(name) {
   const out = [];
@@ -213,45 +247,38 @@ function parseMove(name) {
   }
   return out;
 }
-function checkerXY(p, k, mine) {
-  if (p === 25) return [G.barX + G.bw / 2, G.H / 2 + (rvFlip() ? -1 : 1) * G.zh * 1.1];
-  if (p === 0) return G.port ? [slabX(Math.max(0, Math.min(14, k))) + G.sw / 2, G.trayY[rvFlip() ? 'top' : 'bot'] + G.th / 2] : [G.trayX + 2 + (G.tw - 2) / 2, rvFlip() ? G.top + G.zh * 0.8 : G.bot - G.zh * 0.8];
-  const { c, top } = pointCol(p), kk = Math.max(0, Math.min(4, k));
-  return [G.colX(c) + G.pw / 2, top ? G.top + G.zh * (kk + 0.5) : G.bot - G.zh * (kk + 0.5)];
+function checkerXY(p, k) {
+  const dn = G.flip ? -1 : 1;
+  if (p === 25) return [G.barX + G.bw / 2, G.mid + dn * G.zh * 1.1];
+  if (p === 0) return G.port ? [BOARD.slabX(G, Math.max(0, Math.min(14, k))) + G.sw / 2, G.trayY[G.flip ? 'top' : 'bot'] + G.th / 2] : [G.trayX + 2 + (G.tw - 2) / 2, G.flip ? G.top + G.zh * 0.8 : G.bot - G.zh * 0.8];
+  return BOARD.spot(G, p, k);
 }
 function arrows(before, after, name) {
   const steps = parseMove(name), usedFrom = {}, usedTo = {}, totalTo = {};
   steps.forEach((s) => { totalTo[s.to] = (totalTo[s.to] || 0) + 1; });
-  const AC = arrowColour() || ['#e8871e', '#5a2d00'];   // the play's error colour (orange only without a ranking)
-  let t = `<defs><marker id="ah" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${AC[0]}" stroke="${AC[1]}" stroke-width="1"/></marker></defs>`;
+  const AC = arrowColour() || ['var(--arr-plain)', 'var(--arr-plain-edge)'];   // the play's error colour (orange only without a ranking)
+  const ends = [];
   for (const s of steps) {
     const nFrom = s.from === 25 ? before[25] : Math.max(0, before[s.from]);
     const kFrom = nFrom - 1 - (usedFrom[s.from] = (usedFrom[s.from] || 0) + 1) + 1;
     const nTo = s.to === 0 ? 15 - counts(after).me : Math.max(0, after[s.to]);   // off: the slab it lands on (portrait)
     const kTo = nTo - totalTo[s.to] + (usedTo[s.to] = (usedTo[s.to] || 0) + 1) - 1;
-    const [x1, y1] = checkerXY(s.from, kFrom, true), [x2, y2] = checkerXY(s.to, kTo, true);
-    const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1;
-    const sx = x1 + dx / len * G.r * 0.6, sy = y1 + dy / len * G.r * 0.6, ex = x2 - dx / len * G.r * 0.95, ey = y2 - dy / len * G.r * 0.95;
-    const bend = Math.min(40, len * 0.18), mx = (sx + ex) / 2 - dy / len * bend, my = (sy + ey) / 2 + dx / len * bend;
-    const d = `M${sx},${sy} Q${mx},${my} ${ex},${ey}`;
-    t += `<path d="${d}" fill="none" stroke="${AC[1]}" stroke-width="5" stroke-linecap="round" opacity=".55"/>`;
-    t += `<path d="${d}" fill="none" stroke="${AC[0]}" stroke-width="3" stroke-linecap="round" marker-end="url(#ah)"/>`;
+    ends.push([...checkerXY(s.from, kFrom), ...checkerXY(s.to, kTo)]);
   }
-  return t;
+  return { ends, colour: AC[0], edge: AC[1], shade: '.55', id: 'ah' };
 }
 function previewMarks(before, after) {
   let t = '';
   for (let p = 1; p <= 24; p++) {
     const d = Math.max(0, after[p]) - Math.max(0, before[p]);
-    const { c, top } = pointCol(p), cx = G.colX(c) + G.pw / 2;
     if (d > 0) { const n = Math.min(after[p], 5); for (let k = n - Math.min(d, n); k < n; k++) {
-      const cy = top ? G.top + G.zh * (k + 0.5) : G.bot - G.zh * (k + 0.5);
+      const [cx, cy] = BOARD.spot(G, p, k);
       t += `<circle cx="${cx}" cy="${cy}" r="${G.r + 1.5}" fill="none" stroke="${landRing()}" stroke-width="2.5"/>`; } }
     if (d < 0) { const n = Math.min(Math.max(0, after[p]), 5); for (let k = n; k < Math.min(n - d, 5); k++) {
-      const cy = top ? G.top + G.zh * (k + 0.5) : G.bot - G.zh * (k + 0.5);
+      const [cx, cy] = BOARD.spot(G, p, k);
       t += `<circle cx="${cx}" cy="${cy}" r="${G.r - 1}" fill="none" stroke="var(--me)" stroke-width="1.6" stroke-dasharray="3 3"/>`; } }
   }
-  if (after[0] > before[0]) t += `<circle cx="${G.barX + G.bw / 2}" cy="${G.H / 2 - (rvFlip() ? -1 : 1) * G.zh * 1.1}" r="${G.r + 1.5}" fill="none" stroke="var(--bad)" stroke-width="2.5" stroke-dasharray="4 3"/>`;
+  if (after[0] > before[0]) t += `<circle cx="${G.barX + G.bw / 2}" cy="${G.mid - (G.flip ? -1 : 1) * G.zh * 1.1}" r="${G.r + 1.5}" fill="none" stroke="var(--bad)" stroke-width="2.5" stroke-dasharray="4 3"/>`;
   return t;
 }
 
@@ -267,7 +294,7 @@ function hit(px, py) {
   if (G.port && (py < G.m + G.th || py > G.H - G.m - G.th)) return null;   // the tray strips (portrait): borne-off is counted
   if (px >= G.barX && px < G.barX + G.bw) {
     if (G.cubeBox && py >= G.cubeBox[0] - 4 && py <= G.cubeBox[1] + 4) return { kind: 'cube' };
-    return { kind: 'bar', mine: (py > G.H / 2) !== rvFlip() };
+    return { kind: 'bar', mine: (py > G.H / 2) !== G.flip };
   }
   const c = inCols(px); if (c < 0) return null;
   if (py < G.top) return { kind: 'clear', p: colPoint(c, true) };
@@ -328,7 +355,7 @@ function cubeText() {
 }
 function sideSetup() {
   if (REVIEW) return rvWait();
-  const c = counts(S.board), [pm, po] = pips(S.board), probs = problems();
+  const c = counts(S.board), probs = problems();
   const gameTxt = S.game.type === 'money' ? `Money${S.game.jacoby ? ' · Jacoby' : ''}` : `${S.game.len}-pt match ${S.game.me}–${S.game.opp}${S.game.crawford ? ' C' : ''}`;
   $('side').innerHTML = `
     <div class="bar-top"><div class="title">Setup <span class="muted small">· ${gameTxt}</span></div>${fsBtn()}${posBtn('rec')}<button class="icon" onclick="openMenu()" aria-label="More">⋯</button>${posBtn('x')}</div>${posFromHtml()}
@@ -407,7 +434,6 @@ const CANON = {
   teal: ['Green', '#2a7d62'], turquoise: ['Green', '#2e9580'], green: ['Green', '#2f7d4a'], olive: ['Green', '#6b6b2f'], lime: ['Green', '#7cb342'],
   brown: ['Brown', '#7a4e2a'], grey: ['Grey', '#8e8e8a'], silver: ['Grey', '#c4c6c8'], charcoal: ['Black', '#3b3b3b'], black: ['Black', '#262626'],
 };
-const cap1 = (w) => w.charAt(0).toUpperCase() + w.slice(1);
 // The colour word in a description ("dark green" -> green, "off-white" -> white); '' if there is none.
 function colourKey(t) {
   const w = (String(t || '').toLowerCase().match(/[a-z]+/g) || []).map((x) => (x === 'gray' ? 'grey' : x));
@@ -449,7 +475,7 @@ function swapDirection() { S.mirror = !S.mirror; saveState(); render(); toast(`$
 const errBand = (e) => { const v = +Math.max(0, e).toFixed(3); return v >= 0.08 ? 'blunder' : v >= 0.02 ? 'error' : v > 0 ? 'close' : 'best'; };
 // The shown play's arrows and landing rings by its error (BG Play's convention): green the best play (or one equal to it
 // as shown), grey a close play (under 0.020), yellow an error (0.020 to 0.080), red a blunder (0.080 or more).
-const BAND_COLOUR = { best: ['#2e9e4f', '#0e3a1c'], close: ['#a4a4a4', '#3a3a3a'], error: ['#f2c230', '#5c4500'], blunder: ['#e0413a', '#5a0f0b'] };
+const BAND_COLOUR = Object.fromEntries(['best', 'close', 'error', 'blunder'].map((b) => [b, [`var(--arr-${b})`, `var(--arr-${b}-edge)`]]));      // the names in shared/style.css
 function arrowColour() {
   if (!S.preview || !S.res || S.res.kind !== 'checker' || !S.res.plays || !S.res.plays.length) return null;
   const L = ranked(), i = L.findIndex((p) => sameB(p.b, S.preview.after)); if (i < 0) return null;
@@ -462,7 +488,7 @@ function landRing() {
   const ac = arrowColour(); if (ac) return ac[0];     // the landing rings match the arrows
   const f = S.palette && (S.colorSwap ? S.palette.light.fill : S.palette.dark.fill), c = f && hexRgb(f);
   if (!c) return 'var(--good)';
-  const w = rgbWord(c); return w === 'Green' || w === 'Teal' ? '#e8871e' : 'var(--good)';
+  const w = rgbWord(c); return w === 'Green' || w === 'Teal' ? 'var(--arr-plain)' : 'var(--good)';
 }
 const darkName = () => (S.palette && S.palette.dark.name) || 'Blue', lightName = () => (S.palette && S.palette.light.name) || 'White';
 const meName = () => (S.colorSwap ? lightName() : darkName()), oppName = () => (S.colorSwap ? darkName() : lightName());
@@ -1080,21 +1106,21 @@ async function startRollout() {
   const r = S.res, g = S.pos.g, P = RO_PRESETS[S.roPreset], selName = r.kind === 'checker' ? (ranked()[S.sel] || {}).name : '';
   // (23 December 2026) `my` is read after the restart: restartPool raises gen, so with a busy pool every result was
   // dropped and the panel said "Rolling out" for ever. Anything else that raised gen meanwhile (the user left): no rollout.
-  let my = gen;
-  if (!pool || pool.busy()) { await restartPool(); if (engineState !== 'ready' || gen !== my + 1) return; my = gen; }
+  let my = gen; const away = rvRollGo(), jobR = away ? away.job : job;
+  if (!away && (!pool || pool.busy())) { await restartPool(); if (engineState !== 'ready' || gen !== my + 1) return; my = gen; }
   const t0 = performance.now(), had = r.rollout && r.rollout.done && r.rollout.preset === P.preset ? r.rollout : null;
-  r.rollout = { done: false, prog: {}, label: P.label, preset: P.preset, had };      // had: the rollout this one adds a play to (Cancel goes back to it)
+  r.rollout = { done: false, prog: {}, label: P.label, preset: P.preset, had, ...(away ? { away } : {}) };      // had: the rollout this one adds a play to (Cancel goes back to it)
   render();
   const tick = () => { if (my === gen) { const el = $('roProg'); if (el) { const v = Object.values(r.rollout.prog); const f = v.length ? v.reduce((a, b) => a + b, 0) / v.length : 0; el.style.width = (100 * f).toFixed(1) + '%'; } } };
   try {
     if (r.kind === 'checker') {
       const list = ranked(), four = list.slice(0, 4); const sel = list[S.sel]; if (sel && !four.includes(sel)) four.push(sel);
-      const pick = (RV.qx && RV.qx.rollout && RV.qx.rollout.plays ? list.filter((x) => RV.qx.rollout.plays.includes(x.name)) : four).filter((x) => !roDone(r, x));      // (rolled out already at this setting: the same figures, not run again)
-      await Promise.all(pick.map((x, i) => job({ cmd: 'rollPlay', post: x.b, preset: P.preset, n: P.n, seed: 1, g }, ([d, t]) => { r.rollout.prog[i] = d / t; tick(); })
+      const pick = (away && away.at ? list.filter((x) => away.at.includes(x.name)) : RV.qx && RV.qx.rollout && RV.qx.rollout.plays ? list.filter((x) => RV.qx.rollout.plays.includes(x.name)) : four).filter((x) => !roDone(r, x));      // (rolled out already at this setting: the same figures, not run again)
+      await Promise.all(pick.map((x, i) => jobR({ cmd: 'rollPlay', post: x.b, preset: P.preset, n: P.n, seed: 1, g }, ([d, t]) => { r.rollout.prog[i] = d / t; tick(); })
         .then((res) => { if (my !== gen) return; x.ref.ro = res; x.ref.roPreset = P.preset; r.rollout.prog[i] = 1; tick(); })));
     } else {
       const parts = (RV.qx && +RV.qx.parts) || Math.min(4, S.workers), per = Math.round(P.cubeN / parts / 36) * 36 || 36;
-      const out = await Promise.all(Array.from({ length: parts }, (_, i) => job({ cmd: 'rollCube', board: S.pos.board, preset: P.preset, n: per, seed: 1 + i * 7919, g }, ([d, t]) => { r.rollout.prog[i] = d / t; tick(); })));
+      const out = await Promise.all(Array.from({ length: parts }, (_, i) => jobR({ cmd: 'rollCube', board: S.pos.board, preset: P.preset, n: per, seed: 1 + i * 7919, g }, ([d, t]) => { r.rollout.prog[i] = d / t; tick(); })));
       if (my !== gen) return;
       const mean = (k) => out.reduce((a, o) => a + o[k], 0) / out.length, se = (k) => Math.sqrt(out.reduce((a, o) => a + o[k] * o[k], 0)) / out.length;
       const nd = mean('nd'), dt = mean('dt'), probs = [0, 1, 2, 3, 4].map((i) => out.reduce((a, o) => a + o.p[i], 0) / out.length);
@@ -1109,6 +1135,7 @@ async function startRollout() {
 }
 async function cancelRollout() { const r = S.res, had = (r.rollout && r.rollout.had) || null; r.rollout = had; if (!had && r.kind === 'checker') r.plays.forEach((p) => delete p.ro); await restartPool(); render(); }
 function rolloutBar() {
+  if (S.res.rollout.away) return rvRollBar(S.res.rollout.away);
   return `<div class="row" style="align-items:center"><div style="flex:3"><div class="small muted">Rolling out on this device…</div><div class="prog"><div id="roProg"></div></div></div><button style="flex:1" onclick="cancelRollout()">Cancel</button></div>`;
 }
 
@@ -1165,7 +1192,11 @@ async function rulesReady(both) { const [a, b] = rulesLoad(); return !!((await a
 const RULES_MISSING = 'The explanation rules didn\'t load (the connection may be weak), so Claude was not asked: try again.';
 if (RVX && RVX.explain) rulesLoad();             // at once: the first explanation needn't wait
 try { const CL = RVX && RVX.explain ? RVX.claude : null; if (CL && CL.use) CL.use('sample').then((f) => { sampleFn = f; }).catch(() => {}); } catch (e) {}
-function md(t) {
+// ---- shared/md.js: an explanation's text drawn as HTML. Change it in shared/md.js only, then: python3 tools/build.py --write
+// Paragraphs, bullets, headings, bold and italics, GitHub tables, links, roll grids. The text is escaped first: it is Claude's or a
+// review's, never markup. how: what a tile draws its own way: { li, hd: the patterns of a bullet (its text) and a heading (its #s, its
+// text), h: (number of #s) => the heading's level on the page, trim: paragraphs without the spaces around them }
+function mdDraw(t, how) {
   const esc = (x) => x.replace(/&/g, '&amp;').replace(/</g, '&lt;');
   // rolls such as 4-3 never break across lines
   const inl0 = (x) => esc(x).replace(/(^|[^\d])([1-6]-[1-6])(?!\d)/g, '$1<span class="nw">$2</span>').replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/(^|\s)\*(\S[^*]*?)\*(?=\s|$|[.,;:])/g, '$1<i>$2</i>');
@@ -1214,7 +1245,7 @@ function md(t) {
     return `<div class="rollgrid" style="margin:8px 0">${svg}<table class="rollgrid-legend" style="border-collapse:collapse;font-size:0.9em;margin-top:4px"><tbody>${leg}</tbody></table>`
       + `<div style="font-size:0.85em;opacity:0.8;margin-top:2px">Rows, top to bottom: ${G.rows.map((r) => X(`${r[1]}: ${r[0]}`)).join('; ')}. Columns, left to right: ${G.cols.map((c) => X(`${c[1]}: ${c[0]}`)).join('; ')}.</div></div>`;
   };
-  const lines = t.split('\n');
+  const lines = String(t || '').split('\n');
   let out = '', inList = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -1238,13 +1269,16 @@ function md(t) {
       i = j - 1; continue;
     }
     if (isSep(line) && /\|/.test(line)) continue;
-    const m = /^\s*[-*•]\s+(.*)/.exec(line), h = /^(#{1,3})\s+(.*)/.exec(line);
+    const m = how.li.exec(line), h = how.hd.exec(line);
     if (m) { if (!inList) { out += '<ul>'; inList = true; } out += `<li>${inl(m[1])}</li>`; continue; }
     if (inList) { out += '</ul>'; inList = false; }
-    if (h) out += `<h${h[1].length}>${inl(h[2])}</h${h[1].length}>`; else if (line.trim()) out += `<p>${inl(line)}</p>`;
+    const n = h && how.h(h[1].length);
+    if (h) out += `<h${n}>${inl(h[2])}</h${n}>`; else if (line.trim()) out += `<p>${inl(how.trim ? line.trim() : line)}</p>`;
   }
   return out + (inList ? '</ul>' : '');
 }
+// ---- end of shared/md.js
+function md(t) { return mdDraw(t, { li: /^\s*[-*•]\s+(.*)/, hd: /^(#{1,3})\s+(.*)/, h: (n) => n }); }
 function openRules() {
   $('menu').innerHTML = `<div class="md">${RULES ? md(RULES) : '<p>Rules file not loaded.</p>'}</div><div class="row" style="margin-top:10px"><button class="primary" onclick="closeOv()">Close</button></div>`;
   $('ovMenu').classList.add('open');
@@ -1483,9 +1517,6 @@ const bgRulesIf = (on) => (on ? `\n\n${BG_RULES}` : '');
 // The deep prompts start with the quick prompt: when the deep data carries the block, the quick prompt's copy is left
 // out, so the writer, the fact verifier and the revision read it once.
 function bgOnce(prompt, data) { return String(data || '').includes(BG_HEAD) ? prompt.replace(nameSwap(bgRulesIf(true)), '') : prompt; }
-function hp(b, s) { const out = []; for (let p = 1; p <= 6; p++) { const q = s > 0 ? p : 25 - p; if (b[q] * s >= 2) out.push(q); } return out.length ? out.join(',') : 'none'; }
-function anchorsOf(b, s) { const out = []; for (let p = 19; p <= 24; p++) { const q = s > 0 ? p : 25 - p; if (b[q] * s >= 2) out.push(q); } return out.length ? out.join(',') : 'none'; }
-function primeOf(b, s) { let best = 0, run = 0; for (let p = 1; p <= 24; p++) { if (b[p] * s >= 2) { run++; best = Math.max(best, run); } else run = 0; } return best; }
 // PRAT facts for one side; bb is the board from that side's view (+ = that side), pt maps its points to the board's numbering.
 function pratSide(bb, pt) {
   const made = (p) => bb[p] >= 2, list = (ps) => ps.length ? `${ps.length} (on point${ps.length > 1 ? 's' : ''} ${ps.map(pt).join(', ')})` : '0';
@@ -1628,37 +1659,6 @@ async function openExplain() {
   clearTimeout(waitT); clearTimeout(stopT);
   if (S.explain === mine) render();
 }
-function verifyPrompt(prompt, draft, o = {}) {
-  const cube = S.res && S.res.kind !== 'checker';
-  const format = o.deeper ? 'the format in item 6'
-    : cube ? 'the first line with the verdict; two to four bullets in the order of rule 1c.2 (cube access first when the data has it; the exact bear-off counts when they are given; with contact, a PRAT bullet and market losers as counts of rolls)'
-    : 'the first line with the cost; one table of the plays in the facts, best first; two to four why bullets, the first one the decisive count from the largest Why group';
-  return `${prompt}
-
-=====
-# Your task now: check the draft below before the player sees it
-The draft explanation was written from the data above. The board, the fact sheet and the engine data above are the only source of truth; the rules above say how it must be written. Check the draft line by line:
-1. Every number: blots, made points, checkers, pips, borne-off counts, rolls of 36 and which rolls they are, sequences of 1296, costs and margins. Recount from the board and the fact sheet. A number that isn't in the data and can't be counted from the board is an error.${cube ? '' : ' Check every table cell against the facts for that play.'}
-2. Every named point, play and roll matches the data, in the board's numbering (or White's own numbering where the draft says so).
-3. Every claim about who leads, who is the favourite, what White's reply does, or what happens after a roll is supported by the data. Shots are not hits: a count of rolls on which White hits must come from white_best_reply or the Why groups, a count of shots from shots. "Every roll", "all" and "always" need 36 of 36 in the data. Entering rolls are compared like with like (all in, some on the bar, dancing completely).
-4. The verdict: ${cube ? 'the first line gives the engine\'s verdict exactly. If the data marks the decision borderline, the draft says it\'s close and gives the case for each answer.' : 'the first line names the best play and the cost from the ranking. Under 0.010 it says the plays are practically equal; if the order changed between depths, it says a rollout could change it.'} A recurring theme named in the draft must fit the data.
-5. The writing rules: Blue and White, with a player's name in parentheses where the data gives it ("Blue (you)"), never a bare "you", "I" or "the opponent"; rolls as counts and game chances in coarse words, never percentages or decimals; ${format}; about ${o.words || 180} words${cube || o.deeper ? '' : ' plus the table'}; the last line starts "At the table:".${o.deeper ? `
-6. This is the deeper, project-style answer${o.q ? ` to the player's question "${o.q}"` : ''}. It follows "The project's analysis method" above (first line with the costs, one table of the top plays with costs and over-the-board facts, why bullets from the 3-ply Why section; for cube decisions the take point and the Cube section's groups), and it answers the question directly. Its numbers may come from the data, the deep pass and the tool results above; a number from none of them is an error. Check every cell of the table.` : ''}
-
-Fix each error with the smallest change and leave correct parts as they are; delete a claim the data can't support. Return only JSON, with no other text:
-{"errors":[{"claim":"the wrong statement, quoted","why":"what the data says","fix":"the corrected statement"}],"text":"the full corrected explanation in the same markdown format (the draft unchanged if there are no errors)"}
-
-# Draft
-${draft}`;
-}
-function parseCheck(raw) {
-  try {
-    const t = String(raw || ''), i = t.indexOf('{'), j = t.lastIndexOf('}');
-    const o = JSON.parse(t.slice(i, j + 1));
-    if (typeof o.text !== 'string' || !o.text.trim() || !Array.isArray(o.errors)) throw new Error('shape');
-    return { text: o.text, errors: o.errors.filter((e) => e && e.claim) };
-  } catch (e) { return { failed: true }; }
-}
 function checkFoot(c, retry = 'retryExplain()') {
   if (!c) return '';
   if (c.failed) return `<div class="xfoot close">Not fact-checked: the check didn't return a result. <button style="min-height:28px;margin-left:4px" onclick="${retry}">Try again</button></div>`;
@@ -1676,9 +1676,9 @@ function findPlay(name) {
   if (!p) throw new Error(`No play "${name}" in the ranking. Plays: ${list.slice(0, 12).map((x) => x.name).join('; ')}`);
   return p;
 }
-// Deeper analysis: the model the user analyses with in the project (Opus 5.5, high effort), named explicitly, for the
+// Deeper analysis: the model the user analyses with in the project (Opus 5.6, high effort), named explicitly, for the
 // answer and for its fact-check. If it can't answer here, the platform falls back to the most capable tier and says so.
-const DEEP_MODEL = { model: 'claude-opus-5-5', effort: 'high', modelTier: 'complex' };
+const DEEP_MODEL = { model: 'claude-opus-5-6', effort: 'high', modelTier: 'complex' };
 const QUICK_MODEL = { modelTier: 'default' };
 // The levels of a standard analysis (the user's decision, 2026-11-29; the method's "The levels"): the writer and the
 // fact verifier both run at the level's effort; there is no logic verifier. A page may ask for high at most.
@@ -1734,7 +1734,7 @@ const QUICK_TASK = `
 # Your task now: the quick explanation
 The player is waiting and reads this first; a full analysis can follow. Ignore the answer format and the length described above. Write three short lines and nothing else, at most 60 words in all, each starting with its bold label:
 **Verdict:** the best play or cube action, and what the one in question costs.
-**Why:** one line of sizes from the data: for a checker play, the size of each set of rolls that matters after each play, like with like (White's shots, then the rolls on which White's best reply really hits; Blue's point-making rolls; dances; return hits), the difference first, a single roll only as an example; for a cube decision, the one decisive count.
+**Why:** one line of sizes from the data: for a checker play, the size of each set of rolls that matters after each play, like with like (White's shots, then the rolls on which White's best reply really hits; Blue's point-making rolls; dances; return hits), the difference first, a single roll only as an example; a line that is as true of the other play is no reason: give what is left when the two are set against each other; for a cube decision, the one decisive count.
 **At the table:** one habit or count that would catch this next time.
 No table, no heading, no list of other plays. The ground rules above still hold: Blue and White (a name in parentheses where the data gives one), counts of rolls and never percentages, only numbers that are in the data, shots are not hits.`;
 // The project's one method for analysing a position (claude/position-analysis.md). rules.md and project-method.md are
@@ -1752,7 +1752,7 @@ const METHOD_VERSION = '2026-11-29.3';
 // `time` "21:09"), where, link (a review's), secs, by (the writer as recorded: "Opus 5.5, effort high"), effort (a
 // review's), check (the verifier's record), checks / tier / old (an engine explanation's), method, rules, engine (what
 // the analysis was built on), replaced ({ kind, at, method, rules }) }. Returns the lines: [{ k, t }], k names the line.
-const TILE_RULES = '2026-12-22.2', TILE_RULES_LABEL = 'the rules build: what the hit checker was doing, both sides of a cube decision, the gammons in crossovers, Blue’s cash after White’s reply, the roll grid always drawn, and the double-now-or-wait count also where a side is a turn from the end', TILE_RULES_AT = '2026-12-22T22:15:00Z';
+const TILE_RULES = '2026-12-25.1', TILE_RULES_LABEL = 'the swap test: a reason that is as true of the other play is cut, White’s reply groups are all shown and set against each other, and the cause is found by test where they cancel', TILE_RULES_AT = '2026-12-26T20:27:00Z';
 const STAMP_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const STAMP_KIND = { high: 'High', medium: 'Medium', quick: 'Quick explanation', review: 'Full game review', engine: 'Engine explanation', study: 'Reply study' };
 const STAMP_WAS = { high: 'the High', medium: 'the Medium', review: 'the full game review\'s section', engine: 'the engine explanation' };
@@ -1809,7 +1809,6 @@ function stampLines(s) {
   if (before) L.push({ k: 'before', t: `Written before the tile's current rules (${TILE_RULES}: ${TILE_RULES_LABEL}); New High would use them.` });
   return L;
 }
-const stampText = (s) => stampLines(s).map((l) => l.t).join('\n');
 // What a New Medium or High replaces, in the words of the notes over and under the buttons: "the kept High of 30 Nov 2026"
 const STAMP_KEPT = { high: 'High', medium: 'Medium', review: 'full game review section', engine: 'engine explanation' };
 const stampOver = (w) => `the kept ${STAMP_KEPT[w && w.kind] || 'analysis'}${w && stampDay(w.at) ? ` of ${stampDay(w.at)}` : ''}`;
@@ -1849,9 +1848,9 @@ const xStampOf = (d) => (d.kept ? rvKeptStamp(d) : deepStamp(d));
 const packetStamp = (s) => `Stamp: ${stampLines(s).map((l) => l.t).join(' | ')}`;
 function whoAnswered(r, asked) {
   if (!r) return '';
-  if (asked.model && r.modelApplied === asked.model) return `Opus 5.5, effort ${asked.effort}`;
+  if (asked.model && r.modelApplied === asked.model) return `Opus 5.6, effort ${asked.effort}`;
   const tier = { complex: 'the most capable tier', default: 'the everyday tier', quick: 'the quick tier' }[r.modelTierApplied] || r.modelTierApplied || 'the platform\'s choice';
-  return asked.model ? `${tier} (Opus 5.5 wasn't available)` : tier;
+  return asked.model ? `${tier} (Opus 5.6 wasn't available)` : tier;
 }
 // The `variants` tool (2026-12-02): what-if positions that differ from the position after one play of the ranking only
 // in where some checkers stand, each valued with White on roll at VARIANTS_PLY (the worker's cube evaluation of the
@@ -1973,9 +1972,25 @@ function causeHidden(why, o) {
   const h = String(top.group || '').split(' | ');
   return h.length === 2 && h[0] === h[1] && top.part_of_gap != null && top.part_of_gap >= CASE_PART;
 }
+// (25 December 2026, the swap test; rules/cards/swap.md) the same case when the groups cancel: those that favour the worse
+// play add up to half the gap or more, so no list of White's rolls is what separates the plays. The part they give back, or 0.
+const CANCEL_PART = 0.5;
+function groupsCancel(why, o) {
+  o = o || {};
+  if (o.cube || o.bookOpening || !why || why.gap_3ply == null || Math.abs(why.gap_3ply) < GAP_MIN || !Array.isArray(why.groups)) return 0;
+  const back = why.groups.reduce((s, gr) => s + (gr.share * why.gap_3ply < 0 ? Math.abs(gr.share) : 0), 0) / Math.abs(why.gap_3ply);
+  return back >= CANCEL_PART ? back : 0;
+}
+function cancelText(best, other, back) {
+  return `# This position is the case "When the tables don't show the cause": the groups cancel
+Some of White's rolls play better after ${other}, others after ${best}: the groups that favour ${other} give back ${back.toFixed(2)} of the gap. So neither side's list of rolls says why ${best} is better than ${other}. Follow that special rule. Before you write:
+1. Set the groups against each other and see what is left.
+2. Find what makes the difference with \`variants\`. The one-sided test first (\`after\` ${other}, no \`versus\`): change one thing at a time that the plays leave standing differently (one checker or one point, of either side), and see which single change brings Blue's equity back to where ${best} has it. Then the other way round (\`after\` ${best}): the change that costs as much. Then say what that checker or point does where it stands that it doesn't do in the other place.
+3. Call \`reasons\` once with each reason you will give, its basis, and the same sentence written for the other play (the swap test). Write only reasons it accepts.`;
+}
 function caseText(best, other) {
   return `# This position is the case "When the tables don't show the cause"
-White's replies do the same thing after both plays, so the tables above don't say why ${best} is better than ${other}. Follow that special rule. Before you write: find the cause with \`variants\`; test every difference on the board you mean to give as a reason with the gap test (\`variants\` with \`versus\`); then call \`reasons\` once with each reason you will give under "Why ${best} wins" and its basis. Write only reasons it accepts. A count you made from the board that wasn't tested may be named as a difference, with the words that it wasn't tested, never as the reason.`;
+White's replies do the same thing after both plays, so the tables above don't say why ${best} is better than ${other}. Follow that special rule. Before you write: find the cause with \`variants\`; test every difference on the board you mean to give as a reason with the gap test (\`variants\` with \`versus\`); then call \`reasons\` once with each reason you will give, its basis, and the same sentence written for the other play (the swap test). Write only reasons it accepts. A count you made from the board that wasn't tested may be named as a difference, with the words that it wasn't tested, never as the reason.`;
 }
 // The plain call's pair: when `after` is one of the two plays the deep pass compares, the other one.
 function gapPair(after) {
@@ -2014,21 +2029,23 @@ async function variantsExec(input, g, log) {
   return res;
 }
 // The writer's declaration of its reasons, checked against this step's tests (log.gaps). Kept on the answer (d.declared).
-const REASON_BASES = ['table', 'test', 'none'];
+const REASON_BASES = ['table', 'test', 'none'], SWAP_WORDS = ['yes', 'no', 'true', 'false'];
 function reasonsCheck(list, log, d) {
-  if (!Array.isArray(list) || list.length < 1 || list.length > 6) throw new Error('reasons: give a list of 1 to 6 reasons, each {reason, basis, source}');
+  if (!Array.isArray(list) || list.length < 1 || list.length > 6) throw new Error('reasons: give a list of 1 to 6 reasons, each {reason, basis, source, swapped, swapped_true}');
   const bad = [];
   list.forEach((e, i) => {
     const b = String((e && e.basis) || '').trim().toLowerCase(), say = `reason ${i + 1}${e && e.reason ? ` ("${String(e.reason).slice(0, 60)}")` : ''}`;
     if (!e || !String(e.reason || '').trim()) bad.push(`${say}: the reason is empty`);
     if (!REASON_BASES.includes(b)) bad.push(`${say}: basis must be "table", "test" or "none" (got "${e && e.basis}")`);
+    else if (!String((e && e.swapped) || '').trim() || !SWAP_WORDS.includes(String(e.swapped_true == null ? '' : e.swapped_true).trim().toLowerCase())) bad.push(`${say}: give in swapped the same sentence written for the other play, with its own rolls and points, and in swapped_true "yes" or "no": is that sentence true as well?`);
     else if (b === 'table' && !String((e && e.source) || '').trim()) bad.push(`${say}: for basis "table" give in source the Why group or the table count it comes from`);
   });
   if (bad.length) throw new Error(bad.join('; ') + '. Nothing was declared: fix these and call again.');
   const tests = new Map(); for (const x of log.gaps || []) tests.set(gapLabel(x.label), x);        // a label run more than once: the last run counts
   const f3 = (x) => (x == null ? '?' : x.toFixed(3)), f2 = (x) => (x == null ? '?' : x.toFixed(2));
   const rows = list.map((e) => {
-    const basis = String(e.basis).trim().toLowerCase(), source = String(e.source == null ? '' : e.source), row = { reason: String(e.reason), basis, source };
+    const basis = String(e.basis).trim().toLowerCase(), source = String(e.source == null ? '' : e.source), row = { reason: String(e.reason), basis, source, swapped: String(e.swapped) };
+    if (['yes', 'true'].includes(String(e.swapped_true).trim().toLowerCase())) return { ...row, status: 'rejected', message: 'the swapped sentence is true as well, so this describes both plays and explains nothing: leave it out, or give only what is left when one side is set against the other, and what a test shows makes it' };
     if (basis === 'table') return { ...row, status: 'ok', message: "taken as a count from the engine's tables; the fact verifier checks it there" };
     if (basis === 'none') return { ...row, status: 'rejected', message: "not tested. If one small change takes this difference away, test it now (variants with versus) and declare again; otherwise don't give it as a reason: it may be named as a difference, with the words that it wasn't tested" };
     const t = tests.get(gapLabel(source));
@@ -2051,12 +2068,14 @@ function reasonsCheck(list, log, d) {
       : 'Leave out each reason marked no_test or rejected, or test it now with variants and versus and call reasons again (a later call replaces this declaration); then write giving only the accepted reasons.' };
 }
 function reasonsTool(T, log, d) {
-  return T('reasons', 'Declare the reasons you will give for why one play is better (in the summary and the bullets), each with its basis, before you write; the page checks each against the tests run in this step and the fact verifier sees the result. basis "table": a Why group or a count from the engine\'s tables (source: which group or count); "test": a variant valued in this step by `variants` (source: its label exactly); "none": anything else, such as a count you made from the board (source may be empty). Each reason gets a status: ok; part (say that it is part of the gap); no_test or rejected (don\'t give it as a reason). Give only the reasons it accepts. A later call replaces the earlier declaration.',
+  return T('reasons', 'Declare, before you write, the reasons you will give for why one play is better, each with its basis; the page checks each against this step\'s tests and the fact verifier sees the result. basis "table": a Why group or a count from the engine\'s tables (source: which); "test": a variant valued in this step by `variants` (source: its label exactly); "none": anything else, such as a count you made from the board. swapped: the same sentence written for the other play; if that is true too, the reason explains nothing. Each reason gets a status: ok; part (say that it is part of the gap); no_test or rejected (don\'t give it as a reason). Give only the reasons it accepts. A later call replaces the earlier declaration.',
     { reasons: { type: 'array', minItems: 1, maxItems: 6, description: 'the reasons you will give, 1 to 6',
-      items: { type: 'object', required: ['reason', 'basis', 'source'], properties: {
+      items: { type: 'object', required: ['reason', 'basis', 'source', 'swapped', 'swapped_true'], properties: {
         reason: { type: 'string', description: 'the reason in a few words' },
         basis: { type: 'string', description: 'the text "table", "test" or "none"' },
-        source: { type: 'string', description: 'for "table": the Why group or table count it comes from; for "test": the label of the variant valued by variants in this step; for "none": may be empty' } } } } },
+        source: { type: 'string', description: 'for "table": the Why group or table count it comes from; for "test": the label of the variant valued by variants in this step; for "none": may be empty' },
+        swapped: { type: 'string', description: 'the same sentence written for the other play, with that play\'s own rolls and points' },
+        swapped_true: { type: 'string', description: 'is the swapped sentence true as well? "yes" or "no"' } } } } },
     async ({ reasons }) => reasonsCheck(reasons, log, d));
 }
 // The code check's notes on the declaration (only in the case), and the summary kept on the check, the answer and the timing record.
@@ -2071,6 +2090,7 @@ function reasonNotes(d) {
   if (d.declared.accepted) return [];
   return d.declared.reasons.filter((x) => x.status === 'no_test' || x.status === 'rejected').map((x) => `Declared reason '${x.reason}' (${x.basis}): ${x.status}. It may not be given as a reason unless a gap test supports it.`);
 }
+const SWAP_FACT = "The swap test: write each reason the analysis gives again for the other play, with that play's own rolls and points, and check that version against the data. If it is true as well (both plays keep White out with as many rolls, say, and each has its own list of rolls that now play well for White), the sentence describes both plays and explains nothing: report it as \"unsupported\", give the swapped sentence as the evidence, and as the fix leave it out, or give only the difference between the two sides and what the tests show makes it. Do the same where a Why group is given as the reason and groups that favour the other play give half of it or more back without the text setting one against the other.";
 const GAP_FACT = "List every reason the analysis gives for why one play is better. A reason must be a Why group or a count from the engine's tables above, or have a test behind it. A count the writer made from the board (which numbers get out from a point, how many points are open to land on) is a difference between the plays, not a reason. If such a count is given as a reason and the writer's tests below hold no test of it, run the test yourself in one call: `variants` with `versus`, with the one small change that takes that difference away (a point or a checker of either side moved; the same change is made after both plays). If less than a quarter of the gap goes, report the reason as \"unsupported\", give the gap before and after as the evidence, and as the fix leave the reason out or say that it was tested and the gap stayed. If no small change takes the difference away, report it as \"unsupported\" and say it could not be tested. A difference that is only named, with the words that it wasn't tested, is not a reason: leave it.";
 function reasonsBlock(d) {
   const f3 = (x) => (x == null ? 'null' : x.toFixed(3)), f2 = (x) => (x == null ? 'null' : x.toFixed(2)), dc = d && d.declared, gs = (d && d.gaps) || [];
@@ -2184,15 +2204,16 @@ function isOpening(b) {
   return pips(b)[1] >= 167 - 24;            // Blue still on the starting position, White at most one roll in: turn 1 or 2
 }
 // ------------------------------------------------------------- pay now or pay later (S5, P2; the user's decisions of 9 December 2026)
-// The trigger: the code test of claude/pay-now-or-later-2026-12-01.md, exactly (decision 1). Pure: boards and shot counts
-// in, no engine and nothing of the page, so the Blunder Quiz (quiz.js themeOf) can carry a copy: keep the two in step.
-// Boards are Blue's (the side on roll; [0] White's bar, [25] Blue's bar, + Blue, - White); `before` is the board before
-// the roll, a and b the boards after the two compared plays, shotsA and shotsB White's rolls of 36 that could hit a Blue
-// blot after each. The two plays fit when
-//   - one leaves no shot, and the other pays now: it leaves a shot and gives up a point on Blue's 7 point or higher
-//     (2 or more Blue checkers there before the roll, fewer after) or moves a lone checker from Blue's 13 point or
+// ---- shared/paynow.js: pay now or pay later, the test. Change it in shared/paynow.js only, then: python3 tools/build.py --write
+// The code test of claude/pay-now-or-later-2026-12-01.md, exactly (the user's decision 1 of 9 December 2026). Pure: boards and shot
+// counts in, no engine and nothing of the page: the analyzer's trigger and the Blunder Quiz's theme (quiz.js themeOf) carry it.
+// Boards are the side on roll's (Blue, or you): [0] the other side's bar, [25] its own, + its own, - the other side's; `before` is the
+// board before the roll, a and b the boards after the two compared plays, shotsA and shotsB the other side's rolls of 36 that could
+// hit a blot after each. The two plays fit when
+//   - one leaves no shot, and the other pays now: it leaves a shot and gives up a point on the 7 point or higher
+//     (2 or more checkers there before the roll, fewer after) or moves a lone checker from the 13 point or
 //     higher (1 there before, none after);
-//   - Blue leads the race after the roll: Blue's pip count is below White's after each of the two plays;
+//   - the side on roll leads the race after the roll: its pip count is below the other's after each of the two plays;
 //   - contact remains after each play (the tile's addition: the code test's three races are out).
 // Not an opening and not a cube decision: the caller's part. Returns null, or { wait, pay }: 0 for a, 1 for b.
 function payNowFits(before, a, b, shotsA, shotsB) {
@@ -2209,10 +2230,10 @@ function payNowFits(before, a, b, shotsA, shotsB) {
   if (shotsB === 0 && pays(a, shotsA)) return { wait: 1, pay: 0 };
   return null;
 }
+// ---- end of shared/paynow.js
 // The rule's text (tests/analyzer/later/tile_paynow_block.md, word for word), added once, after the test's figures, only
 // to the deep data of a position where the test ran; nothing in rules/ (decision 3).
 const PN_RULES = "# Pay now or pay later: the rule (it applies to this position: the test above ran because the two compared plays fit it)\n- **Pay now or pay later** (the user's rule, 2026-12-01: \"Explanations should analyze the position to see if it fits a pay now or later theme, and consider that in replies\"). The two compared plays fit when one takes a risk this turn that the other avoids (it leaves a shot, or gives up an anchor or a point that keeps its checkers safe: it pays now) and the safe side can't wait for ever, because its spare moves run out. Name the theme in the summary and answer these questions in this order, each with its count from the section \"Pay now or pay later\" above; they are the bullets, after the summary, one bullet a question, each opening with its bold label below or that label turned into its answer (\"**Blue pays later, not now**\"), and the analysis may run to about 400 words (about 450 to 500 where the structure table is in the data):\n  1. **The price now:** the shots, the rolls on which the best reply hits, hits two, or makes a point on a blot (part 1 and the Why section).\n  2. **Must Blue pay later, and when?** The rolls Blue can still play safely and the rolls that get away with no shot (part 2); next turn, the sequences in which Blue's best play gives the point up and the shots it then leaves (part 3).\n  3. **Whose game is getting better?** The home points of each side next turn (part 3), whether the safe play builds or only buries checkers, and White's spare moves: the replies that give up a point, leave a blot or take a checker off its anchor.\n  4. **The boards when the hit comes:** each side's home points now (part 1) and at a later hit (part 4).\n  5. **The race and the cube:** the lead after the roll; with the cube in the centre, paying now wins only the one point a safe play could also win.\n- **The playouts are the engine's own play, not counts a player can make.** They go in one sentence, after the counts, introduced as \"in the engine's playouts\", as games of 100 and never as rolls.\n- **The three premises of waiting are tested one by one**, whether or not the player named them, each with its line in the section above: who gives up the point first (part 4's \"still holds its anchor at that moment\"); White's board when the first hit comes (part 4's \"White has 3 or more home points\"); White's spare moves (part 3's \"a checker leaves its anchor on\"). Say which hold, with the figure, and then why the verdict follows from them or doesn't. After the five, the bullet on why <the play in question> is tempting states the reasoning for paying now (or later) in the player's own terms, and the sentence after it answers that reasoning.\n- **The questions take the place of the Why bullets only:** the table, the bullet on why <the play in question> is tempting, \"At the table\" and the confidence line stay.\n- **\"At the table\"** turns the questions into a habit: the shots now, the rolls that get away free next turn, whose spare moves run out first, the two boards.\n- **Reading the section:** every point is numbered from Blue's side, except White's replies in part 3, which are in White's own numbering. Parts 1 to 3 are counts of 36 and of 1,296 sequences (White's roll, then Blue's). Part 4 is playouts: \"61 of 100\" is 61 games, not rolls; \"the first hit\" is the first time any Blue checker is hit in a game. \"Gives up point 20\" includes moving both checkers to another point together (2-2 played 20/18(2) moves the anchor; it is not a run home).";
-const PN_HEAD = PN_RULES.slice(0, PN_RULES.indexOf('\n'));
 let PN_GAMES = 100;
 // The longest the step waits for its extra copies to start (counted from the step's start; they began starting during
 // the Why step). A copy starts in about 1-3 s (the sizing's estimate, not measured on the user's devices); 20 s is many
@@ -2383,7 +2404,6 @@ async function payNowStep(x, step, fit, best, cmp, rows3, factsOf, burst, g) {
 let NT_PART = 0.8;          // (let: a test may move it)
 const nextTurnFits = (why) => !!(why && Array.isArray(why.groups) && why.groups.some((gr) => gr.group === 'no hit | no hit' && gr.part_of_gap != null && gr.part_of_gap >= NT_PART));
 const NT_RULES = "# Reading the next-turn table (it is in the data because White's quiet rolls carry the gap)\n- **The next-turn table** gives Blue's next roll after each of the two compared plays, with White's checkers where they are. For each of Blue's rolls it takes the engine's best play at 3-ply, the shots that play leaves and the points it gives up, the safe plays (no White roll can hit afterwards) and the plays that make a new point. For each play, in rolls of 36: the best play leaves a shot; the best play gives up a point; a safe play exists; a safe play that gives up no point; a new point can be made; a new point without giving one up. White does move in between: write \"with White's checkers where they are\" beside a count taken from it, and take what White's replies do from the Why section as before.";
-const NT_HEAD = NT_RULES.slice(0, NT_RULES.indexOf('\n'));
 // (step 7.3a, K28) the share of the gap in words, never the raw figure
 function ntPartWords(part) {
   if (part >= 1.05) return 'carries more than the whole gap (the other groups favour the other play by the difference)';
@@ -2653,7 +2673,6 @@ function tpRowExtras(after, row) {
 }
 const tpLead = (x) => { const [m, o] = pips(x); return o - m; };
 const tpRolls = (rows, f) => { const ks = Object.keys(rows).filter((k) => f(rows[k], k)); return { n: ks.reduce((s, k) => s + rows[k].w, 0), rolls: ks }; };
-const tpKeyWords = (ps) => ps.map((q) => (q === 7 ? 'its bar point' : q > 12 ? `an anchor on Blue's ${25 - q} point` : `its ${q} point`)).join(' and ');
 // Rule 1's facts: the threats after the quiet play and the return hits after the hit (from the 3-ply reply rows), the
 // tempo test (3 positions, White on roll, variants' values), the back-checker shape over White's 36 replies.
 async function tempoFacts(pre, H, Q, rowsH, rowsQ, g) {
@@ -3743,16 +3762,16 @@ async function deepEnginePass(x, step) {
     x.deepEngine += dec.some((d) => d && d.error) ? '; the decline test failed' : dec.some(Boolean) ? '; the back game in prospect (the decline test)' : '; the back game in prospect';
   }
   if (x.stepsOff) x.deepEngine += `; ${[off.p2 ? 'the pay-now test' : '', off.n2 ? 'the next-turn table' : ''].filter(Boolean).join(' and ')} switched off on the screen`;
-  const hidden = causeHidden(why, { bookOpening: !!(r.book && opening) });
-  x.deepCase = { hidden, best: best.name, other: cmp ? cmp.name : null, top: why && why.groups && why.groups.length ? { group: why.groups[0].group, part_of_gap: why.groups[0].part_of_gap } : null };
+  const bookOp = { bookOpening: !!(r.book && opening) }, same = causeHidden(why, bookOp), back = same ? 0 : groupsCancel(why, bookOp), hidden = same || back > 0;
+  x.deepCase = { hidden, ...(back ? { cancel: +back.toFixed(2) } : {}), best: best.name, other: cmp ? cmp.name : null, top: why && why.groups && why.groups.length ? { group: why.groups[0].group, part_of_gap: why.groups[0].part_of_gap } : null };
   return `# Deep pass (the project's deep pass for a checker play, computed on the phone with the same engine)
 ${roLine}
 Ranking (cost = equity behind the best; rolled-out plays are compared with rolled-out plays):
 ${lines.join('\n')}
 ${opening ? '' : `Changes from the ${before[0].book ? 'stored 3-ply' : '4-ply'} ranking: ${changes.length ? changes.join('; ') : 'none of the costs moved by 0.005 or more'}.`}${bookPromptText()}${ties.length ? `\nWithin 0.01 of the best after the rollout: ${ties.join('; ')} (too close to separate at truncated3; a full rollout could).` : ''}
 ${why ? `\n# Why section at 3-ply: ${best.name} (best) against ${cmp.name}
-White's best reply to each of its 21 rolls after each play (each reply chosen at 3-ply among White's leading replies: the 8 best at 1-ply, within 0.16 of the best, or the 16 within 0.32 where the 3-ply values move those far apart; the project's toolkit chooses the same way), grouped by what it does after ${best.name} | after ${cmp.name}; 'share' adds up to the 3-ply gap (${why.gap_3ply}); negative favours ${best.name}; favours = the play the group favours; part_of_gap = the share divided by the whole gap (above 1 when other groups pull the other way). White's replies use the board's numbering.
-${JSON.stringify(why)}${hidden ? `\n\n${caseText(best.name, cmp.name)}` : ''}` : ''}
+White's best reply to each of its 21 rolls after each play (each reply chosen at 3-ply among White's leading replies: the 8 best at 1-ply, within 0.16 of the best, or the 16 within 0.32 where the 3-ply values move those far apart; the project's toolkit chooses the same way), grouped by what it does after ${best.name} | after ${cmp.name}; 'share' adds up to the 3-ply gap (${why.gap_3ply}); negative favours ${best.name}; favours = the play the group favours; part_of_gap = the share divided by the whole gap (above 1 when other groups pull the other way). White's replies use the board's numbering. Every group is listed, the five largest with example rolls.
+${JSON.stringify(why)}${same ? `\n\n${caseText(best.name, cmp.name)}` : back ? `\n\n${cancelText(best.name, cmp.name, back)}` : ''}` : ''}
 \n# Facts after each of the top plays (play_changes: points made and given up, White checkers hit; blots and White's shots at them in rolls of 36; white_best_reply (given for the best play and the play compared with it; for another play, call play_facts): the rolls on which White's best reply, chosen at 3-ply, actually hits, hits two, or dances; white_entering when White is on the bar; points, primes, anchors, pips, next-roll point making, bear-off counts)
 ${after.slice(0, 5).map((p, i) => `${p.name}: ${JSON.stringify(facts[i])}`).join('\n')}${scBlock}${tbBlock}${aceBlock}${gtBlock}${gmBlock}${hrBlock}${ccBlock}${bpBlock}${pnText}${ntText}${bgRulesIf(facts.slice(0, 5).some((f) => f && f.back_game))}`;
 }
@@ -3809,8 +3828,8 @@ Write the answer the project would write after its deep pass,`} following "The p
 ${cube ? `- The summary, first, in two lines at most: the cube verdict for both sides, what the wrong actions cost, and why the wrong action loses more, by its mechanism.
 - Then 3-5 bullets, each opening with a bold label that is a short claim, not a topic word ("**Blue's 11 market losers end White's take**", not "**Market losers**"): read alone, in order, the labels give the argument, and they follow from the summary. The reasons only from what can be seen over the board, with the tools in the order of rule 1c.2: what surprises first (cube access); exact bear-off counts; a PRAT bullet when contact remains; the Cube section's top groups as rolls Blue and White can count; market losers as rolls, or cash or play on when Blue is past the take; the holding-game rules; the score. Never a take point or a winning chance. If the data marks it borderline, the case for each answer.
 - Then the engine's cube table, as a markdown table (a header row, a separator row of dashes, one row per action): no double, double/take, double/pass, each with its equity and what it costs against the best action, from the data. No win or gammon percentage columns.`
-  : `- The summary, first, in two lines at most: the best play, what the play in question costs (from the rolled-out ranking), and the insight ("the blot on the 7 opens an escape route through Blue's prime that the blot on the 2 does not").
-- Then 3-5 bullets, each opening with a bold label that is a short claim, not a topic word ("**White's best reply hits on 29 of 36**", not "**Shots**"; never a label that only names a step, such as "the test", "the decisive group" or "the trade-off"): read alone, in order, the labels give the argument, and they follow from the summary. The bullets carry, from the 3-ply Why section's top groups and the gap tests, in table terms, the decisive count first: sets before rolls, for each play the size of each set of rolls that matters, like with like (White's shots, then the rolls on which White's best reply really hits; Blue's point-making rolls; dances; return hits), the difference first, a single roll named only as an example; then the largest group's rolls (high die first), what White does with them after each play, and what follows; then the trade-off in plain words. When the next-turn table is in the data, use it to say what a point kept or given up is worth to Blue's own later rolls (checkers to play awkward numbers from, places to land, spares), not only what it blocks, with the rolls. A count of rolls on which White hits is about White's best reply, not about shots: say which one each count is. A gap test's result goes into the bullet it supports, as that bullet's claim. A raw count that favours the worse play gets a bullet on why it misleads ("**The shot count favours 7/2, but misleads**"). Never drop for length a finding that carries part of the gap (a Why group's share, the next-turn table, a gap test) or a clear difference in Blue's point-making rolls next turn.
+  : `- The summary, first, in two lines at most: the best play, what the play in question costs (from the rolled-out ranking), and the insight, which must not be true of the other play as well ("the blot on the 7 opens an escape route through Blue's prime that the blot on the 2 does not").
+- Then 2-5 bullets, only as many as explain (every reason passes the swap test, section 1a: written for the other play, with its own rolls and points, it is no longer true; one that fails is cut, not replaced), each opening with a bold label that is a short claim, not a topic word ("**White's best reply hits on 29 of 36**", not "**Shots**"; never a label that only names a step, such as "the test", "the decisive group" or "the trade-off"): read alone, in order, the labels give the argument, and they follow from the summary. The bullets carry, from the 3-ply Why section's top groups and the gap tests, in table terms, the decisive count first: sets before rolls, for each play the size of each set of rolls that matters, like with like (White's shots, then the rolls on which White's best reply really hits; Blue's point-making rolls; dances; return hits), the difference first, a single roll named only as an example; then the largest group's rolls (high die first), what White does with them after each play, and what follows; where groups that favour the other play give much of that back, only what is left when the two are set against each other, and what makes it; then the trade-off in plain words. When the next-turn table is in the data, use it to say what a point kept or given up is worth to Blue's own later rolls (checkers to play awkward numbers from, places to land, spares), not only what it blocks, with the rolls. A count of rolls on which White hits is about White's best reply, not about shots: say which one each count is. A gap test's result goes into the bullet it supports, as that bullet's claim. A raw count that favours the worse play gets a bullet on why it misleads ("**The shot count favours 7/2, but misleads**"). Other differences that a test ruled out share one short bullet or stay out. Never drop for length a finding that carries part of the gap (a Why group's share, the next-turn table, a gap test) or a clear difference in Blue's point-making rolls next turn.
 - Then one bullet on why <the play in question> is tempting, when it is not the best play, its label naming the attraction: its real attraction in one or two sentences. State the reason by its own mechanism (a 6 played from the bar point is not a 6 landing on it); when the player has given the reason, use the player's words. The sentence that follows must answer that reason, not another one.
 - Then one table of the top 3-5 plays, as a markdown table (a header row, a separator row of dashes, one row per play, cells split by |; keep cells short): cost, and facts a player can see over the board (rolls that hit, blots, points made or given up, anchors, pips when they matter). No win or gammon percentage columns.`}
 - ${q ? 'Answer the player\'s question directly, and test their reasoning against the groups: say which parts hold and which don\'t, with the rolls that show it.' : 'Explain the whole decision: this answer stands on its own.'}
@@ -3871,7 +3890,7 @@ async function copyMaxEffort() {
   try { await navigator.clipboard.writeText(text); ok = true; } catch (e) {
     try { const ta = document.createElement('textarea'); ta.value = text; ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0'; document.body.appendChild(ta); ta.focus(); ta.select(); ok = document.execCommand('copy'); ta.remove(); } catch (e2) { ok = false; }
   }
-  if (ok) { x.asking = false; render(); toast('Copied: paste it into a new chat in the Backgammon Analysis project, with Opus 5.5 at Max effort'); return; }
+  if (ok) { x.asking = false; render(); toast('Copied: paste it into a new chat in the Backgammon Analysis project, with Opus 5.6 at Max effort'); return; }
   // Copying blocked here: show the text to copy by hand.
   $('impSheet').innerHTML = `<h3>Copy for Max effort</h3><div class="small" style="margin-bottom:6px">Copying was blocked here. Tap Select all, then copy.</div>
     <textarea id="maxTxt" readonly style="width:100%;height:55vh;font:12px/1.35 ui-monospace,monospace;border:1px solid var(--line);border-radius:8px;padding:6px;background:var(--panel);color:inherit">${esc(text)}</textarea>
@@ -4050,7 +4069,7 @@ function factPrompt(base, draft, lint, vars, d) {
 
 =====
 # Your task now: verify the facts of the analysis below. Do not rewrite it.
-The board, the fact sheet, the engine data, the deep pass and the tool results above are the only source of truth, and you have the engine tools to test a claim the tables don't cover. ${deepWins()}For every checkable statement in the analysis (each number, count of rolls, list of rolls, named point, blot, play, reply, each "hits", "makes", "enters", "dances", each fraction such as "about four fifths", each table cell), find it in the data or test it with a tool. A count of rolls on which a reply hits must come from white_best_reply, the Why groups or a tool, not from shots. The size given for a set of rolls (shots, hits, point-making rolls, dances, return hits) must match the data for the play it is given for. "Every roll", "all" and "always" need 36 of 36 in the data.${String(base).includes(GAMMON_RULES.slice(0, GAMMON_RULES.indexOf('\n'))) ? ' ' + GT_FACT : ''}${String(base).includes(GAMMONS_RULES.slice(0, GAMMONS_RULES.indexOf('\n'))) ? ' ' + GAMMONS_FACT : ''}${String(base).includes(CASHCOUNT_RULES.slice(0, CASHCOUNT_RULES.indexOf('\n'))) ? ' ' + CASHCOUNT_FACT : ''}${String(base).includes(HITROLE_RULES.slice(0, HITROLE_RULES.indexOf('\n'))) ? ' ' + HITROLE_FACT : ''}${vars ? ' Where the analysis rests on a variants test, call \`variants\` once with the same variants and check the figures and the conclusion drawn from them.\n' + GAP_FACT : ''}${lint.length ? `\nA code check flagged these: confirm or clear each.\n${lint.map((l) => '- ' + l).join('\n')}` : ''}
+The board, the fact sheet, the engine data, the deep pass and the tool results above are the only source of truth, and you have the engine tools to test a claim the tables don't cover. ${deepWins()}For every checkable statement in the analysis (each number, count of rolls, list of rolls, named point, blot, play, reply, each "hits", "makes", "enters", "dances", each fraction such as "about four fifths", each table cell), find it in the data or test it with a tool. A count of rolls on which a reply hits must come from white_best_reply, the Why groups or a tool, not from shots. The size given for a set of rolls (shots, hits, point-making rolls, dances, return hits) must match the data for the play it is given for. "Every roll", "all" and "always" need 36 of 36 in the data.${String(base).includes(GAMMON_RULES.slice(0, GAMMON_RULES.indexOf('\n'))) ? ' ' + GT_FACT : ''}${String(base).includes(GAMMONS_RULES.slice(0, GAMMONS_RULES.indexOf('\n'))) ? ' ' + GAMMONS_FACT : ''}${String(base).includes(CASHCOUNT_RULES.slice(0, CASHCOUNT_RULES.indexOf('\n'))) ? ' ' + CASHCOUNT_FACT : ''}${String(base).includes(HITROLE_RULES.slice(0, HITROLE_RULES.indexOf('\n'))) ? ' ' + HITROLE_FACT : ''}${vars ? ' Where the analysis rests on a variants test, call \`variants\` once with the same variants and check the figures and the conclusion drawn from them.\n' + GAP_FACT : ''}${S.res && S.res.kind === 'checker' ? '\n' + SWAP_FACT : ''}${lint.length ? `\nA code check flagged these: confirm or clear each.\n${lint.map((l) => '- ' + l).join('\n')}` : ''}
 Return only JSON, with no other text: {"checked": the number of statements you checked, "problems": [{"claim": "the words quoted", "verdict": "wrong" or "unsupported", "evidence": "what the data or the tool says", "fix": "the corrected words"}]}. An empty problems list means every statement holds.
 
 # Analysis
@@ -4109,15 +4128,6 @@ async function verifyDeep(base, d, q, ctrl, step, live) {
   if (text.length > 80) { d.text = text; out.revised = true; }
   out.lintLeft = lintText(d.text, base).filter((l) => !l.startsWith('CHECK: ')).length;
   return out;
-}
-function verifyFoot(c, retry) {
-  if (!c || c.v !== 2) return checkFoot(c, retry);
-  const part = [];
-  part.push(c.factsFailed ? 'the fact verifier gave no result' : `${c.n} statement${c.n === 1 ? '' : 's'} checked, ${c.wrong} wrong or unsupported`);
-  if (!c.noLogic) part.push(c.logicFailed ? 'the logic verifier gave no result' : `${c.logic} reasoning finding${c.logic === 1 ? '' : 's'}`);
-  const head = `✓ Verified (${c.noLogic ? 'facts' : 'facts and reasoning'}): ${part.join('; ')}${c.revised ? '; the writer revised once' : ''}${c.lintLeft ? `; ${c.lintLeft} code-check note${c.lintLeft === 1 ? '' : 's'} left` : ''}${c.reasons && c.reasons.case ? (c.reasons.declared && c.reasons.accepted ? '; reasons declared and tested' : '; the reasons were not all tested before writing (see the corrections)') : ''}.`;
-  if (!c.errors.length) return `<div class="xfoot ok">${head}</div>`;
-  return `<details class="xfoot ok"><summary>${head} (tap to see)</summary><ul>${c.errors.map((e) => `<li>${esc(e.claim)} <span class="muted">(${esc(e.why || '')})</span>${e.fix ? ` → ${esc(e.fix)}` : ''}</li>`).join('')}</ul></details>`;
 }
 // A flaw in an analysis: the note and the position's packet, for a chat in the project ("flaw:" is routed by START-HERE).
 async function copyFlaw() {
@@ -4356,7 +4366,7 @@ function photoCorner(K, dir) {
 // The reading applied under the corner and side on roll chosen: Claude's reading, or the user's edited one (IMP.edit, kept by
 // Rotate). keep: the cube and the dice stay as they are (Rotate: the side on roll does not change).
 function impApply(toast_, keep) {
-  const rd = IMP.edit || IMP.read, b = impBoard(rd, IMP.K, IMP.roll), you = IMP.roll, them = other(you);
+  const rd = IMP.edit || IMP.read, b = impBoard(rd, IMP.K, IMP.roll), you = IMP.roll;
   S.board = b; if (S.mode !== 'check') S.mode = 'setup'; S.res = null; S.explain = null; S.preview = null; S.placing = 1;
   const homeYou = you === 'A' ? IMP.K : vNeighbour(IMP.K);
   S.colorSwap = you === 'A';                                   // the side on roll shows the lighter colour when it's the lighter one
@@ -4849,7 +4859,7 @@ function render() {
   $('board').classList.toggle('flipv', !!S.flipView);
   document.body.classList.toggle('results', S.mode === 'results'); document.body.classList.toggle('explain', !!S.explain); document.body.classList.toggle('check', S.mode === 'check');
   if (S.mode === 'setup') sideSetup(); else if (S.mode === 'check') sideCheck(); else if (S.explain) rvSide(); else sideResults();
-  rvFit();
+  rvFit(); rvRollSee();
   drawBoard();
 }
 const svg = $('board');
@@ -4925,7 +4935,7 @@ function rvLoad() {
   analyze(); rvWanted(it);
 }
 // A finished analysis is kept, so going back to a position shows it at once.
-function rvStash() { const it = S.rvItem, r = S.res; if (it && r && r.done && !r.waiting && (!r.rollout || r.rollout.done) && S.pos) RV.cache.set(rvKey(it), { pos: S.pos, res: r }); }
+function rvStash() { const it = S.rvItem, r = S.res; if (it && r && r.done && !r.waiting && (!r.rollout || r.rollout.done || r.rollout.away) && S.pos) { if (r.rollout && r.rollout.away && !r.rollout.done) { r.rollout = r.rollout.had || null; RV.rollSeen = null; } RV.cache.set(rvKey(it), { pos: S.pos, res: r }); } }
 function rvGo(d) {
   const n = rvList().length; if (!n) return;
   const i = Math.max(0, Math.min(n - 1, RV.idx + d)); if (i === RV.idx) return;
@@ -4990,12 +5000,26 @@ function rvFit() {
   const w = $('boardWrap'), s = $('side'); if (!w || !s) return;
   w.style.height = ''; s.classList.remove('rvtight');
   if (S.mode !== 'results' || S.explain) return;
+  rvOneScroll(s);
   let over = s.scrollHeight - s.clientHeight; if (over <= 0) return;
   if (matchMedia('(orientation: portrait)').matches) {
     const h = w.offsetHeight, least = Math.min(innerWidth * 0.58 + 48, innerHeight * 0.39);
     if (h > least) { w.style.height = `${Math.max(least, h - over)}px`; over = s.scrollHeight - s.clientHeight; }
   }
   if (over > 0) s.classList.add('rvtight');
+}
+// (27 December 2026, the user's screenshot) A play with a rollout box: the box took its share of a short phone page and the list of
+// plays, which gives way to everything, was left with no height: neither seen nor reached. The two are one scroll now, with the
+// list's heading between them, always in view (it stands at the foot until the list is reached; a tap goes there). A row tapped
+// writes the panel anew: the scroll stays where it was for as long as the results are the same.
+function rvOneScroll(s) {
+  const a = s.querySelector(':scope > .rvro'), b = s.querySelector(':scope > .list'), r = S.res; if (!a || !b || !r) return;
+  const w = document.createElement('div'), h = document.createElement('button'); w.className = 'rvscr'; h.className = 'rvhead';
+  h.textContent = r.plays && r.plays.some((p) => p.ro) ? 'This page\'s rollout ▾' : '4-ply analysis ▾';
+  h.onclick = () => { w.scrollTop = b.offsetTop - h.offsetHeight; };
+  a.before(w); w.append(a, h, b);
+  if (RV.sy && RV.sy.r === r) w.scrollTop = RV.sy.y;
+  w.onscroll = () => { if (w.isConnected) RV.sy = { r, y: w.scrollTop }; };          // (the panel written anew: the old box, gone, says 0)
 }
 // a mark or the number changed: only what shows them is written again
 function rvPush() {
@@ -5024,7 +5048,7 @@ function rvLook() {
 function rvAt() {
   const it = S.rvItem, x = S.explain, k = x ? rvShown(x) : null;
   return { id: it && !rvCubeView() ? it.id : '', mode: RV.mode, explain: !!x, kept: k ? String((k.kept ? k.kept.at : k.at) || '') : '', fail: !!(x && x.deep.some((d) => d.h1 && d.h1.ph === 'fail')),
-    run: !!(x && (x.h1Asking || x.deep.some((d) => d.state === 'run' && !d.h1) || (x.state === 'run' && x.prompt))), ro: !!(S.res && S.res.rollout && !S.res.rollout.done) };
+    run: !!(x && (x.h1Asking || x.deep.some((d) => d.state === 'run' && !d.h1) || (x.state === 'run' && x.prompt))), ro: !!(S.res && S.res.rollout && !S.res.rollout.done && !S.res.rollout.away) };
 }
 // A decision of this game opened from BG Play's list: gone to, its explanation showing. false: this review does not have it.
 // keep: what is on screen now is what rvBack gives back (25 December 2026).
@@ -5040,7 +5064,7 @@ function rvGoTo(id, how, keep) {
 // ---- (25 December 2026) Return: the decision this page was at before rvGoTo, with its explanation, the row selected and the
 // scrolling as they were; and the whole page asleep while another one stands over it (app.js reviewAside): its engine is stopped
 // and what the engine had in hand goes on when it wakes. A Medium or High being written never gets here (rvAt's run).
-const RV_SCR = ['#side', '#xtext', '#side .list', '#posList'];
+const RV_SCR = ['#side', '#xtext', '#side .list', '#posList', '#side .rvscr'];
 function rvScrolls() { return RV_SCR.map((q) => { const e = document.querySelector(q); return e ? e.scrollTop : 0; }); }
 function rvScrolled(y) { RV_SCR.forEach((q, i) => { const e = document.querySelector(q); if (e) e.scrollTop = y[i]; }); }
 function rvBack() {
@@ -5133,7 +5157,7 @@ const rvMine = (p) => !!(p && p.b && S.rvPlayed && rvRo() && sameB(p.b, S.rvPlay
 function rvRoBlock() {
   const r = rvRo(), it = S.rvItem; if (!r || !it) return '';
   const ct = (c) => `<span class="ecost ${rvBand(c)}">${c < 0.0005 ? 'best' : '−' + c.toFixed(3)}</span>`, you = ' <span class="mdl played">you</span>';
-  const move = r.k === 'M', below = 'Below: this page\'s own 4-ply analysis.';
+  const move = r.k === 'M', below = move ? '' : 'Below: this page\'s own 4-ply analysis.';      // (a play: the list's own heading says it, rvOneScroll)
   const n = move ? r.games : r.cube, head = `Rollout when tracked${n ? ` (${n} games${move ? ' a play' : ''}, about XG Roller++)` : ''}`;
   let body = '';
   if (move && r.top) {
@@ -5149,7 +5173,7 @@ function rvRoBlock() {
   }
   // (K26, hand-off chat 3) a cost from Claude's full review shows the record's list too (its top plays or the cube's
   // equities): your play's row there takes the review's cost; the other figures are this device's rollout, and it says so
-  if (r.src === 'rv') return `<div class="rvro"><div class="rvroh">From your full review (rolled out)</div><div>Your ${move ? 'play' : 'decision'}: ${ct(r.c)}${r.c < 0.0005 ? '' : `. Best: <b>${esc(r.b)}</b>`}</div>${body ? `${body}<div class="muted">${move ? 'The other rows' : 'These equities'}: this device's rollout when the game was tracked.</div>` : ''}<div class="muted">${below}</div></div>`;
+  if (r.src === 'rv') return `<div class="rvro"><div class="rvroh">From your full review (rolled out)</div><div>Your ${move ? 'play' : 'decision'}: ${ct(r.c)}${r.c < 0.0005 ? '' : `. Best: <b>${esc(r.b)}</b>`}</div>${body ? `${body}<div class="muted">${move ? 'The other rows' : 'These equities'}: this device's rollout when the game was tracked.</div>` : ''}${below ? `<div class="muted">${below}</div>` : ''}</div>`;
   // (K27, hand-off chat 3) with the rolled-out list shown, your row is marked there: no "Yours:" line under it
   return `<div class="rvro"><div class="rvroh">${head}</div>${body}${move && r.top ? '' : `<div>Best: <b>${esc(r.b)}</b>. Yours: ${esc(r.p)} ${ct(r.c)}.</div>`}<div class="muted">Your error was counted from this rollout. ${below}</div></div>`;
 }
@@ -5324,7 +5348,7 @@ function rvLevelNote(x) {
   if (POS && x.deep.some((d) => d.h1 && !d.q && d.state === 'run')) return 'A question gets its own answer.';
   const e = rvShown(x), times = `Medium: ${levelTime('medium')}. High: ${levelTime('high')}.`;
   if (e) return `${stampNewNote(rvWas(e), rvGoes() ? 'you can leave the page meanwhile; Cancel keeps the kept one' : 'leaving before it finishes keeps it')} ${times} A question gets its own answer.`;
-  return `${posOther()}Medium and High: the standard analysis (rollout, 3-ply why, Opus 5.5 writer and fact verifier) at that effort. ${times}`;
+  return `${posOther()}Medium and High: the standard analysis (rollout, 3-ply why, Opus 5.6 writer and fact verifier) at that effort. ${times}`;
 }
 // ------------------------------------------------------------- sent to a computer (step 8, H1-B; the user, 12 December 2026)
 // On a phone, a Medium or High of a decision of the game (the play made or the cube action, yours or the opponent's; since
@@ -5434,9 +5458,67 @@ function rvH1Queue() {
   x.deep.splice(x.deep.indexOf(d), 1); if (d.abort) d.abort();
   x.renew = !!d.renew; rvH1(x, d.level, true).then((ok) => { if (!ok) render(); });
 }
+// ------------------------------------------------------------- "Roll out" on a computer (BG Play on a phone, 27 December 2026)
+// The user, 26 December: "Roll out" by hand on the phone runs on a computer. BG Play says whether one is open (RVX.roll); then
+// startRollout goes its own way as always, but for the engine: its jobs are collected (A.job), sent as one, and answered with
+// what the computer's engine gives for the very same jobs (the same plays, games and dice), so the figures are the same. The
+// page's bar shows where it is, in the words a High sent to a computer has, with Cancel and "Roll it out here instead". With
+// no computer open, or none that takes it in time, it runs here. A rollout goes on when its decision, or the review, is left:
+// back at the decision it is found again (rvRollSee) and its result comes into the list.
+// A (S.res.rollout.away): { calls [{ msg, res, rej, onp }], at (the plays' names, one found again), key, ph, line, pc, r }
+const rvRollKey = () => `${toXgid(S.pos)}|${S.roPreset}`;
+const rvRollAsk = (r, on) => { try { return RVX && RVX.roll && !RV.qx ? RVX.roll(r, on) : null; } catch (e) { return null; } };
+function rvRollGo() {
+  const at = RV.rollAt; RV.rollAt = null; if (RV.rollHere) { RV.rollHere = false; return null; }
+  if (!at && rvRollAsk({ op: 'can' }) !== true) return null;
+  const A = { calls: [], at: at || null, key: rvRollKey(), ph: 'wait', line: at ? '' : 'Sending it to a computer…', pc: 0, r: S.res };
+  A.job = (msg, onp) => new Promise((res, rej) => { A.calls.push({ msg, res, rej, onp }); if (A.calls.length === 1) setTimeout(() => rvRollSend(A), 0); });
+  return A;
+}
+const rvRollLive = (A) => !!(S.res && S.res === A.r && S.res.rollout && S.res.rollout.away === A);
+function rvRollSend(A) {
+  if (!rvRollLive(A)) return;
+  const names = A.r.kind === 'checker' ? A.calls.map((c) => (A.r.plays.find((p) => sameB(p.b, c.msg.post)) || {}).name || '') : [];
+  if (rvRollAsk(A.at ? { op: 'attach', key: A.key } : { key: A.key, names, cmds: A.calls.map((c) => c.msg) }, { state: (s) => rvRollState(A, s) }) !== 'sent') rvRollFell(A);
+}
+// BG Play's word; true: this decision is still the one on screen
+function rvRollState(A, s0) {
+  if (!rvRollLive(A)) return false;
+  const s = JSON.parse(JSON.stringify(s0 || {})), ph = A.ph;
+  if (s.ph === 'can') return true;
+  if (s.ph === 'done') {
+    const same = (a, b) => a && b && a.cmd === b.cmd && a.n === b.n && a.preset === b.preset && a.seed === b.seed && JSON.stringify(a.post || a.board) === JSON.stringify(b.post || b.board);
+    const out = A.calls.map((c) => { const i = (s.cmds || []).findIndex((m) => same(m, c.msg)); return i < 0 ? null : (s.res || [])[i]; });
+    A.calls.forEach((c, i) => (out[i] ? c.res(out[i]) : c.rej(new Error('no result')))); return true;
+  }
+  if (s.ph === 'fell') { if (s.why) toast(s.why, 3500); rvRollFell(A); return true; }
+  if (s.ph === 'gone') { A.r.rollout = A.r.rollout.had || null; render(); return true; }
+  A.ph = s.ph; A.line = String(s.line || ''); A.pc = +s.pc || 0; A.name = s.name || '';
+  if (A.ph !== ph) render(); else { const el = $('rvRollS'), b = $('roProg'); if (el) el.textContent = A.line; if (b) b.style.width = `${A.pc}%`; }
+  return true;
+}
+// rolled out here after all
+function rvRollFell(A) { if (!rvRollLive(A)) return; A.r.rollout = A.r.rollout.had || null; RV.rollHere = true; startRollout(); }
+function rvRollOp(op) {
+  const A = S.res && S.res.rollout && S.res.rollout.away; if (!A) return;
+  if (op === 'retry') { A.ph = 'wait'; A.line = 'Sending it to a computer…'; render(); if (rvRollAsk({ op, key: A.key }, { state: (s) => rvRollState(A, s) }) !== 'sent') rvRollFell(A); return; }
+  if (op === 'cancel') { A.r.rollout = A.r.rollout.had || null; render(); }
+  if (!rvRollAsk({ op, key: A.key }) && op === 'here') rvRollFell(A);
+}
+function rvRollBar(A) {
+  const b = (op, label) => `<button style="flex:1" onclick="rvRollOp('${op}')">${label}</button>`, bad = A.ph === 'fail' || A.ph === 'quiet';
+  return `<div id="rvRoll"><div class="small ${A.ph === 'fail' ? '' : 'muted'}" id="rvRollS">${esc(A.line)}</div>${bad ? '' : `<div class="prog"><div id="roProg" style="width:${A.pc}%"></div></div>`}
+    <div class="row" style="margin-top:6px">${A.ph === 'fail' ? b('retry', 'Retry') : ''}${b('cancel', 'Cancel')}${b('here', bad ? 'Roll it out here' : 'Roll it out here instead')}</div></div>`;
+}
+// A decision whose ranking is there (again): a rollout of it that a computer has, or had while something else was on screen
+function rvRollSee() {
+  const r = S.res; if (!RVX || !RVX.roll || RV.qx || S.mode !== 'results' || S.explain || !r || !r.done || r.waiting || r.error || r.rollout || r === RV.rollSeen || !S.pos) return;
+  RV.rollSeen = r; const j = rvRollAsk({ op: 'state', key: rvRollKey() }); if (!j) return;
+  setTimeout(() => { if (S.res === r && !r.rollout && !S.explain) { RV.rollAt = (j.names || []).map(String); startRollout(); } }, 0);
+}
 // ------------------------------------------------------------- the Blunder Quiz's Explain (BG Play, 2026-11-28)
 // BG Play opens this page hidden for one quiz position (RVX.qx) and reuses its explanation code: mode 'deeper' runs Go
-// deeper (the project's deep pass on the device, then Claude Opus 5.5 at high effort, two verifiers and one revision) without the
+// deeper (the project's deep pass on the device, then Claude Opus 5.6 at high effort, two verifiers and one revision) without the
 // quick explanation; mode 'copy' makes only the Copy data for Max effort text. qx.rollout first rolls out a cube
 // decision, as the quiz did. Steps and the streamed text go back through qx.onStep / qx.onText, the result through
 // qx.onDone, a failure through qx.onError(message, copy text); BG Play stops a run with qx.abort().
@@ -5707,7 +5789,7 @@ function posMini(d) {
   const pile = (cx, top, n, mine) => { const c = mine ? me : op, k = Math.min(n, 5), r = 4.6; for (let i = 0; i < k; i++) s += `<circle cx="${cx}" cy="${top ? 5.6 + i * 8.9 : H - 5.6 - i * 8.9}" r="${r}" fill="${c[0]}" stroke="${c[1]}" stroke-width=".9"/>`;
     if (n > 5) s += `<text x="${cx}" y="${(top ? 5.6 + 4 * 8.9 : H - 5.6 - 4 * 8.9) + 2.7}" font-size="7.6" font-weight="700" text-anchor="middle" fill="${c[2]}">${n}</text>`; };
   for (let p = 1; p <= 24; p++) {
-    let c = p >= 13 ? p - 13 : 12 - p, top = p >= 13; if (v.mirror) c = 11 - c; if (v.flip) top = !top;
+    const { c, top } = BOARD.col(p, v.mirror, v.flip);
     const x = X(c); s += `<path d="${top ? `M${x} 0h${w}l${-w / 2} 42z` : `M${x} ${H}h${w}l${-w / 2} -42z`}" fill="${p % 2 ? 'var(--pt1)' : 'var(--pt2)'}"/>`;
     if (b[p]) pile(x + w / 2, top, Math.abs(b[p]), b[p] > 0);
   }
@@ -5978,7 +6060,7 @@ async function posCame() {
   } finally { POS.coming = false; posLook1(); }
 }
 // something of this page's own is being written, rolled out or read from a photo
-const posBusy = () => !!((S.explain && (S.explain.state === 'run' || S.explain.prep || (S.explain.deep || []).some((d) => d.state === 'run' && !d.h1))) || (S.res && S.res.rollout && !S.res.rollout.done) || impCtrl);
+const posBusy = () => !!((S.explain && (S.explain.state === 'run' || S.explain.prep || (S.explain.deep || []).some((d) => d.state === 'run' && !d.h1))) || (S.res && S.res.rollout && !S.res.rollout.done && !S.res.rollout.away) || impCtrl);
 // the position's document changed on another device, with the results on screen: rollouts made there come into the list
 function posNewer() {
   const r = S.res, k = POS.doc && POS.doc.id === POS.id && POS.doc.rank; if (S.mode !== 'results' || !r || !r.done || S.explain || !k || posBusy()) return;

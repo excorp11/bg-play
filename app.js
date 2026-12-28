@@ -72,12 +72,15 @@ function load() {
 
 // ------------------------------------------------------------- engine: a pool of workers with two priorities
 class Pool {
-  constructor(n) { this.n = n; this.workers = []; this.idle = []; this.hi = []; this.lo = []; this.bg = []; this.ro = []; this.roRun = 0; this.roIds = new Set(); this.roStat = { jobs: 0, ms: 0 }; this.cbs = {}; this.seq = 0; this.extra = []; this.adding = null; this.dead = false; this.deaths = []; this._hold = false; this.held = []; }
-  make() {
-    const w = heldWorker('worker.js') || new Worker('worker.js');     // (held files: from held text on a computer's tile)
+  constructor(n) { this.n = n; this.workers = []; this.idle = []; this.hi = []; this.lo = []; this.bg = []; this.ro = []; this.roRun = 0; this.roIds = new Set(); this.roStat = { jobs: 0, ms: 0 }; this.cbs = {}; this.pgs = {}; this.seq = 0; this.hands = []; this.rh = []; this.extra = []; this.adding = null; this.dead = false; this.deaths = []; this._hold = false; this.held = []; }
+  make(hand) {
+    const w = hand ? heldWorker('pa-worker.js') || new Worker('pa-worker.js') : heldWorker('worker.js') || new Worker('worker.js');     // (held files: from held text on a computer's tile)
+    if (hand) { w.hand = true; this.hands.push(w); }
     w.job = 0;                                         // the job it holds (its id), so a worker that dies can end it
     w.onmessage = (ev) => {
       const m = ev.data;
+      if (m.progress) { const f = this.pgs[m.id]; if (f) try { f(m.progress); } catch (e) { /* only the bar */ } return; }     // (a rollout for another device: how far it is)
+      delete this.pgs[m.id];
       if (this._hold && (this.roIds.has(m.id) || (w.roOnly && m.id !== w.bootId))) { this.held.push([w, ev]); return; }   // (tests: rollouts that never return)
       const cb = this.cbs[m.id]; delete this.cbs[m.id]; if (w.job === m.id) w.job = 0;
       if (this.roIds.delete(m.id)) this.roRun--;
@@ -104,7 +107,7 @@ class Pool {
     const roOnly = !!w.roOnly, gone = !!w.gone, now = Date.now();
     this.retire(w); this.deaths = this.deaths.filter((t) => now - t < 600000); this.deaths.push(now);
     const storm = this.deaths.length > 5;
-    if (!gone && !storm) { const nw = this.make(); if (roOnly) { nw.roOnly = true; this.extra.push(nw); } this.boot(nw).then((r) => { if (!r.ok) this.retire(nw); }); }
+    if (!gone && !storm) { const nw = this.make(w.hand); if (roOnly) { nw.roOnly = true; this.extra.push(nw); } this.boot(nw).then((r) => { if (!r.ok) this.retire(nw); }); }
     if (cb) cb({ ok: false, error: 'the engine stopped (worker)' });
     if (window.PG && PG.note) PG.note(storm ? 'worker-storm' : 'worker-died');
     this.pump();
@@ -127,11 +130,25 @@ class Pool {
       return this.extra.length;
     })().finally(() => { this.adding = null; }));
   }
+  // (27 December 2026) "Roll out" by hand on a phone, done here (quiz.js ejRollRun): workers of their own, the review page's kind
+  // (they say how far a rollout is), so they wait for nothing of this copy's own work; let go when idle (progress.js kickTick).
+  // roll(msgs, onp): a promise a job; dropRoll: those that have not begun are taken out, those running end by themselves.
+  async roll(msgs, onp) {
+    const ws = Array.from({ length: Math.max(0, Math.min(msgs.length, 5) - this.hands.length) }, () => this.make(true)); this.rolls = (this.rolls || 0) + 1;
+    try {
+      const jobs = msgs.map((m, i) => new Promise((res) => { this.rh.push([m, res, (p) => onp(i, p)]); })); this.pump();
+      const rs = await Promise.all(ws.map((w) => this.boot(w))); ws.forEach((w, i) => { if (!rs[i].ok) this.retire(w); });
+      if (!this.hands.length) this.dropRoll(msgs);
+      return (await Promise.all(jobs)).map((r) => { if (!r.ok) throw new Error(r.error || 'the engine stopped'); return r.result; });
+    } finally { this.rolls--; this.rollAt = Date.now(); }
+  }
+  dropRoll(msgs) { const out = this.rh.filter(([m]) => msgs.includes(m)); this.rh = this.rh.filter(([m]) => !msgs.includes(m)); out.forEach(([, res]) => res({ ok: false, error: 'cancelled' })); }
+  dropHands(ms) { if (this.hands.length && !this.rolls && Date.now() - (this.rollAt || 0) > ms) for (const w of this.hands.slice()) if (this.idle.includes(w)) this.retire(w); }
   dropExtra() { for (const w of this.extra.slice()) { if (this.idle.includes(w)) this.retire(w); else w.gone = true; } }
   // (S4, item 8b) a worker retired while it holds a job (or resets waiting for it) ends them as failed: nothing waits for ever
   retire(w) {
     try { w.terminate(); } catch (e) { /* gone already */ }
-    this.idle = this.idle.filter((x) => x !== w); this.workers = this.workers.filter((x) => x !== w); this.extra = this.extra.filter((x) => x !== w);
+    this.idle = this.idle.filter((x) => x !== w); this.workers = this.workers.filter((x) => x !== w); this.extra = this.extra.filter((x) => x !== w); this.hands = this.hands.filter((x) => x !== w);
     const id = w.job, cb = id ? this.cbs[id] : null; w.job = 0; if (id) delete this.cbs[id];
     if (id && this.roIds.delete(id)) this.roRun--;
     const after = w.after || []; w.after = [];
@@ -153,18 +170,19 @@ class Pool {
       else (w.after || (w.after = [])).push([msg, res]);
     })));
   }
-  send(w, [msg, res], ro) { const id = ++this.seq; if (ro) { this.roRun++; this.roIds.add(id); } this.cbs[id] = res; w.job = id; w.postMessage({ ...msg, id }); }
+  send(w, [msg, res, onp], ro) { const id = ++this.seq; if (ro) { this.roRun++; this.roIds.add(id); } this.cbs[id] = res; if (onp) this.pgs[id] = onp; w.job = id; w.postMessage({ ...msg, id }); }
   // A rollout job taken from the ro queue, counted (2026-12-01, evening: what a real pass does, for Progress's status
   // record): jobs taken, and the workers' own ms of those that came back ok (a hidden window's pass seemed 5 times slower).
-  roTake() { const [msg, res] = this.ro.shift(), st = this.roStat; st.jobs++; return [msg, (m) => { if (m && m.ok && m.ms > 0) st.ms += m.ms; res(m); }]; }
+  roTake() { const [msg, res] = this.ro.shift(), st = this.roStat; st.jobs++; return [msg, (m) => { if (m && m.ok && m.ms > 0) { st.ms += m.ms; if (window.PG && PG.roMs) PG.roMs(msg, m.ms); } res(m); }]; }
   pump() {
+    for (let i = 0; i < this.idle.length && this.rh.length;) { const w = this.idle[i]; if (!w.hand) { i++; continue; } this.idle.splice(i, 1); this.send(w, this.rh.shift(), false); }
     const held = holdWork();                                            // (S4, G1) this device holds Progress's work during a game
     for (let i = 0; !held && i < this.idle.length && this.ro.length;) {  // the extra workers: rollouts only, first
       const w = this.idle[i]; if (!w.roOnly) { i++; continue; }
       this.idle.splice(i, 1); this.send(w, this.roTake(), false);
     }
     for (let i = 0; i < this.idle.length;) {
-      const w = this.idle[i]; if (w.roOnly) { i++; continue; }
+      const w = this.idle[i]; if (w.roOnly || w.hand) { i++; continue; }
       let q = this.hi.length ? this.hi : this.lo.length ? this.lo : this.bg.length && !held ? this.bg : null, ro = false;
       if (!q && this.ro.length && this.roRun < roCap(this.n)) { q = this.ro; ro = true; }
       if (!q) break;
@@ -174,7 +192,7 @@ class Pool {
   // Stops the workers; every job queued or running ends as 'cancelled' (callers redo it after a restart).
   terminate() {
     this.dead = true;
-    this.workers.forEach((w) => w.terminate()); [...this.hi, ...this.lo, ...this.bg, ...this.ro].forEach(([, res]) => res({ ok: false, error: 'cancelled' })); this.hi = []; this.lo = []; this.bg = []; this.ro = []; this.roRun = 0; this.roIds.clear(); this.extra = []; this.held = [];
+    this.workers.forEach((w) => w.terminate()); [...this.hi, ...this.lo, ...this.bg, ...this.ro, ...this.rh].forEach(([, res]) => res({ ok: false, error: 'cancelled' })); this.hi = []; this.lo = []; this.bg = []; this.ro = []; this.roRun = 0; this.roIds.clear(); this.rh = []; this.hands = []; this.pgs = {}; this.extra = []; this.held = [];
     this.workers.forEach((w) => { const a = w.after || []; w.after = []; a.forEach(([, res]) => res({ ok: false, error: 'cancelled' })); });
     const cbs = this.cbs; this.cbs = {}; Object.values(cbs).forEach((cb) => cb({ ok: false, error: 'cancelled' }));
   }
@@ -852,7 +870,7 @@ async function userMoveStart(token) {
     await playSeq(t, [...t.L.values()][0].seq); if (!live(token)) return;
     return finishUserMove(t);
   }
-  const dec = curMoveDec(), rk = moveRank(dec, 'lo');
+  const dec = curMoveDec(); moveRank(dec, 'lo');      // the plays are ranked in the background while you think
   if (S.set.autoBear && gm.hand !== gm.turnNo && R.noContact(gm.board) && R.allHome(gm.board) && !t.steps.length) {
     const gp = greedyPlay(t);
     if (gp) {
@@ -1084,6 +1102,7 @@ function endGame(winner, points, how, kind) {
     else if (!M.crawfordUsed && (M.score.me === M.length - 1 || M.score.bot === M.length - 1)) { M.crawfordNext = true; M.crawfordUsed = true; }
     else M.crawfordNext = false;
   }
+  if (window.PG && PG.gameOver) PG.gameOver(gm, S.match, true);       // (27 December 2026) a phone's game: to a computer at once, before its ER
   save(); renderAll(); finishER();
 }
 let erBusy = false;
@@ -1148,53 +1167,156 @@ async function pfBack() {
 }
 
 // ------------------------------------------------------------- board drawing
-let GEO = null;
-// Portrait (the user's request, 2026-11-27): the trays leave the side of the board and run along its bottom (yours) and
-// its top (Open Sage's), so the points get the side tray's width and your tray is a bigger target. Landscape keeps the
-// side tray.
+// ---- shared/board.js: the board's drawing, one for every tile that carries it. Change it in shared/board.js only, then: python3 tools/build.py --write
+// Pure: sizes and SVG text from the arguments, nothing of a page is read; every colour is a name of shared/style.css. A tile keeps the sizes (G = BOARD.geo(...)) for its own
+// taps, and hands over what to draw. Boards: +n the checkers of the side at the bottom ("mine"), -n the other side's, [25] and [0] their
+// checkers on the bar. mirror: the home board on the left. flip: "mine" at the top (the review page on Open Sage's turns); the
+// light and dark points stay where they are.
+const BOARD = (() => {
+  // Portrait (the user's request, 2026-11-27): the trays leave the side of the board and run along its bottom (mine) and its top,
+  // so the points get the side tray's width and the tray is a bigger target. Landscape keeps the side tray.
+  // lhMin: the least height of the number strips.
+  function geo(W, H, { port, mirror, flip, lhMin = 14 }) {
+    const m = 3, th = port ? Math.max(24, Math.min(34, H * 0.075)) : 0, lh = Math.max(lhMin, Math.min(20, (H - 2 * th) * 0.055));
+    const pw = (W - 2 * m) / (12 + 0.85 + (port ? 0 : 0.95)), bw = pw * 0.85, tw = port ? 0 : pw * 0.95;
+    const zt = (H - 2 * lh - 2 * m - 2 * th) / 10.6, r = Math.max(6, Math.min(pw * 0.47, zt * 0.5));      // zt: a fifth of a point's length
+    const zh = Math.min(zt, 2 * r + 0.6), ph = zt * 5;                                                    // checkers stack touching; the tap zones follow them
+    const x0 = mirror && !port ? m + tw : m, colX = (c) => x0 + (c < 6 ? c * pw : bw + c * pw);           // column 0..11, left to right
+    const barX = x0 + 6 * pw, trayX = port ? null : mirror ? m - 2 : x0 + 12 * pw + bw, top = m + th + lh, bot = H - m - th - lh;
+    // portrait trays: the strips' rows (trayT at the top, trayB at the bottom), the slabs (sw wide) from the home side
+    const xL = x0, xR = x0 + 12 * pw + bw, sw = Math.min(13, (xR - xL - 60) / 15);
+    return { W, H, m, x0, lh, pw, bw, tw, zh, ph, r, colX, barX, trayX, top, bot, mid: H / 2, port, th, xL, xR, sw, trayT: m, trayB: H - m - th, mirror: !!mirror, flip: !!flip,
+      cs: Math.min(bw - 4, 24) };      // cs: the cube's side
+  }
+  // A point's column and half, and back
+  const col = (p, mirror, flip) => { const r = p >= 13 ? { c: p - 13, top: true } : { c: 12 - p, top: false }; if (mirror) r.c = 11 - r.c; if (flip) r.top = !r.top; return r; };
+  const point = (c, isTop, mirror, flip) => { if (mirror) c = 11 - c; if (flip) isTop = !isTop; return isTop ? 13 + c : 12 - c; };
+  const at = (G, c, top, k) => [G.colX(c) + G.pw / 2, top ? G.top + G.zh * (k + 0.5) : G.bot - G.zh * (k + 0.5)];
+  // The middle of the k-th checker of a point (the fifth stands for all above it)
+  const spot = (G, p, k) => { const { c, top } = col(p, G.mirror, G.flip); return at(G, c, top, Math.max(0, Math.min(4, k))); };
+  const slabX = (G, k) => (G.mirror ? G.xL + 4 + k * G.sw : G.xR - 4 - (k + 1) * G.sw);      // portrait: the k-th borne-off slab
+  const slabH = (G) => Math.min(6, (G.ph - 4) / 15);                                         // landscape: a slab's height
+  const chip = (G) => { const fs = Math.min(13, G.bw * 0.4); return [fs, fs * 1.45]; };      // a pip count: its text's size, its height
+  const barOff = (G) => Math.max(G.zh * 1.9, G.cs / 2 + 3 + chip(G)[1] + G.r + 2);           // a bar checker's distance from the middle
+  const fill = (mine) => (mine ? 'var(--me)' : 'var(--opp)'), edge = (mine) => (mine ? 'var(--me-edge)' : 'var(--opp-edge)'), ink = (mine) => (mine ? 'var(--me-ink)' : 'var(--opp-ink)');
+  // The middle of the bar place of a side's checkers: below the cube for mine, above it for theirs (the other way round, turned over)
+  const bar = (G, mine) => [G.barX + G.bw / 2, G.mid + (mine === G.flip ? -1 : 1) * barOff(G)];
+  // onBar: a checker on the bar has a pale, wider rim (the owner's choice, 27 December 2026), so that it does not sink into the bar's
+  // colour. The rim is drawn inwards: the checker's outer size stays.
+  function checker(G, cx, cy, mine, label, extra = '', onBar = false) {
+    let t = `<circle cx="${cx}" cy="${cy}" r="${onBar ? G.r - 1.35 : G.r - 0.8}" fill="${fill(mine)}" stroke="${onBar ? 'var(--bar-rim)' : edge(mine)}" stroke-width="${onBar ? 2.4 : 1.3}" ${extra}/>`;
+    if (label) t += `<text x="${cx}" y="${cy + G.r * 0.36}" font-size="${G.r * 1.05}" font-weight="700" text-anchor="middle" fill="${ink(mine)}">${label}</text>`;
+    return t;
+  }
+  // A die in the colours of the side that rolled it
+  const PIPS = { 1: [[.5, .5]], 2: [[.27, .27], [.73, .73]], 3: [[.27, .27], [.5, .5], [.73, .73]], 4: [[.27, .27], [.73, .27], [.27, .73], [.73, .73]],
+    5: [[.27, .27], [.73, .27], [.5, .5], [.27, .73], [.73, .73]], 6: [[.27, .25], [.73, .25], [.27, .5], [.73, .5], [.27, .75], [.73, .75]] };
+  const die = (x, y, s, v, mine, dim) => `<g opacity="${dim ? 0.38 : 1}"><rect x="${x}" y="${y}" width="${s}" height="${s}" rx="${s * 0.18}" fill="${fill(mine)}" stroke="${edge(mine)}" stroke-width="1.4"/>` +
+    PIPS[v].map(([a, c]) => `<circle cx="${x + a * s}" cy="${y + c * s}" r="${s * 0.085}" fill="${ink(mine)}"/>`).join('') + '</g>';
+  // Where a roll lies: the middle of the right or the left half; s: a die's side, x1 and x2 the two dice
+  const diceAt = (G, right) => { const s = Math.min(G.zh * 0.95, G.pw * 0.82, 40), gap = s * 0.25, cx = right ? G.colX(9) : G.colX(3); return { s, cx, y: G.mid - s / 2, x1: cx - s - gap / 2, x2: cx + gap / 2 }; };
+  const cube = (G, x, y, size, v, pulse) => `<g${pulse ? ' class="pulse"' : ''}><rect x="${x - size / 2}" y="${y}" width="${size}" height="${size}" rx="4" fill="var(--cube)" stroke="var(--cube-edge)" stroke-width="${pulse ? 2.5 : 1}"/>` +
+    `<text x="${x}" y="${y + size * 0.68}" font-size="${size * 0.48}" font-weight="700" text-anchor="middle" fill="var(--cube-ink)">${v}</text></g>`;
+  // One play's arrows. a: { ends: [[x1, y1, x2, y2], ...], colour, edge (the rim's colour), shade (the rim's opacity), id (its arrowhead's),
+  // offs: per step a sideways shift in checker radii }
+  function arrows(G, a) {
+    let t = `<defs><marker id="${a.id}" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${a.colour}" stroke="${a.edge}" stroke-width="1"/></marker></defs>`;
+    a.ends.forEach(([x1, y1, x2, y2], i) => {
+      const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1, o = a.offs && a.offs[i] ? a.offs[i] * G.r : 0, px = (-dy / len) * o, py = (dx / len) * o;
+      const sx = x1 + (dx / len) * G.r * 0.6 + px, sy = y1 + (dy / len) * G.r * 0.6 + py, ex = x2 - (dx / len) * G.r * 0.95 + px, ey = y2 - (dy / len) * G.r * 0.95 + py;
+      const bend = Math.min(40, len * 0.18), mx = (sx + ex) / 2 - (dy / len) * bend, my = (sy + ey) / 2 + (dx / len) * bend, d = `M${sx},${sy} Q${mx},${my} ${ex},${ey}`;
+      t += `<path d="${d}" fill="none" stroke="${a.edge}" stroke-width="5" stroke-linecap="round" opacity="${a.shade}"/>`;
+      t += `<path d="${d}" fill="none" stroke="${a.colour}" stroke-width="3" stroke-linecap="round" marker-end="url(#${a.id})"/>`;
+    });
+    return t;
+  }
+  function trays(G, mine, n) {      // one side's borne-off checkers and their count
+    const isTop = mine === G.flip; let t = '';
+    if (G.port) {                   // a row of slabs from the home side, the count beyond the last one
+      const y = (isTop ? G.trayT : G.trayB) + 5, hh = G.th - 10;
+      for (let i = 0; i < n; i++) t += `<rect x="${slabX(G, i) + 0.5}" y="${y}" width="${G.sw - 1}" height="${hh}" rx="2" fill="${fill(mine)}" stroke="${edge(mine)}" stroke-width=".7"/>`;
+      if (n) t += `<text x="${G.mirror ? slabX(G, n) + 4 : slabX(G, n - 1) - 4}" y="${y + hh / 2 + 4}" font-size="11" font-weight="700" text-anchor="${G.mirror ? 'start' : 'end'}" fill="var(--num)">${n}</text>`;
+      return t;
+    }
+    const sl = slabH(G), tx = G.trayX + 2 + (G.tw - 2) / 2;
+    for (let i = 0; i < n; i++) t += `<rect x="${tx - G.tw * 0.34}" y="${isTop ? G.top + 2 + i * sl : G.bot - 2 - (i + 1) * sl}" width="${G.tw * 0.68}" height="${sl - 1}" rx="1.5" fill="${fill(mine)}" stroke="${edge(mine)}" stroke-width=".6"/>`;
+    if (n) t += `<text x="${tx}" y="${isTop ? G.top + 2 + n * sl + 11 : G.bot - 2 - n * sl - 4}" font-size="10" font-weight="700" text-anchor="middle" fill="var(--num)">${n}</text>`;
+    return t;
+  }
+  // The whole board. o: { board, off: [mine, theirs] borne off, cube: { at: 0 in the middle, 1 mine, 2 theirs; v: the number on it } or null (no cube in play), pips: [mine, theirs] or null, tag: [lines],
+  // dice: null, { open: [the left die, the right one] } (the opening roll) or { v: [a, b], mine, right (the half they lie on), dim: [a, b], note (under them) },
+  // marks (SVG text drawn under the arrows), arrows: [as arrows() above], targets: [points a lifted checker may go to, 0 = off],
+  // offer: { v, right } the cube being offered, lifted: [x, y] the checker in hand, by: 'opp' when it (and the targets) are the other side's,
+  // numbers: 'opp' numbers the points from the other side (the Opening Trainer), tagMax: the largest text of the tag in a narrow side tray,
+  // cubeLast: the dice lie under the arrows and an owned cube over them (the analyzer), not the other way round (BG Play) }
+  function svg(G, o) {
+    const b = o.board, mid = G.mid, bcx = G.barX + G.bw / 2, cb = o.cube || { at: 0, none: true };
+    let s = `<rect x="0" y="0" width="${G.W}" height="${G.H}" rx="8" fill="var(--frame)"/>`;
+    s += `<rect x="${G.x0}" y="${G.top - 2}" width="${12 * G.pw + G.bw}" height="${G.bot - G.top + 4}" fill="var(--felt)"/>`;
+    s += `<rect x="${G.barX}" y="${G.top - 2}" width="${G.bw}" height="${G.bot - G.top + 4}" fill="var(--bar)" opacity=".85"/>`;
+    if (G.port) for (const y of [G.trayT, G.trayB]) s += `<rect x="${G.xL}" y="${y + 2}" width="${G.xR - G.xL}" height="${G.th - 4}" rx="5" fill="var(--tray)" opacity=".18"/>`;
+    else s += `<rect x="${G.trayX + 2}" y="${G.top - 2}" width="${G.tw - 2}" height="${G.bot - G.top + 4}" fill="var(--frame)" opacity=".6"/>`;
+    let men = '';
+    for (let p = 1; p <= 24; p++) {
+      const { c, top } = col(p, G.mirror, G.flip), x = G.colX(c), n = b[p];
+      s += `<polygon points="${x + 1},${top ? G.top : G.bot} ${x + G.pw - 1},${top ? G.top : G.bot} ${x + G.pw / 2},${top ? G.top + G.ph : G.bot - G.ph}" fill="${(G.flip ? 25 - p : p) % 2 ? 'var(--pt1)' : 'var(--pt2)'}"/>`;
+      s += `<text x="${x + G.pw / 2}" y="${top ? G.m + G.th + G.lh * 0.72 : G.H - G.m - G.th - G.lh * 0.22}" font-size="${Math.min(12, G.lh * 0.7)}" font-weight="600" text-anchor="middle" fill="var(--num)">${o.numbers === 'opp' ? 25 - p : p}</text>`;
+      if (n) for (let cnt = Math.abs(n), show = Math.min(cnt, 5), k = 0; k < show; k++) { const [cx, cy] = at(G, c, top, k); men += checker(G, cx, cy, n > 0, k === show - 1 && cnt > 5 ? cnt : ''); }
+    }
+    const theirs = o.by === 'opp', offTop = theirs !== G.flip;      // whose checker is in hand, and where its tray is
+    for (const p of o.targets || []) {
+      if (p === 0) { s += G.port ? `<rect x="${G.xL + 2}" y="${(offTop ? G.trayT : G.trayB) + 3}" width="${G.xR - G.xL - 4}" height="${G.th - 6}" rx="5" fill="none" stroke="var(--hint)" stroke-width="2.5" stroke-dasharray="5 4"/>`
+        : `<rect x="${G.trayX + 3}" y="${offTop ? G.top + 2 : mid + 4}" width="${G.tw - 4}" height="${G.bot - mid - 6}" rx="4" fill="none" stroke="var(--hint)" stroke-width="2.5" stroke-dasharray="5 4"/>`; continue; }
+      const { c, top } = col(p, G.mirror, G.flip), x = G.colX(c), y1 = top ? G.top : G.bot;
+      s += `<polygon points="${x + 2},${y1} ${x + G.pw - 2},${y1} ${x + G.pw / 2},${top ? G.top + G.ph : G.bot - G.ph}" fill="var(--hint)" opacity=".38"/>`;
+    }
+    s += men;
+    // the bar: the checkers on it, the cube in the middle, the pip counts above and below it (closed up when the cube is owned)
+    if (b[0]) s += checker(G, ...bar(G, false), false, b[0] > 1 ? b[0] : '', '', true);
+    if (b[25]) s += checker(G, ...bar(G, true), true, b[25] > 1 ? b[25] : '', '', true);
+    if (!cb.at && !cb.none) s += cube(G, bcx, mid - G.cs / 2, G.cs, cb.v);
+    if (o.pips) {
+      const [fs, ch] = chip(G), cw = Math.min(G.bw - 4, fs * 2.3), half = cb.at ? 4 : G.cs / 2 + 3;
+      for (const [mine, up] of [[G.flip, true], [!G.flip, false]]) {
+        s += `<rect x="${bcx - cw / 2}" y="${up ? mid - half - ch : mid + half}" width="${cw}" height="${ch}" rx="4" fill="${fill(mine)}" stroke="${edge(mine)}"/>`;
+        s += `<text x="${bcx}" y="${up ? mid - half - ch * 0.27 : mid + half + ch * 0.73}" font-size="${fs}" font-weight="700" text-anchor="middle" fill="${ink(mine)}">${o.pips[mine ? 0 : 1]}</text>`;
+      }
+    }
+    s += trays(G, false, Math.max(0, o.off[1])) + trays(G, true, Math.max(0, o.off[0]));
+    // what the board is being played for (the user's request, 2026-11-28): the middle of the side tray in landscape, the free end
+    // of the upper strip in portrait
+    const tag = o.tag;
+    if (!G.port) s += tag.map((t, i) => `<text class="gtag" x="${G.trayX + 2 + (G.tw - 2) / 2}" y="${mid + 4 + (i - (tag.length - 1) / 2) * 13}" font-size="${Math.min(o.tagMax || 99, t.length <= 3 ? 12 : t.length === 4 ? 10.5 : t.length === 5 ? 9.5 : 8.5)}" font-weight="700" text-anchor="middle" fill="var(--num)" opacity=".92">${t}</text>`).join('');
+    else s += `<text class="gtag" x="${G.mirror ? G.xR - 3 : G.xL + 3}" y="${G.trayT + G.th / 2 + 4}" font-size="10.5" font-weight="700" text-anchor="${G.mirror ? 'end' : 'start'}" fill="var(--num)" opacity=".92">${tag.join(' ')}</text>`;
+    let own = '', dice = '';
+    if (cb.at) own = cube(G, bcx, (cb.at === 1) !== G.flip ? G.bot - G.cs - 4 : G.top + 4, G.cs, cb.v);
+    if (o.dice && o.dice.open) { const { s: ds, y } = diceAt(G); dice = `<g class="dice">${die(G.colX(3) - ds / 2, y, ds, o.dice.open[0], false)}${die(G.colX(9) - ds / 2, y, ds, o.dice.open[1], true)}</g>`; }
+    else if (o.dice) {
+      const D = o.dice, dim = D.dim || [], { s: ds, cx, y, x1, x2 } = diceAt(G, D.right);
+      dice = `<g class="dice">${die(x1, y, ds, D.v[0], D.mine, dim[0])}${die(x2, y, ds, D.v[1], D.mine, dim[1])}</g>`;
+      if (D.note) dice += `<text x="${cx}" y="${y + ds + 13}" font-size="11" font-weight="700" text-anchor="middle" fill="var(--ink)" opacity=".75">${D.note}</text>`;
+    }
+    const plays = (o.marks || '') + (o.arrows || []).map((a) => arrows(G, a)).join('');
+    s += o.cubeLast ? dice + plays + own : own + plays + dice;
+    if (o.offer) { const { s: ds, cx } = diceAt(G, o.offer.right), size = Math.min(ds * 1.15, 44); s += cube(G, cx, mid - size / 2, size, o.offer.v, true); }
+    if (o.lifted) s += checker(G, o.lifted[0], o.lifted[1], !theirs, '', 'opacity=".92"');
+    return s;
+  }
+  return { geo, col, point, spot, bar, slabX, slabH, barOff, checker, die, diceAt, svg };
+})();
+// ---- end of shared/board.js
+let GEO = null;      // the drawn board's sizes (BOARD.geo), for the taps, the animations and the tests: trayY: the strips' rows (bot: at the top)
 const portrait = () => !!(window.matchMedia && matchMedia('(orientation: portrait)').matches);
-function geometry(W, H) {
-  const port = portrait(), m = 3, th = port ? Math.max(24, Math.min(34, H * 0.075)) : 0, lh = Math.max(14, Math.min(20, (H - 2 * th) * 0.055));
-  const pw = (W - 2 * m) / (12 + 0.85 + (port ? 0 : 0.95)), bw = pw * 0.85, tw = port ? 0 : pw * 0.95;
-  const zt = (H - 2 * lh - 2 * m - 2 * th) / 10.6, r = Math.max(6, Math.min(pw * 0.47, zt * 0.5));
-  const zh = Math.min(zt, 2 * r + 0.6), ph = zt * 5;
-  const x0 = S.set.mirror && !port ? m + tw : m, colX = (c) => x0 + (c < 6 ? c * pw : bw + c * pw);
-  const barX = x0 + 6 * pw, trayX = port ? null : S.set.mirror ? m - 2 : x0 + 12 * pw + bw, top = m + th + lh, bot = H - m - th - lh;
-  // portrait trays: the strip's rows (Open Sage's at the top, yours at the bottom); the slabs stack from the home side
-  const xL = x0, xR = x0 + 12 * pw + bw, sw = Math.min(13, (xR - xL - 60) / 15);
-  return { W, H, m, x0, lh, pw, bw, tw, zh, ph, r, colX, barX, trayX, top, bot, mid: H / 2, port, th, xL, xR, sw,
-    trayY: { bot: m, me: H - m - th } };
-}
-// Portrait trays: the x of the k-th borne-off slab, counted from the home side.
-const slabX = (k) => (S.set.mirror ? GEO.xL + 4 + k * GEO.sw : GEO.xR - 4 - (k + 1) * GEO.sw);
-const pointCol = (p) => { const r = p >= 13 ? { c: p - 13, top: true } : { c: 12 - p, top: false }; if (S.set.mirror) r.c = 11 - r.c; return r; };
-const colPoint = (c, isTop) => { if (S.set.mirror) c = 11 - c; return isTop ? 13 + c : 12 - c; };
+function geometry(W, H) { const G = BOARD.geo(W, H, { port: portrait(), mirror: S.set.mirror }); G.trayY = { bot: G.trayT, me: G.trayB }; return G; }
 // Where the k-th checker of a stack sits. where: 1..24 a point, 'mybar' / 'botbar', 'mytray' / 'bottray'.
 function spot(where, k) {
-  const G = GEO, kk = Math.max(0, Math.min(4, k));
-  if (where === 'mybar') return [G.barX + G.bw / 2, G.mid + barOff() + kk * G.zh * 0.55];
-  if (where === 'botbar') return [G.barX + G.bw / 2, G.mid - barOff() - kk * G.zh * 0.55];
-  if (G.port && (where === 'mytray' || where === 'bottray')) return [slabX(Math.min(14, k)) + G.sw / 2, G.trayY[where === 'mytray' ? 'me' : 'bot'] + G.th / 2];
-  if (where === 'mytray') return [G.trayX + 2 + (G.tw - 2) / 2, G.bot - 2 - (k + 0.5) * trSlab()];
-  if (where === 'bottray') return [G.trayX + 2 + (G.tw - 2) / 2, G.top + 2 + (k + 0.5) * trSlab()];
-  const { c, top } = pointCol(where);
-  return [G.colX(c) + G.pw / 2, top ? G.top + G.zh * (kk + 0.5) : G.bot - G.zh * (kk + 0.5)];
-}
-const trSlab = () => Math.min(6, (GEO.ph - 4) / 15);
-const barOff = () => { const G = GEO, cs = Math.min(G.bw - 4, 24), fs = Math.min(13, G.bw * 0.4), ch = fs * 1.45; return Math.max(G.zh * 1.9, cs / 2 + 3 + ch + G.r + 2); };
-function chk(cx, cy, mine, label, extra = '') {
-  const G = GEO;
-  let t = `<circle cx="${cx}" cy="${cy}" r="${G.r - 0.8}" fill="${mine ? 'var(--me)' : 'var(--opp)'}" stroke="${mine ? 'var(--me-edge)' : 'var(--opp-edge)'}" stroke-width="1.3" ${extra}/>`;
-  if (label) t += `<text x="${cx}" y="${cy + G.r * 0.36}" font-size="${G.r * 1.05}" font-weight="700" text-anchor="middle" fill="${mine ? 'var(--me-ink)' : 'var(--opp-ink)'}">${label}</text>`;
-  return t;
-}
-// A die in the colours of the side that rolled it (who: 'me' | 'bot').
-function dieSvg(x, y, s, v, dim, who) {
-  const P = { 1: [[.5, .5]], 2: [[.27, .27], [.73, .73]], 3: [[.27, .27], [.5, .5], [.73, .73]], 4: [[.27, .27], [.73, .27], [.27, .73], [.73, .73]],
-    5: [[.27, .27], [.73, .27], [.5, .5], [.27, .73], [.73, .73]], 6: [[.27, .25], [.73, .25], [.27, .5], [.73, .5], [.27, .75], [.73, .75]] }[v];
-  const me = who !== 'bot', fill = me ? 'var(--me)' : 'var(--opp)', edge = me ? 'var(--me-edge)' : 'var(--opp-edge)', pip = me ? 'var(--me-ink)' : 'var(--opp-ink)';
-  return `<g opacity="${dim ? 0.38 : 1}"><rect x="${x}" y="${y}" width="${s}" height="${s}" rx="${s * 0.18}" fill="${fill}" stroke="${edge}" stroke-width="1.4"/>` +
-    P.map(([a, c]) => `<circle cx="${x + a * s}" cy="${y + c * s}" r="${s * 0.085}" fill="${pip}"/>`).join('') + '</g>';
+  const G = GEO, kk = Math.max(0, Math.min(4, k)), bx = G.barX + G.bw / 2, tx = G.trayX + 2 + (G.tw - 2) / 2;
+  if (where === 'mybar') return [bx, G.mid + BOARD.barOff(G) + kk * G.zh * 0.55];
+  if (where === 'botbar') return [bx, G.mid - BOARD.barOff(G) - kk * G.zh * 0.55];
+  if (G.port && (where === 'mytray' || where === 'bottray')) return [BOARD.slabX(G, Math.min(14, k)) + G.sw / 2, G.trayY[where === 'mytray' ? 'me' : 'bot'] + G.th / 2];
+  if (where === 'mytray') return [tx, G.bot - 2 - (k + 0.5) * BOARD.slabH(G)];
+  if (where === 'bottray') return [tx, G.top + 2 + (k + 0.5) * BOARD.slabH(G)];
+  return BOARD.spot(G, where, k);
 }
 // The board to draw: the game's, or a preview (a reviewed decision), with the dragged checker lifted.
 function viewBoard() {
@@ -1211,123 +1333,46 @@ function drawBoard() {
   svg.setAttribute('viewBox', `0 0 ${G.W} ${G.H}`);
   const gm = atHome() ? null : S.game, b = viewBoard();
   if (drag && drag.lifted) { if (drag.from === 25) b[25]--; else b[drag.from]--; }
-  let s = `<rect x="0" y="0" width="${G.W}" height="${G.H}" rx="8" fill="var(--frame)"/>`;
-  s += `<rect x="${G.x0}" y="${G.top - 2}" width="${12 * G.pw + G.bw}" height="${G.bot - G.top + 4}" fill="var(--felt)"/>`;
-  s += `<rect x="${G.barX}" y="${G.top - 2}" width="${G.bw}" height="${G.bot - G.top + 4}" fill="var(--frame)" opacity=".85"/>`;
-  if (G.port) for (const y of [G.trayY.bot, G.trayY.me]) s += `<rect x="${G.xL}" y="${y + 2}" width="${G.xR - G.xL}" height="${G.th - 4}" rx="5" fill="#000" opacity=".18"/>`;
-  else s += `<rect x="${G.trayX + 2}" y="${G.top - 2}" width="${G.tw - 2}" height="${G.bot - G.top + 4}" fill="var(--frame)" opacity=".6"/>`;
-  for (let p = 1; p <= 24; p++) {
-    const { c, top } = pointCol(p), x = G.colX(c), y1 = top ? G.top : G.bot, y2 = top ? G.top + G.ph : G.bot - G.ph;
-    s += `<polygon points="${x + 1},${y1} ${x + G.pw - 1},${y1} ${x + G.pw / 2},${y2}" fill="${p % 2 ? 'var(--pt1)' : 'var(--pt2)'}"/>`;
-    const ly = top ? G.m + G.th + G.lh * 0.72 : G.H - G.m - G.th - G.lh * 0.22;
-    s += `<text x="${x + G.pw / 2}" y="${ly}" font-size="${Math.min(12, G.lh * 0.7)}" font-weight="600" text-anchor="middle" fill="#efe6d2">${p}</text>`;
-  }
-  if (drag && drag.targets) for (const p of drag.targets) {
-    if (p === 0) { s += G.port ? `<rect x="${G.xL + 2}" y="${G.trayY.me + 3}" width="${G.xR - G.xL - 4}" height="${G.th - 6}" rx="5" fill="none" stroke="var(--hint)" stroke-width="2.5" stroke-dasharray="5 4"/>`
-      : `<rect x="${G.trayX + 3}" y="${G.mid + 4}" width="${G.tw - 4}" height="${G.bot - G.mid - 6}" rx="4" fill="none" stroke="var(--hint)" stroke-width="2.5" stroke-dasharray="5 4"/>`; continue; }
-    const { c, top } = pointCol(p), x = G.colX(c), y1 = top ? G.top : G.bot, y2 = top ? G.top + G.ph : G.bot - G.ph;
-    s += `<polygon points="${x + 2},${y1} ${x + G.pw - 2},${y1} ${x + G.pw / 2},${y2}" fill="var(--hint)" opacity=".38"/>`;
-  }
-  for (let p = 1; p <= 24; p++) {
-    const n = b[p]; if (!n) continue;
-    const cnt = Math.abs(n), show = Math.min(cnt, 5);
-    for (let k = 0; k < show; k++) { const [cx, cy] = spot(p, k); s += chk(cx, cy, n > 0, k === show - 1 && cnt > 5 ? cnt : ''); }
-  }
-  // bar: Open Sage's checkers above the middle, yours below; the centred cube and the pip counts in the middle
-  const bcx = G.barX + G.bw / 2, mid = G.mid;
-  if (b[0]) s += chk(...spot('botbar', 0), false, b[0] > 1 ? b[0] : '');
-  if (b[25]) s += chk(...spot('mybar', 0), true, b[25] > 1 ? b[25] : '');
-  const cube = gm ? gm.cube : { value: 1, owner: 0 };
-  const cs = Math.min(G.bw - 4, 24), fs = Math.min(13, G.bw * 0.4), cw = Math.min(G.bw - 4, fs * 2.3), ch = fs * 1.45;
-  const cubeAt = (y, v, x = bcx, size = cs, pulse) => `<g${pulse ? ' class="pulse"' : ''}><rect x="${x - size / 2}" y="${y}" width="${size}" height="${size}" rx="4" fill="#f4efe2" stroke="#222" stroke-width="${pulse ? 2.5 : 1}"/>` +
-    `<text x="${x}" y="${y + size * 0.68}" font-size="${size * 0.48}" font-weight="700" text-anchor="middle" fill="#222">${v}</text></g>`;
-  if (!cube.owner) s += cubeAt(mid - cs / 2, cube.value === 1 ? 64 : cube.value);
-  if (S.set.pips) {
-    const [pm, po] = R.pips(b), half = cube.owner ? 4 : cs / 2 + 3;
-    s += `<rect x="${bcx - cw / 2}" y="${mid - half - ch}" width="${cw}" height="${ch}" rx="4" fill="var(--opp)" stroke="var(--opp-edge)"/>`;
-    s += `<text x="${bcx}" y="${mid - half - ch * 0.27}" font-size="${fs}" font-weight="700" text-anchor="middle" fill="var(--opp-ink)">${po}</text>`;
-    s += `<rect x="${bcx - cw / 2}" y="${mid + half}" width="${cw}" height="${ch}" rx="4" fill="var(--me)" stroke="var(--me-edge)"/>`;
-    s += `<text x="${bcx}" y="${mid + half + ch * 0.73}" font-size="${fs}" font-weight="700" text-anchor="middle" fill="var(--me-ink)">${pm}</text>`;
-  }
-  if (cube.owner) s += cubeAt(cube.owner === 'me' ? G.bot - cs - 4 : G.top + 4, cube.value);
-  // trays
-  const c = R.counts(b), offMe = Math.max(0, 15 - c.me - (drag && drag.lifted ? 1 : 0)), offBot = Math.max(0, 15 - c.op), tx = G.trayX + 2 + (G.tw - 2) / 2, sl = trSlab();
-  const tray = (n, isTop, mine) => {
-    let t = '';
-    if (G.port) {                         // a row of slabs from the home side, the count beyond the last one
-      const y = G.trayY[isTop ? 'bot' : 'me'] + 5, hh = G.th - 10;
-      for (let i = 0; i < n; i++) t += `<rect x="${slabX(i) + 0.5}" y="${y}" width="${G.sw - 1}" height="${hh}" rx="2" fill="${mine ? 'var(--me)' : 'var(--opp)'}" stroke="${mine ? 'var(--me-edge)' : 'var(--opp-edge)'}" stroke-width=".7"/>`;
-      if (n) t += `<text x="${S.set.mirror ? slabX(n) + 4 : slabX(n - 1) - 4}" y="${y + hh / 2 + 4}" font-size="11" font-weight="700" text-anchor="${S.set.mirror ? 'start' : 'end'}" fill="#efe6d2">${n}</text>`;
-      return t;
-    }
-    for (let i = 0; i < n; i++) { const y = isTop ? G.top + 2 + i * sl : G.bot - 2 - (i + 1) * sl;
-      t += `<rect x="${tx - G.tw * 0.34}" y="${y}" width="${G.tw * 0.68}" height="${sl - 1}" rx="1.5" fill="${mine ? 'var(--me)' : 'var(--opp)'}" stroke="${mine ? 'var(--me-edge)' : 'var(--opp-edge)'}" stroke-width=".6"/>`; }
-    if (n) t += `<text x="${tx}" y="${isTop ? G.top + 2 + n * sl + 11 : G.bot - 2 - n * sl - 4}" font-size="10" font-weight="700" text-anchor="middle" fill="#efe6d2">${n}</text>`;
-    return t;
-  };
-  s += tray(offBot, true, false) + tray(offMe, false, true);
-  // what the board is being played for (the user's request, 2026-11-28; the analyzer draws the same tag): the middle of the
-  // side tray in landscape, the free end of Open Sage's strip in portrait
-  const tag = gameTag();
-  if (!G.port) s += tag.map((t, i) => `<text class="gtag" x="${tx}" y="${G.mid + 4 + (i - (tag.length - 1) / 2) * 13}" font-size="${t.length <= 3 ? 12 : t.length === 4 ? 10.5 : t.length === 5 ? 9.5 : 8.5}" font-weight="700" text-anchor="middle" fill="#efe6d2" opacity=".92">${t}</text>`).join('');
-  else s += `<text class="gtag" x="${S.set.mirror ? G.xR - 3 : G.xL + 3}" y="${G.trayY.bot + G.th / 2 + 4}" font-size="10.5" font-weight="700" text-anchor="${S.set.mirror ? 'end' : 'start'}" fill="#efe6d2" opacity=".92">${tag.join(' ')}</text>`;
   // arrows: Open Sage's last move (or a reviewed decision's plays)
-  const v = S.ui.view;
-  if (v && v.arrows) { const offs = sharedArrowOffsets(v.arrows); v.arrows.forEach((a, i) => { s += arrowsSvg(a.steps, a.mine, a.colour, a.before, offs[i]); }); }
+  const v = S.ui.view, sets = [], cube = gm ? gm.cube : { value: 1, owner: 0 }, c = R.counts(b);
+  if (v && v.arrows) for (const a of v.arrows) sets.push(arrowSet(a.steps, a.mine, a.colour, a.before));
   // Open Sage's last move: its arrows show until you roll or double (the user's rule, 2026-11-25), and when the game ends
-  else if (gm && gm.last && gm.last.who === 'bot' && ((gm.phase === 'preroll' && gm.onRoll === 'me') || gm.phase === 'over')) s += arrowsSvg(gm.last.steps, false, 'var(--arrow)', gm.last.before);
-  // dice and the cube being offered
+  else if (gm && gm.last && gm.last.who === 'bot' && ((gm.phase === 'preroll' && gm.onRoll === 'me') || gm.phase === 'over')) sets.push(arrowSet(gm.last.steps, false, 'var(--arrow)', gm.last.before));
+  if (sets.length > 1) sharedArrowOffsets(sets);
+  // dice and the cube being offered: your dice always on the right half of the board, Open Sage's on the left, whatever side the home
+  // boards are on (the user's rule, 2026-11-25); a cube being offered sits on the offerer's half
   G.diceBox = null; G.rollBox = null;
-  const ds = Math.min(G.zh * 0.95, G.pw * 0.82, 40);
-  if (v && v.dice) {               // (25 December 2026) a decision shown with its roll, on the roller's half, as the review page draws it: { roll, mine }
-    const cx = v.dice.mine ? G.colX(9) : G.colX(3), y = mid - ds / 2, gap = ds * 0.25, who = v.dice.mine ? 'me' : 'bot';
-    s += dieSvg(cx - ds - gap / 2, y, ds, v.dice.roll[0], false, who) + dieSvg(cx + gap / 2, y, ds, v.dice.roll[1], false, who);
-  }
+  let dice = null, offer = null;
+  const box = () => { const D = BOARD.diceAt(G, true); return [D.x1 - 6, D.y - 6, D.x2 + D.s + 6, D.y + D.s + 18]; };
+  if (v && v.dice) dice = { v: v.dice.roll, mine: v.dice.mine, right: v.dice.mine };      // (25 December 2026) a decision shown with its roll, as the review page draws it: { roll, mine }
   if (gm && !v) {
-    // your dice always on the right half of the board, Open Sage's on the left, whatever side the home boards are on
-    // (the user's rule, 2026-11-25); a cube being offered sits on the offerer's half
-    const rightX = G.colX(9), leftX = G.colX(3);
-    if (gm.phase === 'opening' && gm.opening) {
-      const ry = mid - ds / 2;
-      s += dieSvg(leftX - ds / 2, ry, ds, gm.opening.bot, false, 'bot') + dieSvg(rightX - ds / 2, ry, ds, gm.opening.me, false, 'me');
-    } else if (gm.dice && gm.phase === 'move') {
-      const mine = gm.onRoll === 'me', who = mine ? 'me' : 'bot', t = mine ? getTurn() : null, order = t ? t.order : gm.dice;
-      const gap = ds * 0.25, cx = mine ? rightX : leftX, y = mid - ds / 2, x1 = cx - ds - gap / 2, x2 = cx + gap / 2;
-      if (t && doubles(order)) {
-        const left = t.remaining().length;
-        s += dieSvg(x1, y, ds, order[0], left === 0, who) + dieSvg(x2, y, ds, order[1], left === 0, who);
-        s += `<text x="${cx}" y="${y + ds + 13}" font-size="11" font-weight="700" text-anchor="middle" fill="var(--ink)" opacity=".75">${left ? `${left} to play` : 'done'}</text>`;
-      } else {
-        const rem = t ? t.remaining() : order;
-        s += dieSvg(x1, y, ds, order[0], !!t && !rem.includes(order[0]), who) + dieSvg(x2, y, ds, order[1], !!t && !rem.includes(order[1]), who);
-      }
-      if (mine) G.diceBox = [x1 - 6, y - 6, x2 + ds + 6, y + ds + 18];
-    } else if (rollTapOn()) {          // the roll tap: where your dice will be (the dice box's place), nothing drawn
-      const gap = ds * 0.25, y = mid - ds / 2, x1 = rightX - ds - gap / 2, x2 = rightX + gap / 2;
-      G.rollBox = [x1 - 6, y - 6, x2 + ds + 6, y + ds + 18];
-    }
-    if (gm.phase === 'offer' && gm.offer) {
-      const x = gm.offer.by === 'me' ? rightX : leftX, size = Math.min(ds * 1.15, 44);
-      s += cubeAt(mid - size / 2, gm.offer.value, x, size, true);
-    }
+    if (gm.phase === 'opening' && gm.opening) dice = { open: [gm.opening.bot, gm.opening.me] };
+    else if (gm.dice && gm.phase === 'move') {
+      const mine = gm.onRoll === 'me', t = mine ? getTurn() : null, order = t ? t.order : gm.dice, rem = t ? t.remaining() : order;
+      dice = { v: order, mine, right: mine };
+      if (t && doubles(order)) { dice.dim = [!rem.length, !rem.length]; dice.note = rem.length ? `${rem.length} to play` : 'done'; }
+      else dice.dim = order.map((d) => !!t && !rem.includes(d));
+      if (mine) G.diceBox = box();
+    } else if (rollTapOn()) G.rollBox = box();      // the roll tap: where your dice will be, nothing drawn
+    if (gm.phase === 'offer' && gm.offer) offer = { v: gm.offer.value, right: gm.offer.by === 'me' };
   }
-  if (drag && drag.lifted && drag.xy) s += chk(drag.xy[0], drag.xy[1], true, '', 'opacity=".92"');
-  s += '<g id="fx"></g>';
-  svg.innerHTML = s;
+  const up = drag && drag.lifted;
+  svg.innerHTML = BOARD.svg(G, { board: b, off: [15 - c.me - (up ? 1 : 0), 15 - c.op], cube: { at: !cube.owner ? 0 : cube.owner === 'me' ? 1 : 2, v: !cube.owner && cube.value === 1 ? 64 : cube.value },
+    pips: S.set.pips ? R.pips(b) : null, tag: gameTag(), dice, arrows: sets.filter((a) => a.ends.length), targets: drag && drag.targets, offer, lifted: up && drag.xy }) + '<g id="fx"></g>';
 }
 const doubles = (o) => o && o[0] === o[1];
 // A step two plays share at the same spots (e.g. 5/2 from the same checker in both the best play and yours) would draw
 // one arrow over the other: each set's copy is moved sideways, in opposite directions, so both colours show (the user's
 // report, 2026-12-01). Steps that only share points but start or end on different checkers are already apart and stay.
-// Returns, per arrow set, the sideways offset of each step in checker radii (0 = not shared).
+// Gives each arrow set (arrowSet) its offs: the sideways offset of each step in checker radii (0 = not shared).
 function sharedArrowOffsets(sets) {
-  const ends = sets.map((a) => arrowEnds(a.steps, a.mine, a.before)), near = GEO.r * 0.5;
+  const ends = sets.map((a) => a.ends), near = GEO.r * 0.5;
   const same = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < near && Math.hypot(p[2] - q[2], p[3] - q[3]) < near;
-  return ends.map((E, i) => E.map((e) => {
+  sets.forEach((a, i) => { a.offs = a.ends.map((e) => {
     const who = [];
     ends.forEach((F, j) => { if (j === i || F.some((f) => same(e, f))) who.push(j); });
     return who.length < 2 ? 0 : (who.indexOf(i) - (who.length - 1) / 2) * 0.62;
-  }));
+  }); });
 }
 // Where each arrow of a play starts and ends: [x1, y1, x2, y2] per step, the stacks' heights followed as the steps are
 // played, so each arrow starts and ends on a checker.
@@ -1345,30 +1390,15 @@ function arrowEnds(steps, mine, before) {
     return [x1, y1, x2, y2];
   });
 }
-// Arrows for steps [[from, to, hit], ...] in the mover's numbering; mine = you moved. offs: per step, a sideways shift in
-// checker radii (sharedArrowOffsets).
-function arrowsSvg(steps, mine, colour, before, offs) {
-  if (!steps || !steps.length) return '';
-  const G = GEO;
-  const mk = 'ah' + colour.replace(/[^a-z0-9]/gi, '');     // a marker per colour (the quiz shows the best and your play together)
-  let t = `<defs><marker id="${mk}" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${colour}" stroke="#3a2a10" stroke-width="1"/></marker></defs>`;
-  arrowEnds(steps, mine, before).forEach(([x1, y1, x2, y2], si) => {
-    const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1;
-    const o = (offs && offs[si]) ? offs[si] * G.r : 0, px = (-dy / len) * o, py = (dx / len) * o;   // sideways, for a shared step
-    const sx = x1 + (dx / len) * G.r * 0.6 + px, sy = y1 + (dy / len) * G.r * 0.6 + py, ex = x2 - (dx / len) * G.r * 0.95 + px, ey = y2 - (dy / len) * G.r * 0.95 + py;
-    const bend = Math.min(40, len * 0.18), mx = (sx + ex) / 2 - (dy / len) * bend, my = (sy + ey) / 2 + (dx / len) * bend;
-    const d = `M${sx},${sy} Q${mx},${my} ${ex},${ey}`;
-    t += `<path d="${d}" fill="none" stroke="#3a2a10" stroke-width="5" stroke-linecap="round" opacity=".5"/>`;
-    t += `<path d="${d}" fill="none" stroke="${colour}" stroke-width="3" stroke-linecap="round" marker-end="url(#${mk})"/>`;
-  });
-  return t;
-}
+// Arrows for steps [[from, to, hit], ...] in the mover's numbering; mine = you moved. (An arrowhead per colour: the quiz shows the
+// best and your play together.)
+const arrowSet = (steps, mine, colour, before) => ({ ends: arrowEnds(steps, mine, before), colour, edge: 'var(--arrow-edge)', shade: '.5', id: 'ah' + colour.replace(/[^a-z0-9]/gi, '') });
 // ---------------- animation
 function animTo(fromXY, toXY, mine, ms) {
   return new Promise((res) => {
     if (!ms) return res();
     const fx = document.querySelector('#board #fx'); if (!fx) return res();
-    fx.innerHTML = chk(fromXY[0], fromXY[1], mine, '', 'id="ghost"');
+    fx.innerHTML = BOARD.checker(GEO, fromXY[0], fromXY[1], mine, '', 'id="ghost"');
     const g = fx.querySelector('#ghost'), t0 = performance.now();
     const step = (now) => {
       const k = Math.min(1, (now - t0) / ms), e = k < 0.5 ? 2 * k * k : 1 - (-2 * k + 2) ** 2 / 2;
@@ -1426,7 +1456,7 @@ function hitTest(x, y) {
   if (x >= G.x0 && x < G.barX) c = Math.floor((x - G.x0) / G.pw);
   else if (x >= G.barX + G.bw && x < G.barX + G.bw + 6 * G.pw) c = 6 + Math.floor((x - G.barX - G.bw) / G.pw);
   if (c < 0 || c > 11) return null;
-  return { kind: 'point', p: colPoint(c, y < G.mid) };
+  return { kind: 'point', p: BOARD.point(c, y < G.mid, S.set.mirror) };
 }
 function svgXY(ev) { const r = $('board').getBoundingClientRect(); return [ev.clientX - r.left, ev.clientY - r.top]; }
 function myTurnToMove() { const gm = S.game; return gm && gm.phase === 'move' && gm.onRoll === 'me' && !busy && !S.ui.view && !atHome(); }
@@ -1580,7 +1610,7 @@ function renderSide() {
 function startScreen() {
   const dis = !engFree(), M = S.match, open = !!(M && !M.over), at = atHome() ? S.game : null, live = !!at && at.phase !== 'over', last = live ? null : at, F = S.pf && !S.pf.on && S.pf.g;
   let h = '<div class="card">';
-  h += last ? `<p>Last game: ${esc(resultText(last))}${last.er ? ` · ER ${last.er.er.toFixed(2)}` : ''}.</p>` : '<p>Play Open Sage on this device: no connection needed.</p>';
+  h += last ? `<p>Last game: ${esc(resultText(last))}${last.er ? ` · ER ${last.er.er.toFixed(2)}` : ''}.</p>` : `<p>${TARGET === 'tile' ? 'No game played on this device yet.' : 'Play Open Sage on this device: no connection needed.'}</p>`;
   // (Play From Position) home over a game that waits: it goes on where it stood
   if (live) h += `<div class="row big">${btn(at.rules.type === 'match' ? `Continue the ${at.rules.length}-point match (${at.score.me}–${at.score.bot})` : 'Continue the cash game', 'gameResume()', 'primary')}</div>`;
   else if (open) h += `<div class="row big">${btn(`Continue the ${M.length}-point match (${M.score.me}–${M.score.bot})`, 'continueMatch()', 'primary', dis)}</div>`;
@@ -1871,35 +1901,6 @@ async function pfKeep(f0, ans) {
   if (D) { f.made = D.made || f.made; f.from = D.from || f.from; if (f.deep && D.deep && !f.deep.replaced) f.deep.replaced = { kind: D.deep.level === 'medium' ? 'medium' : 'high', ...Object.fromEntries(['at', 'method', 'rules'].filter((k) => D.deep[k]).map((k) => [k, String(D.deep[k])])) }; }
   return posWrite(f.id, f, ans || null, null);
 }
-function viewDecision(i) {
-  const gm = S.game, d = gm.decisions[i]; if (!d) return;
-  const board = d.k === 'T' || d.k === 'P' || d.k === 'B' ? R.flip(d.board) : d.board.slice();
-  const arrows = [];
-  if (d.k === 'M') {
-    const lpP = R.legalPlays(d.board, d.dice[0], d.dice[1]), pl = lpP.plays.get(R.key(d.after)), bs = d.res.bestB && lpP.plays.get(R.key(d.res.bestB));
-    if (bs && pl !== bs) arrows.push({ steps: bs.seq.map((s) => [s.from, s.to, s.hit]), mine: true, colour: 'var(--good)', before: d.board });
-    if (pl) arrows.push({ steps: pl.seq.map((s) => [s.from, s.to, s.hit]), mine: true, colour: 'var(--bad)', before: d.board });
-  }
-  const cubeOwner = d.cube.owner === 0 ? 0 : (d.k === 'T' || d.k === 'P' || d.k === 'B') ? (d.cube.owner === 'bot' ? 1 : 2) : (d.cube.owner === 'me' ? 1 : 2);
-  const xg = R.xgid(d.k === 'T' || d.k === 'P' || d.k === 'B' ? d.board : d.board, { value: d.cube.value, owner: cubeOwner }, d.dice || null, d.rules,
-    { mine: d.k === 'T' || d.k === 'P' || d.k === 'B' ? d.score.bot : d.score.me, theirs: d.k === 'T' || d.k === 'P' || d.k === 'B' ? d.score.me : d.score.bot, crawford: d.score.crawford });
-  let p = `<div class="card"><div class="status">Turn ${d.turn}: ${esc(decPlayed(d))}${d.k === 'M' ? '' : ''}</div>`;
-  if (d.k === 'M') {
-    p += `<div class="small"><span class="key bad">■</span> your play ${esc(d.played)} · <span class="key good">■</span> best ${esc(d.res.best)} · cost ${d.res.cost.toFixed(3)} (${esc(d.res.src)})</div><table class="mini"><tr><th>Play</th><th>Equity</th><th>Cost</th></tr>`;
-    const top = d.res.cands[0].e;
-    for (const c of d.res.cands) p += `<tr${R.same(c.b, d.after) ? ' class="sel"' : ''}><td>${esc(c.name)}</td><td>${eqs(c.e)}</td><td>${(top - c.e).toFixed(3)}</td></tr>`;
-    if (!d.res.cands.some((c) => R.same(c.b, d.after))) p += `<tr class="sel"><td>${esc(d.played)}</td><td>${eqs(d.res.playedE)}</td><td>${(top - d.res.playedE).toFixed(3)}</td></tr>`;
-    p += '</table>';
-  } else if (d.k === 'R' || d.k === 'D') {
-    p += `<div class="small">You ${d.k === 'D' ? 'doubled' : 'rolled without doubling'}; best: ${esc(d.res.best)} · cost ${d.res.cost.toFixed(3)}</div>${cubeTable(d.res, 'me')}`;
-  } else {
-    p += `<div class="small">Open Sage doubled; you ${{ T: 'took', P: 'passed', B: 'beavered' }[d.k]}. Best: ${esc(d.res.best)} · cost ${d.res.cost.toFixed(3)}</div>`;
-    p += `<table class="mini"><tr><td>Take</td><td>${eqs(d.res.E.T)}</td></tr><tr><td>Pass</td><td>${eqs(d.res.E.P)}</td></tr>${isFinite(d.res.E.B) ? `<tr><td>Beaver</td><td>${eqs(d.res.E.B)}</td></tr>` : ''}</table><div class="muted small">Your equity, per cube before the double, at 3-ply.</div>`;
-  }
-  p += `<div class="xgid"><code>${esc(xg)}</code></div><div class="row">${btn('Copy XGID', `copyText(${esc(JSON.stringify(xg))})`)}${btn('Back', 'closeView()', 'primary')}</div></div>`;
-  S.ui.view = { board, arrows, panel: p }; renderAll();
-}
-function closeView() { S.ui.view = null; renderAll(); }
 async function copyText(t) { try { await navigator.clipboard.writeText(t); toast('Copied'); } catch (e) { toast('Copy blocked: select the text and copy it'); } }
 
 // ------------------------------------------------------------- the review: your errors, or every move, in the analyzer's display
@@ -2143,17 +2144,18 @@ const RV_WORKERS = Math.max(2, Math.min(6, navigator.hardwareConcurrency || 6));
 // Claude for the review's Explain and Go deeper. The frame's objects (the options, its AbortSignal, Go deeper's tools,
 // images) belong to another JavaScript realm, and the platform's sample() refuses them ("options must be a plain
 // object"), so each call is rebuilt here, in this page's realm, before it goes on.
-function rvClaude() {
+// ---- shared/claude.js: Claude for a page in a frame. Change it in shared/claude.js only, then: python3 tools/build.py --write
+// The page in the frame asks Claude through this page's capability. Objects made in the frame belong to another realm, and the
+// capability refuses them, so each call is rebuilt here before it goes on. page: how the message names this page ('tile' or 'page');
+// veto: told 'sample' when Claude is not there and 'refused' when a call is not granted (BG Play), or left out.
+function claudeBridge(page, veto) {
   if (!window.claude || !window.claude.use) return null;
   let real = null;
   const get = async () => real || (real = await window.claude.use('sample'));
   const plain = (x) => (x == null ? x : JSON.parse(JSON.stringify(x)));
   const sample = async (input, opts) => {
     const f = await get();
-    // (bg-anywhere, 12 December 2026) "Claude works here" kept current: nothing from use('sample'), or a refused call,
-    // withdraws this copy's offer to write for other devices for a while (quiz.js pxVeto)
-    const veto = (w) => { try { if (window.BQ && BQ.pxVeto) BQ.pxVeto(w); } catch (e) { /* none */ } };
-    if (!f) { veto('sample'); throw Object.assign(new Error('Claude is not available to this tile'), { code: 'not_granted' }); }
+    if (!f) { if (veto) veto('sample'); throw Object.assign(new Error(`Claude is not available to this ${page}`), { code: 'not_granted' }); }
     const o = {};
     for (const k of Object.keys(opts || {})) {
       const v = opts[k];
@@ -2170,11 +2172,16 @@ function rvClaude() {
       else if (v === null || ['string', 'number', 'boolean'].includes(typeof v)) o[k] = v;
       else o[k] = plain(v);
     }
-    return Promise.resolve(f(typeof input === 'string' ? input : plain(input), o)).catch((e) => { if (e && e.code === 'not_granted') veto('refused'); throw e; });
+    const p = f(typeof input === 'string' ? input : plain(input), o);
+    return veto ? Promise.resolve(p).catch((e) => { if (e && e.code === 'not_granted') veto('refused'); throw e; }) : p;
   };
   sample.limits = async () => { const f = await get(); return f && f.limits ? plain(await f.limits()) : { images: false }; };
   return { use: async (name) => (name === 'sample' && (await get()) ? sample : null) };
 }
+// ---- end of shared/claude.js
+// (bg-anywhere, 12 December 2026) "Claude works here" kept current: nothing from use('sample'), or a refused call, withdraws this
+// copy's offer to write for other devices for a while (quiz.js pxVeto)
+const rvClaude = () => claudeBridge('tile', (w) => { try { if (window.BQ && BQ.pxVeto) BQ.pxVeto(w); } catch (e) { /* none */ } });
 // qx (the Blunder Quiz's Explain, 2026-11-28): the same page, hidden, for one quiz position: Go deeper's analysis or the
 // Copy data for Max effort text, reported through qx's callbacks (review.js rvQx). The game's engine stops meanwhile, as
 // for a review, and comes back with closeReview().
@@ -2422,6 +2429,8 @@ async function showReview(items, title, at, opp, qx, recs, bg, open) {
     // (25 December 2026) goes(): a Medium or High asked for now goes on when the page is left; jobs: what this page's engine has worked
     // out, for the job of it that this computer writes on its background page
     ...(!qx && !bg && TARGET === 'tile' && window.BQ && BQ.h1Goes ? { goes: BQ.h1Goes, ...(bgAny() && BQ.jobStore ? { jobs: BQ.jobStore() } : {}) } : {}),
+    // (27 December 2026) "Roll out" by hand on a device that holds its work: on a computer that is open (quiz.js ejRoll)
+    ...(!qx && !bg && TARGET === 'tile' && window.BQ && BQ.ejRoll ? { roll: (r0, on) => { try { return BQ.ejRoll(JSON.parse(JSON.stringify(r0 || {})), on); } catch (e) { return null; } } } : {}),
     ...(!qx && recs && window.BQ && BQ.h1Review ? { h1: (r0, on) => {
       try {
         const r = JSON.parse(JSON.stringify(r0 || {})), it = items.find((x) => x.id === r.item);

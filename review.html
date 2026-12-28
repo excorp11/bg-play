@@ -5,27 +5,73 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>BG Play review</title>
 <style>
+  /* ---- shared/style.css: the tiles' one style sheet: the palette, the buttons, the error colours, the stamp, an explanation's text. Change it in shared/style.css only, then: python3 tools/build.py --write */
+  /* (a) THE PALETTE. Every colour of every tile has its name here and nowhere else (tests/build/test_style.py). A tile's own rules
+     use the names; what a tile draws bigger or smaller stands in its own rules after this block.
+     A colour scheme is one block of values: copy the names of "the board" (and, for a scheme that goes further, "the page") into
+     :root[data-scheme=NAME] { ... }, and the dark values into :root[data-scheme=NAME][data-theme=dark] { ... } and the same inside
+     @media (prefers-color-scheme: dark) for :root[data-scheme=NAME]:not([data-theme=light]). The test reads the blocks and
+     checks that the checkers stand out from the bar and from each other. */
   :root {
-    color-scheme: light dark;
-    --bg: #efece4; --panel: #fbfaf7; --ink: #1d1d1b; --muted: #6b6a65; --line: #dcd8cd;
-    --accent: #2f5d8a; --accent-ink: #fff; --good: #2e7d4f; --warn: #b5651d; --bad: #b23a3a;
+    /* the page */
+    --bg: #efece4; --panel: #fbfaf7; --ink: #1d1d1b; --muted: #6b6a65; --line: #dcd8cd; --sel: #e7eef6;
+    --accent: #2f5d8a; --accent-ink: #fff; --good: #2e7d4f; --warn: #b5651d; --bad: #b23a3a; --yel: #957100; --doc: #6b4fa0; --hint: #e8871e;
+    /* the board: the two sides' checkers (Blue is you, White the opponent), the felt, the frame, the bar, the points */
     --c-blue: #2f5d8a; --c-blue-edge: #1e4166; --c-blue-ink: #fff; --c-white: #fbfaf7; --c-white-edge: #6f6c63; --c-white-ink: #222;
-    --me: var(--c-blue); --me-edge: var(--c-blue-edge); --me-ink: var(--c-blue-ink); --opp: var(--c-white); --opp-edge: var(--c-white-edge); --opp-ink: var(--c-white-ink);
-    --felt: #d9cfb7; --frame: #6b5a43; --pt1: #a8875c; --pt2: #e9e0cc; --sel: #e7eef6;
+    --felt: #d9cfb7; --frame: #6b5a43; --pt1: #a8875c; --pt2: #e9e0cc;
+    --bar: var(--frame); --bar-rim: #f4ead2;      /* the bar (drawn at 85% over the felt) and the pale rim of a checker on it */
+    --tray: #000; --num: #efe6d2;                 /* the trays' shade (at 18%), and the numbers and words on the frame */
+    --cube: #f4efe2; --cube-edge: #222; --cube-ink: #222;
+    /* arrows and rings on the board. A play's: green the best, grey close, yellow an error, red a blunder, each with its rim; --arrow a
+       play with no judgement (the opponent's last move). Rings where checkers arrived, and round one that was hit. */
+    --arrow: #e8871e; --arrow-edge: #3a2a10; --arr-plain: #e8871e; --arr-plain-edge: #5a2d00;
+    --arr-best: #2e9e4f; --arr-best-edge: #0e3a1c; --arr-close: #a4a4a4; --arr-close-edge: #3a3a3a;
+    --arr-error: #f2c230; --arr-error-edge: #5c4500; --arr-blunder: #e0413a; --arr-blunder-edge: #5a0f0b;
+    --mark: var(--good); --mark-hit: var(--bad); --mark-last: var(--arrow);
+    /* made from the names above, so a scheme need not name them: soft grounds, and inks dark enough to read on them */
+    --sunk: color-mix(in srgb, var(--ink) 5%, var(--bg)); --muted-ink: color-mix(in srgb, var(--muted) 90%, var(--ink));
+    --good-soft: color-mix(in srgb, var(--good) 12%, var(--panel)); --good-ink: color-mix(in srgb, var(--good) 85%, var(--ink));
+    --warn-soft: color-mix(in srgb, var(--warn) 12%, var(--panel)); --warn-ink: color-mix(in srgb, var(--warn) 75%, var(--ink));
+    --yel-soft: color-mix(in srgb, var(--arr-error) 25%, var(--panel)); --yel-ink: color-mix(in srgb, var(--yel) 75%, var(--ink));
+    --bad-soft: color-mix(in srgb, var(--bad) 12%, var(--panel)); --doc-soft: color-mix(in srgb, var(--doc) 12%, var(--panel));
+    /* sizes a tile may set after this block: a button's corner, height and side padding; a stamp's text */
+    --btn-r: 10px; --btn-h: 40px; --btn-p: 12px; --stamp-fs: 11.5px;
   }
-  /* dark: the system's setting, unless the page is told otherwise (data-theme), as in BG Play */
-  @media (prefers-color-scheme: dark) { :root:not([data-theme=light]) {
-      --bg: #151514; --panel: #1f1f1d; --ink: #ecebe6; --muted: #a3a199; --line: #34332f;
-      --accent: #6fa3d8; --accent-ink: #0d1b28; --good: #6cc392; --warn: #e3a25f; --bad: #e07a7a;
-      --c-blue: #5b8fc4; --c-blue-edge: #9cc0e6; --c-white: #efece4; --c-white-edge: #8f8b80;
-      --felt: #3a352b; --frame: #22201b; --pt1: #7a6243; --pt2: #575043; --sel: #22303d; } }
-  :root[data-theme=dark] {
-      --bg: #151514; --panel: #1f1f1d; --ink: #ecebe6; --muted: #a3a199; --line: #34332f;
-      --accent: #6fa3d8; --accent-ink: #0d1b28; --good: #6cc392; --warn: #e3a25f; --bad: #e07a7a;
-      --c-blue: #5b8fc4; --c-blue-edge: #9cc0e6; --c-white: #efece4; --c-white-edge: #8f8b80;
-      --felt: #3a352b; --frame: #22201b; --pt1: #7a6243; --pt2: #575043; --sel: #22303d; }
-  /* Swap colours: the side on roll plays White, the other side Blue. */
+  /* who has which colour: "me" the side at the bottom, "opp" the other; body.swapc: the colours swapped (BG Play's setting) */
+  :root { --me: var(--c-blue); --me-edge: var(--c-blue-edge); --me-ink: var(--c-blue-ink); --opp: var(--c-white); --opp-edge: var(--c-white-edge); --opp-ink: var(--c-white-ink); }
   body.swapc { --me: var(--c-white); --me-edge: var(--c-white-edge); --me-ink: var(--c-white-ink); --opp: var(--c-blue); --opp-edge: var(--c-blue-edge); --opp-ink: var(--c-blue-ink); }
+  /* dark: the system's setting, unless the page is told otherwise (data-theme) */
+  @media (prefers-color-scheme: dark) { :root:not([data-theme=light]) {
+    --bg: #151514; --panel: #1f1f1d; --ink: #ecebe6; --muted: #a3a199; --line: #34332f; --sel: #22303d;
+    --accent: #6fa3d8; --accent-ink: #0d1b28; --good: #6cc392; --warn: #e3a25f; --bad: #e07a7a; --yel: #f2c230; --doc: #c3a8f0;
+    --c-blue: #5b8fc4; --c-blue-edge: #9cc0e6; --c-white: #efece4; --c-white-edge: #8f8b80;
+    --felt: #3a352b; --frame: #22201b; --pt1: #7a6243; --pt2: #575043; } }
+  :root[data-theme=dark] {
+    --bg: #151514; --panel: #1f1f1d; --ink: #ecebe6; --muted: #a3a199; --line: #34332f; --sel: #22303d;
+    --accent: #6fa3d8; --accent-ink: #0d1b28; --good: #6cc392; --warn: #e3a25f; --bad: #e07a7a; --yel: #f2c230; --doc: #c3a8f0;
+    --c-blue: #5b8fc4; --c-blue-edge: #9cc0e6; --c-white: #efece4; --c-white-edge: #8f8b80;
+    --felt: #3a352b; --frame: #22201b; --pt1: #7a6243; --pt2: #575043; }
+  /* (b) BUTTONS */
+  button { font: inherit; padding: 0 var(--btn-p); cursor: pointer; white-space: nowrap; }
+  button, .btn, .btnlink { color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: var(--btn-r); min-height: var(--btn-h); }
+  .btnlink { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
+  button.primary, .btnlink.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 650; }
+  button:disabled { opacity: .45; }
+  /* (c) ERROR COLOURS (the user's rule, 27 November 2026: XG's thresholds): grey under 0.020, yellow an error (0.020 to 0.080), red a
+     blunder (0.080 or more), green the best play. The numbers themselves are in shared/versions.json. */
+  :root { --e-best: var(--good); --e-close: var(--muted); --e-error: var(--yel); --e-blunder: var(--bad); }
+  /* (d) THE STAMP under an explanation: quiet lines, a link in them in the same colour */
+  .xstamp, .bqst, .xpl-stamp, .stamp p { color: var(--muted); font-size: var(--stamp-fs); }
+  .xstamp a, .xpl-stamp a, .stamp a { color: inherit; }
+  /* (e) AN EXPLANATION'S TEXT: rolls such as 4-3 never break across lines; a wide table scrolls by itself */
+  .nw { white-space: nowrap; }
+  .mdt { overflow-x: auto; }
+  .mdt table { border-collapse: collapse; }
+  .mdt th, .mdt td { border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+  .mdt th { color: var(--muted); font-weight: 600; }
+  .mdt .num { text-align: right; font-variant-numeric: tabular-nums; }
+  /* ---- end of shared/style.css */
+  :root { color-scheme: light dark; --btn-r: 9px; --btn-h: 34px; --btn-p: 10px; }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
     font: 13px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
@@ -48,7 +94,7 @@
   .xbody ul { margin: 4px 0; padding-left: 18px; } .xbody li { margin: 3px 0; } .xbody p { margin: 4px 0; }
   .xfoot { font-size: 11.5px; color: var(--muted); }
   .xfoot.close { color: var(--warn); }
-  .xstamp a { color: inherit; } .xbody .xstamp + .xstamp { margin-top: 1px; }
+  .xbody .xstamp + .xstamp { margin-top: 1px; }
   .xfold { display: flex; flex-direction: column; gap: 5px; }
   .xfoldbar { min-height: 30px; width: 100%; padding: 0 8px; font-size: 12.5px; color: var(--muted); }
   .xfold.shut .xfoldin { display: none; }
@@ -67,16 +113,15 @@
   .pvlist table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
   .pvlist td { padding: 0 6px; height: 28px; border-bottom: 1px solid var(--line); white-space: nowrap; cursor: pointer; }
   .pvlist td.n { color: var(--muted); width: 14px; } .pvlist td.mv { font-weight: 600; width: 100%; }
-  .pvlist td.err { text-align: right; color: var(--bad); } .pvlist td.err.best { color: var(--good); } .pvlist td.err.error { color: var(--yel); } .pvlist td.err.close { color: var(--muted); }
+  .pvlist td.err { text-align: right; color: var(--e-blunder); } .pvlist td.err.best { color: var(--e-best); } .pvlist td.err.error { color: var(--e-error); } .pvlist td.err.close { color: var(--e-close); }
   .pvlist tr.on td { background: var(--sel); }
-  .xfoot.ok { color: var(--good, #2e7d4f); } .xfoot ul { margin: 4px 0; padding-left: 16px; color: var(--ink, #222); } .xfoot summary { cursor: pointer; }
+  .xfoot.ok { color: var(--good); } .xfoot ul { margin: 4px 0; padding-left: 16px; color: var(--ink); } .xfoot summary { cursor: pointer; }
   .xbody.checking { opacity: .55; }
-  .nw { white-space: nowrap; }
-  .mdt { overflow-x: auto; margin: 6px 0 8px; -webkit-overflow-scrolling: touch; }
-  .mdt table { border-collapse: collapse; font-size: .9em; min-width: 100%; }
-  .mdt th, .mdt td { border-bottom: 1px solid var(--line); padding: 4px 6px; text-align: left; vertical-align: top; }
-  .mdt th { font-size: .88em; color: var(--muted); font-weight: 650; white-space: nowrap; }
-  .mdt td:first-child { white-space: nowrap; font-weight: 600; } .mdt .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .mdt { margin: 6px 0 8px; -webkit-overflow-scrolling: touch; }
+  .mdt table { font-size: .9em; min-width: 100%; }
+  .mdt th, .mdt td { padding: 4px 6px; }
+  .mdt th { font-size: .88em; font-weight: 650; white-space: nowrap; }
+  .mdt td:first-child { white-space: nowrap; font-weight: 600; } .mdt .num { white-space: nowrap; }
   .booknote { font-size: 11.5px; color: var(--muted); margin: 6px 4px 2px; line-height: 1.35; } .booknote.rule { color: var(--ink, inherit); } .booknote.exc, .booknote.models { color: var(--warn); }
   .mdl { font-size: 9.5px; font-weight: 700; border: 1px solid var(--line); border-radius: 4px; padding: 0 3px; margin-left: 4px; color: var(--muted); } .mdl.rl { color: var(--warn); border-color: var(--warn); }
   .btag { display: block; font-size: 10px; color: var(--muted); }
@@ -89,11 +134,8 @@
   .md h1 { font-size: 16px; margin: 4px 0 8px; } .md h2 { font-size: 14px; margin: 12px 0 4px; } .md p, .md li { font-size: 12.5px; line-height: 1.4; } .md ul { padding-left: 18px; margin: 4px 0; }
   .bar-top { display: flex; align-items: center; gap: 6px; }
   .bar-top .title { flex: 1; font-weight: 650; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  button { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 9px;
-    padding: 0 10px; min-height: 34px; cursor: pointer; white-space: nowrap; }
   button.icon { min-width: 40px; min-height: 32px; font-size: 18px; line-height: 1; }
-  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 650; font-size: 15px; }
-  button:disabled { opacity: .45; }
+  button.primary { font-size: 15px; }
   .seg { display: flex; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; background: var(--panel); }
   .seg button { flex: 1; border: 0; border-radius: 0; min-height: 32px; padding: 0 4px; }
   .seg button + button { border-left: 1px solid var(--line); }
@@ -151,17 +193,14 @@
   .list td.n { color: var(--muted); width: 14px; }
   .list td.mv { font-weight: 600; overflow: hidden; text-overflow: ellipsis; max-width: 1px; width: 100%; }
   .list td.eq, .list td.err { text-align: right; }
-  .list td.err { color: var(--bad); font-size: 12px; }
+  .list td.err { color: var(--e-blunder); font-size: 12px; }
   .list td.d { font-size: 10.5px; color: var(--muted); text-align: right; }
-  .list tr.first td.err { color: var(--good); }
+  .list tr.first td.err { color: var(--e-best); }
   /* each play's error in the user's colours (2026-11-27, XG's error threshold): red a blunder (0.080 or more), yellow an error (0.020 to 0.080), grey a close play; the best green */
-  .list td.err.blunder { color: var(--bad); } .list td.err.error { color: var(--yel); } .list td.err.close { color: var(--muted); }
-  :root { --yel: #957100; }
-  @media (prefers-color-scheme: dark) { :root:not([data-theme=light]) { --yel: #f2c230; } }
-  :root[data-theme=dark] { --yel: #f2c230; }
+  .list td.err.blunder { color: var(--e-blunder); } .list td.err.error { color: var(--e-error); } .list td.err.close { color: var(--e-close); }
   /* a play equal to the best as shown (−0.000) is green too; costs in the cube verdict lines take the same colours */
-  .list td.err.best { color: var(--good); }
-  .ecost.blunder { color: var(--bad); } .ecost.error { color: var(--yel); } .ecost.close { color: var(--muted); } .ecost.best { color: var(--good); }
+  .list td.err.best { color: var(--e-best); }
+  .ecost.blunder { color: var(--e-blunder); } .ecost.error { color: var(--e-error); } .ecost.close { color: var(--e-close); } .ecost.best { color: var(--e-best); }
   .cubebox b.best { color: var(--good); }
   .row button.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 650; }
   .probs { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); text-align: center; font-variant-numeric: tabular-nums; }
@@ -239,8 +278,7 @@
   .verdict2 { font-size: 11.5px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .verdict2 b { font-weight: 650; }
   .samples { display: flex; gap: 4px; } .samples button { flex: 1; min-height: 22px; font-size: 10.5px; padding: 0 2px; }
   .samples button.on { background: var(--accent); color: var(--accent-ink); }
-  .btnlink { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 9px; min-height: 34px; padding: 0 10px; font-size: 13px; }
-  .btnlink.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 650; }
+  .btnlink { padding: 0 10px; font-size: 13px; }
   .toast { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 7px 12px; border-radius: 8px; font-size: 12px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 30; }
   .toast.show { opacity: .92; }
   /* The import's check step (U6, 2026-12-10): the board as read beside the image it was read from (side by side when the
@@ -276,6 +314,10 @@
   /* (S4 build 2, B2) the rollout a decision's error was counted from, above the page's own 4-ply list */
   .rvro { flex: none; max-height: 42%; overflow-y: auto; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); padding: 4px 8px; margin-bottom: 5px; font-size: 12px; line-height: 1.35; }
   .rvro .rvroh { font-weight: 650; } .rvro table { border-collapse: collapse; width: 100%; } .rvro td { padding: 1px 0; } .rvro td.r { text-align: right; font-variant-numeric: tabular-nums; }
+  /* (27 December 2026) the rollout box and the list of plays are one scroll, the list's heading always in view (review.js rvOneScroll) */
+  .rvscr { flex: 1 1 0; min-height: 112px; overflow-y: auto; overscroll-behavior: contain; position: relative; }
+  .rvscr .rvro { max-height: none; } .rvscr .list { overflow: visible; } .rvscr .list tr { scroll-margin-top: 32px; }
+  #side .rvscr .rvhead { display: block; position: sticky; top: 0; bottom: 0; z-index: 1; width: 100%; min-height: 28px; margin: 0 0 5px; padding: 0 8px; text-align: left; font-size: 12.5px; font-weight: 600; }
   .rvro .muted { color: var(--muted); } .list td.err.rvmine { color: var(--ink); font-style: italic; }
   /* (the inbox, 24 December 2026) "3 / 12" as a button, the list it opens, the decisions' marks, the Explanations button */
   button.rvpos { min-height: 32px; padding: 0 6px; border-radius: 8px; color: var(--ink); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--muted); }

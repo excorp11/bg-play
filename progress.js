@@ -32,7 +32,6 @@
     ['priming', 'Priming: your prime'], ['vs-priming', 'Primed: their prime'], ['bearin', 'Bearing in or off against contact'], ['backgame', 'Back game: yours'],
     ['holding', 'Holding game: your anchor'], ['vs-bearin', 'They bear in or off against you'], ['vs-backgame', 'Against a back game'],
     ['vs-holding', 'Against a holding game'], ['middle', 'Other middle game'], ['race', 'Race'], ['bearoff', 'Bear-off']];
-  const TYPE_NAME = Object.fromEntries(TYPES);
   // Cube errors by kind: missed and wrong doubles near the doubling point or near too good (GNU Backgammon's split, at an
   // equity of 0.95), wrong takes and passes.
   const KINDS = [['missed-DP', 'Missed double, near the doubling point'], ['missed-TG', 'Missed double, near too good (a cash)'],
@@ -133,8 +132,8 @@
   };
 
   // ------------------------------------------------------------- the queue
-  function load() { try { const x = JSON.parse(localStorage.getItem(KEY) || 'null'); if (x) { TR.q = x.q || []; TR.out = x.out || []; } } catch (e) { /* start empty */ } for (const r of TR.out) TR.docs.set(r.id, r); }
-  function persist() { try { localStorage.setItem(KEY, JSON.stringify({ q: TR.q, out: TR.out })); } catch (e) { saveWarn(e); } }   // full: the queue lives on in memory, and one warning a visit (S4)
+  function load() { try { const x = JSON.parse(localStorage.getItem(KEY) || 'null'); if (x) { TR.q = x.q || []; TR.out = x.out || []; for (const it of TR.q) delete it.away; } } catch (e) { /* start empty */ } for (const r of TR.out) TR.docs.set(r.id, r); }
+  function persist() { try { localStorage.setItem(KEY, JSON.stringify({ q: TR.q.filter((x) => !x.job), out: TR.out })); } catch (e) { saveWarn(e); } }   // full: the queue lives on in memory, and one warning a visit (S4)
   const tracked = (id) => TR.docs.has(id) || TR.out.some((r) => r.id === id);
   const queued = (id) => TR.q.some((x) => x.id === id || (x.ids && x.ids.includes(id))) || (TR.cur && TR.cur.id === id);
   // The games in a BG Play game file: [{id, ...}] with their own ids (a match: <file id>-g<n>).
@@ -155,14 +154,18 @@
   }
   // The game that just ended in the tile (called by app.js once its ER is done). Your decisions' results come along,
   // so they aren't worked out twice. The offline app keeps the game to send to the tile instead.
-  function gameOver(gm, M0) {
+  // (27 December 2026) early: called as the game ends, before its ER is there (app.js endGame): only a device that sends its
+  // games to a computer, with one open, queues the game then; the results still missing are the computer's to work out.
+  function gameOver(gm, M0, early) {
     const M = M0 || S.match;                         // the game's own match (a new one may have started since)
+    if (early && !(TARGET === 'tile' && window.BQ && BQ.ejCan && BQ.ejCan())) return;
     if (TARGET === 'pwa') return keepForTile(gm, M);
     const isMatch = gm.rules.type === 'match';
     if (isMatch && !M) return;
     const id = isMatch ? `${M.id}-g${gm.n}` : gm.id;
-    if (tracked(id) || queued(id)) return;
     const pre = {}; for (const d of gm.decisions) if (d.res && !d.res.err) pre[d.turn + ':' + d.k] = d.res;
+    const was = !tracked(id) && TR.q.find((x) => x.id === id && x.g); if (was && TR.cur == null) { was.pre = pre; GX.delete(was); persist(); }      // (queued as it ended: now with every result, should this device score it after all)
+    if (tracked(id) || queued(id)) return was ? void kick() : undefined;
     TR.q.push({ id, src: 'tile', at: gm.started, rules: gm.rules, ply: gm.ply, matchId: isMatch ? M.id : null,
       g: { n: gm.n, score: [gm.score.me, gm.score.bot], crawford: !!gm.crawford, events: gm.events }, pre });
     persist(); kick();
@@ -211,34 +214,71 @@
     const G = R.replayGames({ games: [{ n: it.g.n, score: it.g.score, crawford: it.g.crawford, events: it.g.events }] }, it.rules, { botNoDoubles: true })[0];
     return [{ ...it, G, events: it.g.events }];
   }
+  // (27 December 2026, the user's report of the 26th) A finished game goes to a computer to be scored. On his phone the scoring
+  // waited while the next game was played, while a review had the engine and while the phone slept: two games finished by 22:44
+  // UTC had their records at 23:00. Now a device that holds its work during a game (a phone, a tablet, under 8 cores) hands
+  // every game of its queue to a computer that is open, as the game ends, whatever its own engine does; it scores one itself
+  // only when no computer is open, or none has taken it in time (quiz.js, EJ, which also sees to it that a game is scored by
+  // one copy alone, wherever it comes from: this queue, a saved game's file, a game Claude was given to track).
+  // An item's away: another copy has every game of it that has no record yet; it stays in the queue until the records are here.
+  const GX = new WeakMap();
+  function gamesOf(it) { let g = GX.get(it); if (!g) { g = expand(it); GX.set(it, g); } return g; }
+  const qHere = () => TR.q.some((it) => !it.away);
+  const ej = () => (TARGET === 'tile' && window.BQ && BQ.ejOwn ? BQ : null);
+  function give() {
+    const B = ej(); if (!B) return;
+    const sends = B.ejSends(); let gone = false;
+    for (const it of TR.q.slice()) {
+      if (it.job) continue;
+      let L; try { L = gamesOf(it); } catch (e) { continue; }                       // (kick says why and drops it)
+      const left = L.filter((x) => !tracked(x.id));
+      if (!left.length) { if (!TR.busy) { if (it.ext && it.rules.type === 'match') dropPending(it.did); TR.q = TR.q.filter((x) => x !== it); gone = true; } continue; }
+      if (sends) it.away = left.map((x) => !(TR.cur && TR.cur.id === x.id) && B.ejGive(x.id, () => pack(x))).every(Boolean);
+      else if (it.away && B.ejFree(left.map((x) => x.id))) it.away = false;          // (a computer: another has let it go)
+    }
+    if (gone) persist();
+  }
+  // a game as a queue's item, whatever it came from: what a computer needs to score it (the results known here come along)
+  const pack = (x) => ({ src: x.src || 'tile', at: x.at, rules: x.rules, ply: x.ply == null ? null : x.ply, opp: x.opp || '', matchId: x.matchId || null,
+    g: x.g || { n: x.G.n, score: [x.G.score.me, x.G.score.bot], crawford: !!x.G.crawford, events: x.events }, pre: x.pre || {} });
+  // a game another device sent, taken here (quiz.js EJ): scored like this copy's own, never kept in this browser's queue
+  function scoreJob(id, d) { if (!tracked(id) && !TR.q.some((x) => x.job && x.id === id)) TR.q.push({ ...d, id, job: 1 }); kick(); }
   // Works through the queue in the engine's background priority (after Open Sage's moves and your ER).
   async function kick() {
     if (TARGET !== 'tile') return;
+    give();
     if (!DV.per) dvBench(); dvPresence();                // the engine may have just started (see DV)
     if (TR.busy || holdWork()) return;                   // (S4, G1) a device that holds its work during a game: after it
-    if (!TR.q.length) return roKick();
+    if (!qHere()) return roKick();
     if (ENG.state !== 'ready' || !ENG.pool) return;
     TR.busy = true; paint();
+    const seen = new Set(), B = ej(); let it;
     try {
-      while (TR.q.length && ENG.state === 'ready' && ENG.pool) {
-        const it = TR.q[0];
-        let games; try { games = expand(it); } catch (e) { TR.q.shift(); TR.err = `A game couldn't be read: ${e.message || e}`; persist(); continue; }
-        let stop = false;
+      while ((it = TR.q.find((x) => !x.away && !seen.has(x))) && ENG.state === 'ready' && ENG.pool) {
+        seen.add(it); const off = () => { TR.q = TR.q.filter((x) => x !== it); persist(); };
+        let games; try { games = gamesOf(it); } catch (e) { off(); if (it.job && B) B.ejBad(it.id, e); else TR.err = `A game couldn't be read: ${e.message || e}`; continue; }
+        let stop = false, rest = false;
         for (const x of games) {
           if (tracked(x.id)) continue;
           if (it.file) x.G = R.replayGames({ games: [{ n: x.G.n, score: [x.G.score.me, x.G.score.bot], crawford: x.G.crawford, events: x.events }] }, x.rules, { botNoDoubles: true })[0];
+          const own = B ? await B.ejOwn(x.id, () => pack(x)) : 'yes';                       // one copy scores a game: this one has it now?
+          if (own === 'done' || tracked(x.id)) { if (own === 'yes') B.ejOver(x.id); continue; }
+          if (own !== 'yes') { rest = true; continue; }
+          if (ENG.state !== 'ready' || !ENG.pool || holdWork()) { if (B) B.ejBack(x.id); stop = true; break; }     // (a game or a review began meanwhile)
           TR.cur = { id: x.id, at: x.at }; paint();
           const rec = await scoreGame(x);
-          if (!rec) { stop = true; break; }                // the engine stopped (a review opened): carried on after the restart
-          await store(rec); paint(); dsWant();            // the record's want: the others see it (2026-12-01, evening)
+          if (!rec) { if (B) B.ejBack(x.id); stop = true; break; }         // the engine stopped (a review opened): carried on after the restart
+          if (B && !(await B.ejStill(x.id))) { rest = true; continue; }    // (another copy took it over meanwhile: this one's word is late)
+          await store(rec); if (B) B.ejOver(x.id); paint(); dsWant();      // the record's want: the others see it (2026-12-01, evening)
         }
         TR.cur = null;
         if (stop) break;
-        if (it.ext && it.rules.type === 'match') dropPending(it.did);
-        TR.q.shift(); persist();
+        if (rest && !it.job) { it.away = true; continue; }
+        if (it.ext && it.rules.type === 'match' && !rest) dropPending(it.did);
+        off();
       }
     } finally { TR.busy = false; TR.cur = null; paint(); }
-    if (!TR.q.length) roKick();
+    if (!qHere()) roKick();
   }
 
   // ------------------------------------------------------------- scoring a game
@@ -364,13 +404,13 @@
   const roPending = (r) => !!(r && r.v === V && r.lvl !== 'ro' && r.ev && Array.isArray(r.decs));
   const roList = () => [...TR.docs.values()].filter(roPending).sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
   async function roKick() {
-    if (TARGET !== 'tile' || RO.busy || TR.busy || TR.q.length || !TR.loaded || ENG.state !== 'ready' || !ENG.pool || RO.off || window.BGP_NO_ROLLOUT || holdWork()) return;
+    if (TARGET !== 'tile' || RO.busy || TR.busy || qHere() || !TR.loaded || ENG.state !== 'ready' || !ENG.pool || RO.off || window.BGP_NO_ROLLOUT || holdWork()) return;
     dvPeers();                                           // (2026-12-01, evening) the records' word is fresh, as the room's
     if (!dvMine()) return;                               // another copy of the tile does them (see DV below)
     let list = roList(); if (!list.length) return;
     RO.busy = true; RO.yield = false; RO.left = list.length; RO.passAt = Date.now(); dvExtra(); dvTook(); paint(); dsWant();
     try {
-      while (list.length && ENG.state === 'ready' && ENG.pool && !TR.q.length && !RO.yield) {
+      while (list.length && ENG.state === 'ready' && ENG.pool && !qHere() && !RO.yield) {
         // (2026-12-02: a phone back from 21 minutes in the background began rolling out a game the computer had finished
         // meanwhile, on what it knew from before) the record is read again first: a copy whose listener is late (hidden, or
         // just awake) may hold a game another copy has rolled out since, or one that is gone
@@ -612,7 +652,7 @@
     got: false, polls: 0, pollFails: 0, pollAt: 0, polling: null, x: {}, busy: false, ro: null, wAt: 0, chk: null, visN: 0, wp: null };   // (2026-12-01, evening: see dvPoll, dsRec; wp: K35, see dsFlush)
   const iso = (t) => new Date(t == null ? Date.now() : t).toISOString().slice(0, 19) + 'Z';      // to the second (a smaller record)
   const visible = () => document.visibilityState !== 'hidden';
-  (function devId() {
+  (function () {
     let x = null; try { x = JSON.parse(localStorage.getItem(DEV_KEY) || 'null'); } catch (e) { x = null; }
     if (!x || typeof x.id !== 'string' || x.id.length !== 10) { const a = new Uint8Array(10); crypto.getRandomValues(a); x = { id: Array.from(a, (v) => 'abcdefghijklmnopqrstuvwxyz0123456789'[v % 36]).join(''), name: '' }; }
     DS.id = x.id; DS.typed = !!x.typed; DS.checked = !!x.checked; DV.name = String(x.name || DV.label).slice(0, NAME_MAX);
@@ -835,10 +875,41 @@
   // (S4, G1) not while this device holds its work during a game: its presence and record say ok 0 (and hold 1), and the others
   // take the rollouts at once
   const dvOk = () => sole() && !RO.off && !window.BGP_NO_ROLLOUT && ENG.state === 'ready' && !!ENG.pool && TR.loaded && DV.per > 0 && !dvSick() && !holdWork();
+  // ... and may its engine work for another device (quiz.js EJ)? The same, whatever Progress's own rollouts are allowed
+  const engOk = () => sole() && ENG.state === 'ready' && !!ENG.pool && TR.loaded && DV.per > 0 && !dvSick() && !holdWork();
   // Rollouts this copy can run at once when it's free: its workers but one, or on a computer up to 8 with extra workers.
   const dvTarget = () => (DV.mob ? 0 : Math.min(RO_THREADS, (navigator.hardwareConcurrency || 2) - 2));
   const dvThreads = () => Math.max(1, (ENG.pool ? ENG.pool.n : S.set.workers) - 1, dvTarget());
-  const dvScore = () => r3(DV.per * dvThreads() * (+window.BGP_DEV_SPEED || 1));
+  // (27 December 2026) The rank by what a copy really does. The speed test alone (18 games from one position) put the XPS-14
+  // above the Desktop, which needed 2.17 s for a rollout job against 2.98 s. So every rollout of Progress's passes is
+  // counted (pool.roTake: its games and its worker's own time), on screen and hidden apart (a hidden window can be slower),
+  // over about the last RS_KEEP jobs, kept in this browser; once RS_MIN are counted, that is the speed the copies are ranked
+  // by, the state the window is in first, else the other one's. A copy with none yet, or none for RS_OLD, has its speed test.
+  // One scale for both: RS_K speed-test games are one job of 360 games (his computers on 26 December: 29 and 44), so a
+  // computer that has never rolled out gets its turn beside those that have, and then its own figure. A cube job (108 games,
+  // both ways) counts as RS_CUBE of a play's.
+  const RS_KEY = 'bgplay-rs', RS_K = 36, RS_CUBE = 0.6, RS_KEEP = 400, RS_MIN = +window.BGP_RS_MIN || 40, RS_OLD = 14 * 864e5;
+  let RS = {}; try { RS = JSON.parse(localStorage.getItem(RS_KEY) || '{}') || {}; } catch (e) { RS = {}; }
+  function roMs(msg, ms) {
+    const w = msg.cmd === 'rollPlay' ? msg.n / 360 : (msg.n / 108) * RS_CUBE; if (!(ms > 0) || !(w > 0) || (msg.n < 100 && !window.BGP_RS_MIN)) return;      // (short rollouts, the tests': not a measure)
+    const k = visible() ? 'on' : 'off', x = RS[k] && Date.now() - RS[k].at < RS_OLD ? RS[k] : { w: 0, ms: 0, at: 0 };
+    x.w += w; x.ms += ms; if (x.w > RS_KEEP) { x.w /= 2; x.ms /= 2; } x.at = Date.now(); RS[k] = x;
+    try { localStorage.setItem(RS_KEY, JSON.stringify(RS)); } catch (e) { /* for this visit */ }
+  }
+  const rsOf = (k) => { const x = RS[k]; return x && x.w >= RS_MIN && Date.now() - x.at < RS_OLD ? x : null; };
+  const rsNow = () => (visible() ? rsOf('on') || rsOf('off') : rsOf('off') || rsOf('on'));
+  // (27 December 2026, the same day) The one scale did not hold in hidden windows: a short speed test there is nearly as fast as
+  // on screen, a real pass is not. The Desktop did a job in 6.07 s where its test promised 2.6, the XPS-14 in 12.36, so a computer
+  // with none counted (the XPS-15) stood above both. So a copy with counted rollouts says in its record what its test was
+  // worth (rk: its real speed over its test's), and one with none takes the middle of the others' figures; 1 when nobody has one.
+  const rsReal = (x) => (RS_K * x.w * 1000) / x.ms;
+  const rsWorth = () => { const x = rsNow(); return x && DV.per > 1e-3 ? r3(rsReal(x) / DV.per) : null; };
+  function rsCal() {
+    const L = [...DS.others.values()].filter((r) => r && r.id !== DS.id && +r.rk > 0 && Date.now() - (Date.parse(r.at) || 0) < RS_OLD).map((r) => +r.rk).sort((a, b) => a - b), n = L.length;
+    return n ? (L[(n - 1) >> 1] + L[n >> 1]) / 2 : 1;
+  }
+  const dvScore = () => { const x = rsNow(); return r3((x ? rsReal(x) : DV.per * rsCal()) * dvThreads() * (+window.BGP_DEV_SPEED || 1)); };
+  const rsStr = () => ['on', 'off'].filter((k) => RS[k] && RS[k].w > 0).map((k) => `${(RS[k].ms / RS[k].w / 1000).toFixed(2)}s x${Math.round(RS[k].w)} ${k}`).join(', ') || null;     // (the record: seconds a job of 360 games, the jobs)
   const dvSettled = () => !!(DV.room && DV.me && DV.t0 && Date.now() - DV.t0 >= SETTLE);
   // Does this copy know the others well enough to pick (2026-12-01, evening)? In the room: settled. With no room: the
   // status records have come once, or 5 s have passed since the database came (none to come).
@@ -890,8 +961,10 @@
     const c = RO.busy && RO.cur ? RO.cur : null;
     const x = { bgp: PROTO, dev: DV.name, did: DS.id, sc: DV.per ? dvScore() : 0, ok: dvOk() ? 1 : 0, cur: c ? c.id : null, d: c ? c.done : 0, nd: c ? c.n : 0, beat: DV.beat,
       vis: visible() ? 1 : 0, pr: RO.jobs, q: TR.loaded ? roList().length : 0, la: DS.la || null };
-    if (second()) x.sec = 1;                             // a second window: the others leave it out (dvPeers)
-    if (holdWork()) x.hold = 1;                          // (S4, G1) holding its work during a game (dvPeers)
+    // (27 December 2026) null, not left out: the room merges what it is given, so a flag once set stayed for the page's life. A window
+    // that took over from another was "a second window" to every other device, and the phone sent its game past the Desktop
+    x.sec = second() ? 1 : null;                         // a second window: the others leave it out (dvPeers)
+    x.hold = holdWork() ? 1 : null;                      // (S4, G1) holding its work during a game (dvPeers)
     const s = JSON.stringify(x); if (s === DV.pres) return; DV.pres = s;
     try { Promise.resolve(DV.room.presence(x)).catch(() => {}); } catch (e) { /* the room has gone: dvSolo follows */ }
   }
@@ -915,7 +988,7 @@
         const sp = rs.filter((r) => r && r.ok && r.ms > 0).map((r) => n / (r.ms / 1000));
         if (sp.length) {
           DV.per = sp.reduce((a, x) => a + x, 0) / sp.length; DV.benchMs = performance.now() - t0;
-          const sc = Math.round(dvScore() * 10) / 10; if (vis) { DS.scOn = sc; DS.scOnAt = iso(); } else { DS.scOff = sc; DS.scOffAt = iso(); }
+          const sc = Math.round(DV.per * dvThreads() * (+window.BGP_DEV_SPEED || 1) * 10) / 10; if (vis) { DS.scOn = sc; DS.scOnAt = iso(); } else { DS.scOff = sc; DS.scOffAt = iso(); }
           DS.benchLast = Date.now(); DS.sp = (DS.sp || []).concat({ t: DS.benchLast, v: vis ? 1 : 0, s: sc }).slice(-8);   // the last 8 measurements, for the status record
         } else if (++DV.fails >= 2 && !DV.per) DV.per = 1e-6;   // still a copy that can roll out
       })
@@ -979,7 +1052,7 @@
   function kickTick() {
     if (!TR.busy && TR.q.length) kick(); else roKick(); if (TR.out.length) flush(); dsCheck();
     if (window.BQ && BQ.tick) BQ.tick();                // (2026-12-01, evening: the Blunder Quiz's hook on the clock)
-    const P = ENG.pool; if (P) { P.pump(); if (P.extra.length && !RO.busy && Date.now() - (RO.last || 0) > EXTRA_IDLE) P.dropExtra(); }
+    const P = ENG.pool; if (P) { P.pump(); if (P.extra.length && !RO.busy && Date.now() - (RO.last || 0) > EXTRA_IDLE) P.dropExtra(); P.dropHands(EXTRA_IDLE); }
   }
   function watch(now) {
     if (DS.db && !DS.started && now - DS.dbAt >= 30000) dsStart();
@@ -1072,7 +1145,7 @@
       // (2026-12-01, evening) for the copies that know this one by its record: ready, the games waiting, when the room's
       // connection last changed, the last game's rollout as measured, the clock's lag, the other modules' extras
       ok: dvOk() ? 1 : 0, want: dsWantIds(), connAt: rc.length ? iso(rc[rc.length - 1].t) : null, ro: DS.ro || null, roH: (DS.roH || []).join(', ') || null, lag: dsLag(), pl: dsPl(),
-      lk: SOLE.lk, sw: swStr() };                         // (2026-12-02: the lock held, or a fallback; second windows)
+      rs: rsStr(), rk: rsWorth(), lk: SOLE.lk, sw: swStr() };                         // (2026-12-02: the lock held, or a fallback; second windows)
     if (Object.keys(DS.x).length) r.x = { ...DS.x };
     while (JSON.stringify(r).length > 1500 && r.ev.length > 3) r.ev.shift();          // kept small: the oldest events go first
     return r;
@@ -1095,7 +1168,7 @@
     if (DS.writing) { DS.due = 0; return dsWant(); }
     if (!now && Date.now() < DS.lastW + DS_MIN) { DS.due = 0; return dsWant(); }
     DS.due = 0;
-    const rec = dsRec(), key = JSON.stringify({ ...rec, at: 0, seen: 0, lag: 0, pl: 0, sw: SOLE.n });   // (sw: its count alone)
+    const rec = dsRec(), key = JSON.stringify({ ...rec, at: 0, seen: 0, lag: 0, pl: 0, rs: 0, rk: 0, sw: SOLE.n });   // (sw: its count alone)
     if (key === DS.last && !DS.force) return;
     DS.force = false; DS.writing = true; DS.lastW = Date.now();
     try {
@@ -1221,7 +1294,7 @@
       if (r.id === DS.id) continue;
       const at = Date.parse(r.at) || 0, fresh = now - at <= REC_FRESH, o = m.get(r.id), x = r.x && typeof r.x === 'object' ? { ...r.x } : {};
       const rv = r.vis === 'on' || r.vis === 'off' ? r.vis : null, va = Date.parse(r.visAt) || null;
-      if (o) { o.fresh = fresh; o.at = at; o.x = x; o.ver = r.ver; if (rv && (o.vis == null || o.vis === rv)) o.visAt = va; } else m.set(r.id, { id: r.id, name: r.name, live: false, fresh, ok: r.ok === 1, sc: +r.sc || 0, vis: rv, visAt: rv ? va : null, at, x, ver: r.ver, t: at });
+      if (o) { o.fresh = fresh; o.at = at; o.x = x; o.ver = r.ver; o.gone = false; if (rv && (o.vis == null || o.vis === rv)) o.visAt = va; } else m.set(r.id, { id: r.id, name: r.name, live: false, fresh, ok: r.ok === 1, sc: +r.sc || 0, vis: rv, visAt: rv ? va : null, at, x, ver: r.ver, gone: r.conn === 1 && dsConn() === 1, t: at });          // (gone: closed since, as dvPeers judges it)
     }
     return [...m.values()].sort((a, b) => b.t - a.t).map(({ t, ...o }) => o);
   }
@@ -1285,7 +1358,7 @@
   // (bg-anywhere, 12 December 2026: nor while a background run has its review page open)
   function dvIdle(now) {
     const BQx = window.BQ;
-    return !gameActive() && !$('rvFrame') && !$('rvFrameBg') && !(BQx && (BQx.on || (BQx._PA && BQx._PA.run) || (BQx.busy && BQx.busy()))) && !RO.busy && !TR.busy && !TR.q.length && !TR.out.length
+    return !gameActive() && !$('rvFrame') && !$('rvFrameBg') && !(BQx && (BQx.on || (BQx._PA && BQx._PA.run) || (BQx.busy && BQx.busy()))) && !RO.busy && !TR.busy && !qHere() && !TR.out.length
       && !S.saved.some((x) => ['queued', 'sending', 'error'].includes(x.status)) && (!visible() || now - DV.touch >= UNTOUCHED);
   }
   // Nothing else has the engine (for the speed test's repeat on screen, 2026-12-02): no game, review, Blunder Quiz or
@@ -1293,21 +1366,39 @@
   // (bg-anywhere, 12 December 2026: nor a background run's review page)
   // (the hand-off module, 18 December 2026: nor a run of the Blunder Quiz's between its steps, BQ.busy(): a morning run
   // waiting between Highs, a single Medium or High, a hand-off taken here)
-  const dvQuiet = () => { const B = window.BQ; return !gameActive() && !$('rvFrame') && !$('rvFrameBg') && !(B && (B.on || (B._PA && B._PA.run) || (B.busy && B.busy()))) && !RO.busy && !TR.busy && !TR.q.length; };
+  const dvQuiet = () => { const B = window.BQ; return !gameActive() && !$('rvFrame') && !$('rvFrameBg') && !(B && (B.on || (B._PA && B._PA.run) || (B.busy && B.busy()))) && !RO.busy && !TR.busy && !qHere(); };
 
   // ------------------------------------------------------------- the database
+  // (27 December 2026) How far a record has come: 0 at 4-ply, 1 rolled out, 2 with a full review's costs. A record never goes
+  // back: before one is written, the one that is there is read, and when that has come further it stays, here and in the
+  // database (a phone back from sleep with a 4-ply record of a game a computer has rolled out meanwhile). A read that the
+  // store itself does not answer: written later (flush, which reads again).
+  const lvlOf = (r) => (!r || r.v !== V ? -1 : r.rv ? 2 : r.lvl === 'ro' ? 1 : 0);
+  async function put(rec) {
+    const D = TR.db.doc('progress/' + rec.id), a = await D.get(), x = a && a.exists !== false && typeof a.data === 'function' ? a.data() : null;
+    if (a && a.metadata && a.metadata.fromCache === true) throw Object.assign(new Error('the database did not answer'), { code: 'unavailable' });
+    if (lvlOf(x) > lvlOf(rec)) { TR.docs.set(rec.id, x); note('late-record'); if (window.BQ) BQ.refresh(); return; }
+    await D.set(rec);
+  }
   async function store(rec) {
     rec = JSON.parse(JSON.stringify(rec));              // plain data only (no undefined)
+    if (lvlOf(TR.docs.get(rec.id)) > lvlOf(rec)) return;
     TR.docs.set(rec.id, rec); if (window.BQ) BQ.refresh();
-    if (TR.db) { try { await TR.db.doc('progress/' + rec.id).set(rec); TR.out = TR.out.filter((r) => r.id !== rec.id); persist(); return; } catch (e) { TR.err = 'Saving progress: ' + (e.code || e.message || e); } }
+    if (TR.db) { try { await put(rec); TR.out = TR.out.filter((r) => r.id !== rec.id); persist(); return; } catch (e) { TR.err = 'Saving progress: ' + (e.code || e.message || e); } }
     if (!TR.out.some((r) => r.id === rec.id)) TR.out.push(rec);
     persist();
   }
   async function flush() {
     if (!TR.db || !TR.out.length) return;
     for (const rec of TR.out.slice()) {
-      try { await TR.db.doc('progress/' + rec.id).set(rec); TR.out = TR.out.filter((r) => r.id !== rec.id); persist(); } catch (e) { TR.err = 'Saving progress: ' + (e.code || e.message || e); break; }
+      try { await put(rec); TR.out = TR.out.filter((r) => r.id !== rec.id); persist(); TR.err = ''; } catch (e) { TR.err = 'Saving progress: ' + (e.code || e.message || e); break; }
     }
+  }
+  // the record of a game read from the store now, for a copy about to score it: true when there is one (it is this copy's too then)
+  async function recNow(id) {
+    if (!TR.db) return tracked(id);
+    try { const d = await TR.db.doc('progress/' + id).get(), x = d && d.exists !== false && typeof d.data === 'function' ? d.data() : null; if (x && x.v === V) { TR.docs.set(id, x); paint(); return true; } } catch (e) { /* not known */ }
+    return tracked(id);
   }
   function setDb(db) {
     if (!db || TR.db) return; TR.db = db;
@@ -1322,10 +1413,10 @@
         const m = new Map(), pend = []; let la = '';
         for (const d of snap.docs) { const x = d.data(); if (x && x.v === V) { m.set(d.id, x); if (typeof x.added === 'string' && x.added > la) la = x.added; } else if (x && x.pending === 1 && typeof x.games === 'string') pend.push([d.id, x]); }
         DS.la = la;                                    // the newest record this copy has from the database (the others compare)
-        for (const r of TR.out) m.set(r.id, r);
+        for (const r of TR.out) if (lvlOf(r) >= lvlOf(m.get(r.id))) m.set(r.id, r);
         TR.docs = m; TR.loaded = true; TR.dbErr = ''; tryAdopt();
         for (const [id, x] of pend) enqueueExt(id, x);
-        flush(); scan(); paint(); roKick();
+        flush(); scan(); if (TR.q.some((x) => x.away)) give(); paint(); roKick();
         if (window.BQ) BQ.refresh();               // the Blunder Quiz takes the new blunders
       }, (err) => { TR.dbErr = String((err && (err.code || err.message)) || err); paint(); });
       DS.unsubP = typeof un === 'function' ? un : null;
@@ -1432,9 +1523,12 @@
   // (2026-12-02) seen from a second window, the copy that leads may be this device's working copy: named as such
   const OTHER_WIN = 'this device\'s other window', dvOwn = (L) => !!(L && !L.me && second() && L.did === DS.id);
   const dvWhere = (L) => (dvOwn(L) ? esc(OTHER_WIN) : 'your ' + esc(L.label)), dvLead = (L) => (L.me ? DV.name : dvOwn(L) ? OTHER_WIN : L.label);
+  const xCap1 = (s) => s.charAt(0).toUpperCase() + s.slice(1);
   function statusLine() {
     const n = TR.q.reduce((a, x) => a + (x.ids ? x.ids.filter((id) => !tracked(id)).length : 1), 0);
     if (TR.dbErr) return `<span class="bad">The progress records can't be read here: ${esc(TR.dbErr)}</span>`;
+    const aw = TR.q.length && !qHere() && window.BQ && BQ.ejWhere ? BQ.ejWhere(TR.q.flatMap((x) => x.ids || [x.id])) : '';
+    if (n && aw) return `<span class="run">${esc(xCap1(aw))} is scoring ${plural(n, 'game')} for your progress…</span>`;
     if (n) return `<span class="run">Adding ${plural(n, 'game')} to your progress${ENG.state === 'ready' ? '' : ' (when the engine is free)'}…</span>`;
     const left = all().filter(roPending).length, L = left ? dvOther() : null;
     if (L) return `<span class="run">Rolling out your close decisions on ${dvWhere(L)}: ${plural(left, 'game')} to go${L.cur && L.nd ? ` (this one ${Math.min(L.d, L.nd)} of ${L.nd})` : ''}…</span>`;
@@ -1757,6 +1851,8 @@
     if (r && r.lvl === 'ro') return 'Added to your progress, rolled out.';
     const L = tracked(id) ? dvOther() : null;
     if (L) return `Added to your progress at 4-ply; rolled out next on ${dvOwn(L) ? OTHER_WIN : 'your ' + L.label}.`;      // plain text (the panel escapes it)
+    const aw = !tracked(id) && TR.q.some((x) => x.id === id && x.away) && window.BQ && BQ.ejWhere ? BQ.ejWhere([id]) : '';
+    if (aw) return `${xCap1(aw)} is scoring it for your progress.`;
     return tracked(id) ? 'Added to your progress at 4-ply; rolled out next.' : gm.er ? 'Adding to your progress…' : 'Added to your progress once your ER is ready.';
   }
   let cssDone = false;
@@ -1836,6 +1932,6 @@
     recOf, recIdOf, costsFor, erOf, adopt, setRoom, note, held, reloadIdle, setApp: (a) => { DS.app = a ? 1 : 0; dsWant(); swWrite(); }, dvRename, dvSave, dvKey, dvEdit: (v) => { DS.edit = v; },
     dev: () => ({ id: DS.id, name: DV.name, sc: DV.per ? Math.round(dvScore() * 10) / 10 : 0, mob: DV.mob, second: second() }),
     WIN_N, recs: all, quiet: dvQuiet,      // (U5, step 10: the morning quiz cuts Progress's window and waits for a quiet copy)
-    rank: dvRank, LEAD_X, sole, second, soleState: () => SOLE.st, soleTake: (why) => soleTake(why === 'quiet' ? 'quiet' : 'user'), soleWhy: () => SOLE.why, _sole: SOLE, devs: dvDevs, need: dvNeed, setX: dsSetX, setBusy: (on) => { DS.busy = !!on; }, poll: dvPoll,   // (2026-12-01, evening: for the Blunder Quiz)
-    _ds: DS, _clk: CLK, _dvPeers: dvPeers, _dvBench: dvBench, _dsRec: dsRec, _dvRestart: dvRestart, _tick: tick, _dv: DV, _dvLeader: dvLeader, _dvMine: dvMine, _dvOther: dvOther, _state: TR, _ro: RO, _roJob: roJob, _roWants: roWants, _roKick: roKick, _agg: agg, _series: seriesOf, _metricOf: metricOf, _record: record, _fileGames: fileGames, _persist: persist, _roSave: roSave };
+    rank: dvRank, LEAD_X, sole, second, soleState: () => SOLE.st, soleTake: (why) => soleTake(why === 'quiet' ? 'quiet' : 'user'), soleWhy: () => SOLE.why, _sole: SOLE, devs: dvDevs, need: dvNeed, engOk, roMs, recNow, recHas: (id) => TR.docs.has(id), scoreJob, look: paint, setX: dsSetX, setBusy: (on) => { DS.busy = !!on; }, poll: dvPoll,   // (2026-12-01, evening: for the Blunder Quiz)
+    _ds: DS, _clk: CLK, _dvPeers: dvPeers, _dvBench: dvBench, _dsRec: dsRec, _dvRestart: dvRestart, _tick: tick, _dv: DV, _dvLeader: dvLeader, _dvMine: dvMine, _dvOther: dvOther, _state: TR, _ro: RO, _roJob: roJob, _roWants: roWants, _roKick: roKick, _agg: agg, _series: seriesOf, _metricOf: metricOf, _record: record, _fileGames: fileGames, _persist: persist, _roSave: roSave, _store: store, _flush: flush, _rs: () => RS, _give: give };
 })();

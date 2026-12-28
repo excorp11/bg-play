@@ -15,25 +15,73 @@
      PICTURE: the board fills the first screen; controls sit beside (landscape) or below (portrait).
      COLOUR and TYPE: felt and walnut, blue and ivory checkers, one orange accent for moves; system sans.
      LAYOUT: board left / panel right when sideways, board top / panel below when upright. */
+  /* ---- shared/style.css: the tiles' one style sheet: the palette, the buttons, the error colours, the stamp, an explanation's text. Change it in shared/style.css only, then: python3 tools/build.py --write */
+  /* (a) THE PALETTE. Every colour of every tile has its name here and nowhere else (tests/build/test_style.py). A tile's own rules
+     use the names; what a tile draws bigger or smaller stands in its own rules after this block.
+     A colour scheme is one block of values: copy the names of "the board" (and, for a scheme that goes further, "the page") into
+     :root[data-scheme=NAME] { ... }, and the dark values into :root[data-scheme=NAME][data-theme=dark] { ... } and the same inside
+     @media (prefers-color-scheme: dark) for :root[data-scheme=NAME]:not([data-theme=light]). The test reads the blocks and
+     checks that the checkers stand out from the bar and from each other. */
   :root {
-    color-scheme: light dark;
-    --bg: #efece4; --panel: #fbfaf7; --ink: #1d1d1b; --muted: #6b6a65; --line: #dcd8cd;
-    --accent: #2f5d8a; --accent-ink: #fff; --good: #2e7d4f; --warn: #b5651d; --bad: #b23a3a; --hint: #e8871e; --arrow: #e8871e;
+    /* the page */
+    --bg: #efece4; --panel: #fbfaf7; --ink: #1d1d1b; --muted: #6b6a65; --line: #dcd8cd; --sel: #e7eef6;
+    --accent: #2f5d8a; --accent-ink: #fff; --good: #2e7d4f; --warn: #b5651d; --bad: #b23a3a; --yel: #957100; --doc: #6b4fa0; --hint: #e8871e;
+    /* the board: the two sides' checkers (Blue is you, White the opponent), the felt, the frame, the bar, the points */
     --c-blue: #2f5d8a; --c-blue-edge: #1e4166; --c-blue-ink: #fff; --c-white: #fbfaf7; --c-white-edge: #6f6c63; --c-white-ink: #222;
-    --me: var(--c-blue); --me-edge: var(--c-blue-edge); --me-ink: var(--c-blue-ink); --opp: var(--c-white); --opp-edge: var(--c-white-edge); --opp-ink: var(--c-white-ink);
-    --felt: #d9cfb7; --frame: #6b5a43; --pt1: #a8875c; --pt2: #e9e0cc; --sel: #e7eef6;
+    --felt: #d9cfb7; --frame: #6b5a43; --pt1: #a8875c; --pt2: #e9e0cc;
+    --bar: var(--frame); --bar-rim: #f4ead2;      /* the bar (drawn at 85% over the felt) and the pale rim of a checker on it */
+    --tray: #000; --num: #efe6d2;                 /* the trays' shade (at 18%), and the numbers and words on the frame */
+    --cube: #f4efe2; --cube-edge: #222; --cube-ink: #222;
+    /* arrows and rings on the board. A play's: green the best, grey close, yellow an error, red a blunder, each with its rim; --arrow a
+       play with no judgement (the opponent's last move). Rings where checkers arrived, and round one that was hit. */
+    --arrow: #e8871e; --arrow-edge: #3a2a10; --arr-plain: #e8871e; --arr-plain-edge: #5a2d00;
+    --arr-best: #2e9e4f; --arr-best-edge: #0e3a1c; --arr-close: #a4a4a4; --arr-close-edge: #3a3a3a;
+    --arr-error: #f2c230; --arr-error-edge: #5c4500; --arr-blunder: #e0413a; --arr-blunder-edge: #5a0f0b;
+    --mark: var(--good); --mark-hit: var(--bad); --mark-last: var(--arrow);
+    /* made from the names above, so a scheme need not name them: soft grounds, and inks dark enough to read on them */
+    --sunk: color-mix(in srgb, var(--ink) 5%, var(--bg)); --muted-ink: color-mix(in srgb, var(--muted) 90%, var(--ink));
+    --good-soft: color-mix(in srgb, var(--good) 12%, var(--panel)); --good-ink: color-mix(in srgb, var(--good) 85%, var(--ink));
+    --warn-soft: color-mix(in srgb, var(--warn) 12%, var(--panel)); --warn-ink: color-mix(in srgb, var(--warn) 75%, var(--ink));
+    --yel-soft: color-mix(in srgb, var(--arr-error) 25%, var(--panel)); --yel-ink: color-mix(in srgb, var(--yel) 75%, var(--ink));
+    --bad-soft: color-mix(in srgb, var(--bad) 12%, var(--panel)); --doc-soft: color-mix(in srgb, var(--doc) 12%, var(--panel));
+    /* sizes a tile may set after this block: a button's corner, height and side padding; a stamp's text */
+    --btn-r: 10px; --btn-h: 40px; --btn-p: 12px; --stamp-fs: 11.5px;
   }
-  @media (prefers-color-scheme: dark) { :root:not([data-theme=light]) {
-    --bg: #151514; --panel: #1f1f1d; --ink: #ecebe6; --muted: #a3a199; --line: #34332f;
-    --accent: #6fa3d8; --accent-ink: #0d1b28; --good: #6cc392; --warn: #e3a25f; --bad: #e07a7a;
-    --c-blue: #5b8fc4; --c-blue-edge: #9cc0e6; --c-white: #efece4; --c-white-edge: #8f8b80;
-    --felt: #3a352b; --frame: #22201b; --pt1: #7a6243; --pt2: #575043; --sel: #22303d; } }
-  :root[data-theme=dark] {
-    --bg: #151514; --panel: #1f1f1d; --ink: #ecebe6; --muted: #a3a199; --line: #34332f;
-    --accent: #6fa3d8; --accent-ink: #0d1b28; --good: #6cc392; --warn: #e3a25f; --bad: #e07a7a;
-    --c-blue: #5b8fc4; --c-blue-edge: #9cc0e6; --c-white: #efece4; --c-white-edge: #8f8b80;
-    --felt: #3a352b; --frame: #22201b; --pt1: #7a6243; --pt2: #575043; --sel: #22303d; }
+  /* who has which colour: "me" the side at the bottom, "opp" the other; body.swapc: the colours swapped (BG Play's setting) */
+  :root { --me: var(--c-blue); --me-edge: var(--c-blue-edge); --me-ink: var(--c-blue-ink); --opp: var(--c-white); --opp-edge: var(--c-white-edge); --opp-ink: var(--c-white-ink); }
   body.swapc { --me: var(--c-white); --me-edge: var(--c-white-edge); --me-ink: var(--c-white-ink); --opp: var(--c-blue); --opp-edge: var(--c-blue-edge); --opp-ink: var(--c-blue-ink); }
+  /* dark: the system's setting, unless the page is told otherwise (data-theme) */
+  @media (prefers-color-scheme: dark) { :root:not([data-theme=light]) {
+    --bg: #151514; --panel: #1f1f1d; --ink: #ecebe6; --muted: #a3a199; --line: #34332f; --sel: #22303d;
+    --accent: #6fa3d8; --accent-ink: #0d1b28; --good: #6cc392; --warn: #e3a25f; --bad: #e07a7a; --yel: #f2c230; --doc: #c3a8f0;
+    --c-blue: #5b8fc4; --c-blue-edge: #9cc0e6; --c-white: #efece4; --c-white-edge: #8f8b80;
+    --felt: #3a352b; --frame: #22201b; --pt1: #7a6243; --pt2: #575043; } }
+  :root[data-theme=dark] {
+    --bg: #151514; --panel: #1f1f1d; --ink: #ecebe6; --muted: #a3a199; --line: #34332f; --sel: #22303d;
+    --accent: #6fa3d8; --accent-ink: #0d1b28; --good: #6cc392; --warn: #e3a25f; --bad: #e07a7a; --yel: #f2c230; --doc: #c3a8f0;
+    --c-blue: #5b8fc4; --c-blue-edge: #9cc0e6; --c-white: #efece4; --c-white-edge: #8f8b80;
+    --felt: #3a352b; --frame: #22201b; --pt1: #7a6243; --pt2: #575043; }
+  /* (b) BUTTONS */
+  button { font: inherit; padding: 0 var(--btn-p); cursor: pointer; white-space: nowrap; }
+  button, .btn, .btnlink { color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: var(--btn-r); min-height: var(--btn-h); }
+  .btnlink { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
+  button.primary, .btnlink.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 650; }
+  button:disabled { opacity: .45; }
+  /* (c) ERROR COLOURS (the user's rule, 27 November 2026: XG's thresholds): grey under 0.020, yellow an error (0.020 to 0.080), red a
+     blunder (0.080 or more), green the best play. The numbers themselves are in shared/versions.json. */
+  :root { --e-best: var(--good); --e-close: var(--muted); --e-error: var(--yel); --e-blunder: var(--bad); }
+  /* (d) THE STAMP under an explanation: quiet lines, a link in them in the same colour */
+  .xstamp, .bqst, .xpl-stamp, .stamp p { color: var(--muted); font-size: var(--stamp-fs); }
+  .xstamp a, .xpl-stamp a, .stamp a { color: inherit; }
+  /* (e) AN EXPLANATION'S TEXT: rolls such as 4-3 never break across lines; a wide table scrolls by itself */
+  .nw { white-space: nowrap; }
+  .mdt { overflow-x: auto; }
+  .mdt table { border-collapse: collapse; }
+  .mdt th, .mdt td { border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+  .mdt th { color: var(--muted); font-weight: 600; }
+  .mdt .num { text-align: right; font-variant-numeric: tabular-nums; }
+  /* ---- end of shared/style.css */
+  :root { color-scheme: light dark; }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; min-width: 0; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 14px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
   #app { position: fixed; inset: 0; display: flex; gap: 8px;
@@ -54,22 +102,15 @@
   .hint { font-size: 12px; color: var(--muted); }
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
   .card p { margin: 4px 0 8px; }
-  button { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 0 12px; min-height: 40px; cursor: pointer; white-space: nowrap; }
   button.icon { min-width: 42px; min-height: 36px; font-size: 18px; line-height: 1; padding: 0 8px; }
-  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 650; }
   button.dbl { border-color: var(--warn); color: var(--warn); font-weight: 650; }
   button.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
-  button:disabled { opacity: .45; cursor: default; }
+  button:disabled { cursor: default; }
   button:focus-visible, a:focus-visible, input:focus-visible { outline: 3px solid var(--hint); outline-offset: 1px; }
   .row { display: flex; gap: 6px; flex-wrap: wrap; } .row > * { flex: 1 1 0; }
   .row.big button { min-height: 50px; font-size: 16px; padding: 0 8px; }
-  .btnlink { display: inline-flex; align-items: center; justify-content: center; text-align: center; line-height: 1.3; text-decoration: none; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; min-height: 40px; padding: 5px 12px; }
-  .btnlink.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 650; }
+  .btnlink { text-align: center; line-height: 1.3; padding: 5px 12px; }
   .muted { color: var(--muted); } .small { font-size: 12px; } .bad { color: var(--bad); } .good { color: var(--good); }
-  /* yellow for errors (0.020 to 0.080), red for blunders, grey for the rest */
-  :root { --yel: #957100; }
-  @media (prefers-color-scheme: dark) { :root:not([data-theme=light]) { --yel: #f2c230; } }
-  :root[data-theme=dark] { --yel: #f2c230; }
   .yel { color: var(--yel); }
   td.cost { font-weight: 650; font-variant-numeric: tabular-nums; }
   .botbox { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 6px 9px; font-size: 13px; }
@@ -144,7 +185,7 @@
 <div class="ov" id="ovMenu" onclick="if (event.target === this) closeMenu()"><div class="sheet" id="menu"></div></div>
 <div class="toast" id="toast"></div>
 <button id="update" class="primary" onclick="location.reload()">A new version is ready: tap to reload</button>
-<script>window.BGP_TARGET="pwa";window.BGP_VERSION="2026.12.26.0510-53f67ba7";window.BGP_TILE_URL="https://claude.ai/artifact/Sr472PM5geY9AhTPzhwWHt";window.BGP_TRIGGER="";window.BGP_PUSH_TASK="";</script>
+<script>window.BGP_TARGET="pwa";window.BGP_VERSION="2026.12.27.2359-fbb9bab6";window.BGP_TILE_URL="https://claude.ai/artifact/Sr472PM5geY9AhTPzhwWHt";window.BGP_TRIGGER="";window.BGP_PUSH_TASK="";</script>
 <script src="rules.js"></script>
 <script src="progress.js"></script>
 <script src="quiz.js"></script>

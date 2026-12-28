@@ -227,13 +227,13 @@ function whyGroup(A, B, ply) {
     const gr = groups[key] || (groups[key] = { group: key, rolls_of_36: 0, share: 0, rolls: [] });
     gr.rolls_of_36 += a.w; gr.share += share; gr.rolls.push({ k, s: Math.abs((b.eq - a.eq) * a.w) });
   }
-  const out = Object.values(groups).sort((x, y) => Math.abs(y.share) - Math.abs(x.share)).slice(0, 5).map((gr) => {
+  const out = Object.values(groups).sort((x, y) => Math.abs(y.share) - Math.abs(x.share)).map((gr, i) => {      // every group (until 25 December 2026 only the first five: the rest, often the rolls that pull the other way, were never shown)
     gr.rolls.sort((x, y) => y.s - x.s);
     return { group: gr.group, rolls_of_36: gr.rolls_of_36, share: +gr.share.toFixed(3),
       favours: gr.share < 0 ? 'the best play' : 'the other play', part_of_gap: Math.abs(gap) >= 0.002 ? +(gr.share / gap).toFixed(2) : null, rolls: gr.rolls.map((x) => x.k),
-      examples: gr.rolls.slice(0, 2).map(({ k }) => ({ roll: k,
+      ...(i < 5 ? { examples: gr.rolls.slice(0, 2).map(({ k }) => ({ roll: k,
         after_best: { white_reply: A[k].move, hits: A[k].hits, blue_shots_next: A[k].blue_shots_next },
-        after_other: { white_reply: B[k].move, hits: B[k].hits, blue_shots_next: B[k].blue_shots_next } })) };
+        after_other: { white_reply: B[k].move, hits: B[k].hits, blue_shots_next: B[k].blue_shots_next } })) } : {}) };
   });
   return { [`gap_${ply}ply`]: +gap.toFixed(3), groups: out, white_rolls_after_best: whiteRolls(A), white_rolls_after_other: whiteRolls(B) };
 }
