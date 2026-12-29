@@ -1410,6 +1410,7 @@
     if (DS.unsubP) { try { DS.unsubP(); } catch (e) { /* gone already */ } DS.unsubP = null; }
     try {
       const un = db.collection('progress').onSnapshot((snap) => {
+        if (window.startSee) startSee('progress', snap);
         const m = new Map(), pend = []; let la = '';
         for (const d of snap.docs) { const x = d.data(); if (x && x.v === V) { m.set(d.id, x); if (typeof x.added === 'string' && x.added > la) la = x.added; } else if (x && x.pending === 1 && typeof x.games === 'string') pend.push([d.id, x]); }
         DS.la = la;                                    // the newest record this copy has from the database (the others compare)

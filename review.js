@@ -68,7 +68,7 @@ function parseXgid(text) {
 }
 function fromXgid(text) {
   const x = parseXgid(text);
-  S.board = x.board; S.cube = x.cube; S.dice = x.dice; S.decision = S.dice ? 'checker' : 'cube'; S.game = x.game;
+  S.board = x.board; S.cube = x.cube; S.dice = x.dice; S.decision = S.dice ? 'checker' : 'cube'; S.game = x.game; ownColours();
 }
 
 // ------------------------------------------------------------- board geometry & drawing
@@ -122,17 +122,82 @@ const BOARD = (() => {
   const diceAt = (G, right) => { const s = Math.min(G.zh * 0.95, G.pw * 0.82, 40), gap = s * 0.25, cx = right ? G.colX(9) : G.colX(3); return { s, cx, y: G.mid - s / 2, x1: cx - s - gap / 2, x2: cx + gap / 2 }; };
   const cube = (G, x, y, size, v, pulse) => `<g${pulse ? ' class="pulse"' : ''}><rect x="${x - size / 2}" y="${y}" width="${size}" height="${size}" rx="4" fill="var(--cube)" stroke="var(--cube-edge)" stroke-width="${pulse ? 2.5 : 1}"/>` +
     `<text x="${x}" y="${y + size * 0.68}" font-size="${size * 0.48}" font-weight="700" text-anchor="middle" fill="var(--cube-ink)">${v}</text></g>`;
-  // One play's arrows. a: { ends: [[x1, y1, x2, y2], ...], colour, edge (the rim's colour), shade (the rim's opacity), id (its arrowhead's),
+  // A step that is played more than once (the same from, the same to: a double's 13/11(2)) is one arrow with a badge, "×2", not several on top of each
+  // other (the owner's word, 28 December 2026). ends: every step's [x1, y1, x2, y2]; steps: its [from, to], in the same order. The arrow is the first
+  // one's: from the top checker to the place where the first of them lands. -> { ends, n: how often each is played }
+  function join(ends, steps) {
+    const at = new Map(), R = { ends: [], n: [] };
+    ends.forEach((e, i) => { const k = `${steps[i][0]}/${steps[i][1]}`; if (at.has(k)) R.n[at.get(k)]++; else { at.set(k, R.ends.length); R.ends.push(e); R.n.push(1); } });
+    return R;
+  }
+  // A step two plays share at the same spots (e.g. 5/2 from the same checker in both the best play and yours) would draw one arrow over the
+  // other: each play's copy is moved sideways, in opposite directions, so both colours show (the user's report, 2026-12-01). Steps that only
+  // share points but start or end on different checkers are already apart and stay. Gives each play its offs.
+  function apart(G, sets) {
+    const ends = sets.map((a) => a.ends), near = G.r * 0.5, same = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < near && Math.hypot(p[2] - q[2], p[3] - q[3]) < near;
+    sets.forEach((a, i) => { a.offs = a.ends.map((e) => {
+      const who = []; ends.forEach((F, j) => { if (j === i || F.some((f) => same(e, f))) who.push(j); });
+      return who.length < 2 ? 0 : (who.indexOf(i) - (who.length - 1) / 2) * 0.62;
+    }); });
+  }
+  // The i-th arrow of a play as drawn: from the edge of its checker, bent, to the edge of the place it goes to
+  function curve(G, a, i) {
+    const [x1, y1, x2, y2] = a.ends[i], dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1, o = a.offs && a.offs[i] ? a.offs[i] * G.r : 0, px = (-dy / len) * o, py = (dx / len) * o;
+    const sx = x1 + (dx / len) * G.r * 0.6 + px, sy = y1 + (dy / len) * G.r * 0.6 + py, back = 0.95 - ((a.far && a.far[i]) || 0), ex = x2 - (dx / len) * G.r * back + px, ey = y2 - (dy / len) * G.r * back + py;
+    const bend = Math.min(40, len * 0.18), mx = (sx + ex) / 2 - (dy / len) * bend, my = (sy + ey) / 2 + (dx / len) * bend;
+    return { sx, sy, mx, my, ex, ey, ux: dx / len, uy: dy / len, at: (t) => [(1 - t) ** 2 * sx + 2 * t * (1 - t) * mx + t * t * ex, (1 - t) ** 2 * sy + 2 * t * (1 - t) * my + t * t * ey] };
+  }
+  // One play's arrows. a: { ends: [[x1, y1, x2, y2], ...], n (join's), colour, edge (the rim's colour), shade (the rim's opacity), id (its arrowhead's),
   // offs: per step a sideways shift in checker radii }
   function arrows(G, a) {
     let t = `<defs><marker id="${a.id}" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${a.colour}" stroke="${a.edge}" stroke-width="1"/></marker></defs>`;
-    a.ends.forEach(([x1, y1, x2, y2], i) => {
-      const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1, o = a.offs && a.offs[i] ? a.offs[i] * G.r : 0, px = (-dy / len) * o, py = (dx / len) * o;
-      const sx = x1 + (dx / len) * G.r * 0.6 + px, sy = y1 + (dy / len) * G.r * 0.6 + py, ex = x2 - (dx / len) * G.r * 0.95 + px, ey = y2 - (dy / len) * G.r * 0.95 + py;
-      const bend = Math.min(40, len * 0.18), mx = (sx + ex) / 2 - (dy / len) * bend, my = (sy + ey) / 2 + (dx / len) * bend, d = `M${sx},${sy} Q${mx},${my} ${ex},${ey}`;
+    a.ends.forEach((e, i) => {
+      const { sx, sy, mx, my, ex, ey } = curve(G, a, i), d = `M${sx},${sy} Q${mx},${my} ${ex},${ey}`;
       t += `<path d="${d}" fill="none" stroke="${a.edge}" stroke-width="5" stroke-linecap="round" opacity="${a.shade}"/>`;
       t += `<path d="${d}" fill="none" stroke="${a.colour}" stroke-width="3" stroke-linecap="round" marker-end="url(#${a.id})"/>`;
     });
+    return t;
+  }
+  // What stands on the bar to be read: the cube, in the middle or owned, and the two pip counts, [x, y, w, h] each
+  function onBar(G, o) {
+    const cx = G.barX + G.bw / 2, c = o.cube || { none: true }, L = [], half = c.at ? 4 : G.cs / 2 + 3;
+    if (!c.none) L.push([cx - G.cs / 2, !c.at ? G.mid - G.cs / 2 : (c.at === 1) !== G.flip ? G.bot - G.cs - 4 : G.top + 4, G.cs, G.cs]);
+    if (o.pips) { const [fs, ch] = chip(G), cw = Math.min(G.bw - 4, fs * 2.3); L.push([cx - cw / 2, G.mid - half - ch, cw, ch], [cx - cw / 2, G.mid + half, cw, ch]); }
+    return L;
+  }
+  // An arrow whose head would lie on one of them (from 24 to 18, an owned cube at the top) goes that much further, onto the place it goes to: the
+  // head is what tells the direction. -> the same plays, far: how many checker radii further each arrow goes
+  function clearHeads(G, sets, boxes) {
+    const on = (a, i, f) => { const c = curve(G, { ...a, far: { [i]: f } }, i), x = c.ex - c.ux * 3, y = c.ey - c.uy * 3; return boxes.some((b) => x > b[0] - 9 && x < b[0] + b[2] + 9 && y > b[1] - 9 && y < b[1] + b[3] + 9); };
+    return sets.map((a) => { const far = a.ends.map((e, i) => (on(a, i, 0) ? [0.3, 0.6, 0.9, 1.2, 1.5].find((f) => !on(a, i, f)) || 0 : 0)); return far.some((f) => f) ? { ...a, far } : a; });
+  }
+  // An arrow never covers them (the owner's word, 28 December 2026): it breaks there, two pixels of the bar round each, and goes on beyond. t: the
+  // arrows drawn, sets: their plays. A picture no arrow of which comes near one is as it was.
+  function broken(G, sets, boxes, t) {
+    const near = ([x, y, w, h]) => sets.some((a) => a.ends.some((e, i) => { const c = curve(G, a, i); for (let k = 0; k <= 64; k++) { const [p, q] = c.at(k / 64); if (p > x - 11 && p < x + w + 11 && q > y - 11 && q < y + h + 11) return true; } return false; }));
+    for (const b of boxes.filter(near)) {
+      const [x, y, w, h] = [b[0] - 2, b[1] - 2, b[2] + 4, b[3] + 4].map((v) => +v.toFixed(2)), d = `M-9,-9H${G.W + 9}V${G.H + 9}H-9z M${x},${y}h${w}v${h}h${-w}z`;
+      const id = 'cut' + [...d].reduce((s, ch) => (s * 31 + ch.charCodeAt(0)) >>> 0, 7).toString(36);      // (the same name only for the same cut: several boards stand on one page)
+      t = `<defs><clipPath id="${id}"><path d="${d}" clip-rule="evenodd"/></clipPath></defs><g class="cut" clip-path="url(#${id})">${t}</g>`;
+    }
+    return t;
+  }
+  // The badges of all the plays, drawn after all their arrows: on the middle of the arrow; on a short one beside it, never on an arrowhead, on
+  // another badge or on what must be read (taken: [x, y, w, h] each: the dice, a cube and the pip counts,
+  // the points' numbers; a fifth value: how much it matters, 20 without it)
+  function badges(G, sets, taken) {
+    const fs = Math.max(11, Math.min(17, G.r * 0.95)), h = fs * 1.45, w = fs * 2, no = taken.slice(), todo = []; let t = '';
+    for (const a of sets) a.ends.forEach((e, i) => { const c = curve(G, a, i); no.push([c.ex - c.ux * 3 - 8, c.ey - c.uy * 3 - 8, 16, 16]); if (a.n && a.n[i] > 1) todo.push([a, i, c]); });
+    const over = (x, y) => no.reduce((s, [a, b, c, d, k = 20]) => s + k * Math.max(0, Math.min(x + w / 2 + 1, a + c) - Math.max(x - w / 2 - 1, a)) * Math.max(0, Math.min(y + h / 2 + 1, b + d) - Math.max(y - h / 2 - 1, b)), 0)
+      + (x < w / 2 + 2 || x > G.W - w / 2 - 2 || y < h / 2 + 2 || y > G.H - h / 2 - 2 ? 1e8 : 0);
+    for (const [a, i, c] of todo) {
+      const L = [], far = Math.hypot(c.ex - c.sx, c.ey - c.sy), side = Math.abs(c.uy) * w / 2 + Math.abs(c.ux) * h / 2 + 4;      // side: from the line to the middle of a badge that clears it
+      if (far > Math.abs(c.ux) * w + Math.abs(c.uy) * h + 22) for (const k of [0.45, 0.36, 0.54, 0.28, 0.62, 0.7, 0.2, 0.76]) L.push(c.at(k));
+      for (const d of [side, side + h * 0.7, side + h * 1.6, side + h * 2.6]) for (const k of [0.45, 0.25, 0.65, 0.05, 0.85]) for (const s of [1, -1]) { const [x, y] = c.at(k); L.push([x - c.uy * d * s, y + c.ux * d * s]); }
+      const [x, y] = L.map((p) => [over(...p), p]).reduce((b, p) => (p[0] < b[0] ? p : b))[1]; no.push([x - w / 2, y - h / 2, w, h]);
+      t += `<g class="times"><rect x="${x - w / 2}" y="${y - h / 2}" width="${w}" height="${h}" rx="${h / 2}" fill="${a.colour}" stroke="${a.edge}" stroke-width="1.5"/>` +
+        `<text x="${x}" y="${y + fs * 0.36}" font-size="${fs}" font-weight="800" text-anchor="middle" fill="var(--badge-ink)">×${a.n[i]}</text></g>`;
+    }
     return t;
   }
   function trays(G, mine, n) {      // one side's borne-off checkers and their count
@@ -199,15 +264,19 @@ const BOARD = (() => {
     else if (o.dice) {
       const D = o.dice, dim = D.dim || [], { s: ds, cx, y, x1, x2 } = diceAt(G, D.right);
       dice = `<g class="dice">${die(x1, y, ds, D.v[0], D.mine, dim[0])}${die(x2, y, ds, D.v[1], D.mine, dim[1])}</g>`;
-      if (D.note) dice += `<text x="${cx}" y="${y + ds + 13}" font-size="11" font-weight="700" text-anchor="middle" fill="var(--ink)" opacity=".75">${D.note}</text>`;
+      if (D.note) dice += `<text x="${cx}" y="${y + ds + 13}" font-size="11" font-weight="700" text-anchor="middle" fill="var(--note)" opacity=".75">${D.note}</text>`;
     }
-    const plays = (o.marks || '') + (o.arrows || []).map((a) => arrows(G, a)).join('');
+    const bars = onBar(G, o), sets = clearHeads(G, o.arrows || [], bars), plays = (o.marks || '') + broken(G, sets, bars, sets.map((a) => arrows(G, a)).join(''));
     s += o.cubeLast ? dice + plays + own : own + plays + dice;
+    if (sets.some((a) => a.n && a.n.some((n) => n > 1))) {
+      const D = o.dice && diceAt(G, o.dice.right);
+      s += badges(G, sets, [...(D && !o.dice.open ? [[D.x1, D.y, D.x2 + D.s - D.x1, D.s]] : []), ...bars.map(([x, y, w, h]) => [x - 1, y - 1, w + 2, h + 2]), [0, G.top - G.lh, G.W, G.lh, 1], [0, G.bot, G.W, G.lh, 1]]);
+    }
     if (o.offer) { const { s: ds, cx } = diceAt(G, o.offer.right), size = Math.min(ds * 1.15, 44); s += cube(G, cx, mid - size / 2, size, o.offer.v, true); }
     if (o.lifted) s += checker(G, o.lifted[0], o.lifted[1], !theirs, '', 'opacity=".92"');
     return s;
   }
-  return { geo, col, point, spot, bar, slabX, slabH, barOff, checker, die, diceAt, svg };
+  return { geo, col, point, spot, bar, slabX, slabH, barOff, checker, die, diceAt, join, apart, svg };
 })();
 // ---- end of shared/board.js
 let G = null;        // the drawn board's sizes (BOARD.geo), for the taps and the tests: trayY: the strips' rows
@@ -216,7 +285,7 @@ const boardFlip = () => rvFlip();      // the board turned over: BG Play's revie
 function geometry(W, H) { const port = portrait(), g = BOARD.geo(W, H, { port, mirror: S.mirror, flip: boardFlip(), lhMin: port ? 14 : 15 }); g.trayY = { top: g.trayT, bot: g.trayB }; return g; }
 // Home board on the left (BG Play's name; "Swap direction" before 2026-11-27) mirrors the board: Blue's home board and the
 // bear-off tray on the left (in portrait the trays run along the top and bottom, from the home side).
-const pointCol = (p) => BOARD.col(p, S.mirror, boardFlip()), colPoint = (c, isTop) => BOARD.point(c, isTop, S.mirror, boardFlip());
+const colPoint = (c, isTop) => BOARD.point(c, isTop, S.mirror, boardFlip());
 
 function drawBoard() {
   const svg = $('board');
@@ -248,8 +317,7 @@ function parseMove(name) {
   return out;
 }
 function checkerXY(p, k) {
-  const dn = G.flip ? -1 : 1;
-  if (p === 25) return [G.barX + G.bw / 2, G.mid + dn * G.zh * 1.1];
+  if (p === 25) return BOARD.bar(G, true);
   if (p === 0) return G.port ? [BOARD.slabX(G, Math.max(0, Math.min(14, k))) + G.sw / 2, G.trayY[G.flip ? 'top' : 'bot'] + G.th / 2] : [G.trayX + 2 + (G.tw - 2) / 2, G.flip ? G.top + G.zh * 0.8 : G.bot - G.zh * 0.8];
   return BOARD.spot(G, p, k);
 }
@@ -265,7 +333,7 @@ function arrows(before, after, name) {
     const kTo = nTo - totalTo[s.to] + (usedTo[s.to] = (usedTo[s.to] || 0) + 1) - 1;
     ends.push([...checkerXY(s.from, kFrom), ...checkerXY(s.to, kTo)]);
   }
-  return { ends, colour: AC[0], edge: AC[1], shade: '.55', id: 'ah' };
+  return { ...BOARD.join(ends, steps.map((s) => [s.from, s.to])), colour: AC[0], edge: AC[1], shade: '.55', id: 'ah' };
 }
 function previewMarks(before, after) {
   let t = '';
@@ -278,7 +346,7 @@ function previewMarks(before, after) {
       const [cx, cy] = BOARD.spot(G, p, k);
       t += `<circle cx="${cx}" cy="${cy}" r="${G.r - 1}" fill="none" stroke="var(--me)" stroke-width="1.6" stroke-dasharray="3 3"/>`; } }
   }
-  if (after[0] > before[0]) t += `<circle cx="${G.barX + G.bw / 2}" cy="${G.mid - (G.flip ? -1 : 1) * G.zh * 1.1}" r="${G.r + 1.5}" fill="none" stroke="var(--bad)" stroke-width="2.5" stroke-dasharray="4 3"/>`;
+  if (after[0] > before[0]) t += `<circle cx="${BOARD.bar(G, false)[0]}" cy="${BOARD.bar(G, false)[1]}" r="${G.r + 1.5}" fill="none" stroke="var(--mark-hit)" stroke-width="2.5" stroke-dasharray="4 3"/>`;
   return t;
 }
 
@@ -386,7 +454,7 @@ function placingSeg(c) {
     </div>`;
 }
 const isEmpty = () => S.board.every((v) => v === 0);
-function clearBtn() { S.board = isEmpty() ? START.slice() : new Array(26).fill(0); S.placing = 1; render(); }
+function clearBtn() { ownColours(); S.board = isEmpty() ? START.slice() : new Array(26).fill(0); S.placing = 1; render(); }
 // Swap sides (U4, 2026-12-10): the picture only. The board is drawn turned top to bottom (S.flipView); the position, the
 // cube, the score, who is on roll and everything sent to Claude stay as they are (also during an import).
 function swapBtn() { S.flipView = !S.flipView; saveView(); render(); toast(`Board turned over: ${meName()} still on roll`); }
@@ -396,7 +464,7 @@ function rollBtn() {
   S.board = flip(S.board);
   S.cube.owner = S.cube.owner === 1 ? 2 : S.cube.owner === 2 ? 1 : 0;
   [S.game.me, S.game.opp] = [S.game.opp, S.game.me];
-  S.colorSwap = !S.colorSwap; applyLook();          // the checkers keep their colours: only the side on roll changes
+  S.palette = turnTable(S.palette); S.colorSwap = !S.colorSwap; applyLook();   // the checkers and the points keep their colours: only the side on roll changes
   S.flipView = !S.flipView; saveView();             // and the board keeps its place on screen
   if (IMP) { IMP.roll = other(IMP.roll); IMP.homeYou = vNeighbour(IMP.homeYou); [IMP.youName, IMP.themName] = [IMP.themName, IMP.youName]; impDice(); }
   saveState(); render(); toast(`${meName()} is now on roll`);
@@ -405,7 +473,7 @@ function rollBtn() {
 function saveView() { try { localStorage.setItem('bgpa-view', JSON.stringify({ flipView: !!S.flipView })); } catch (e) {} }
 
 // Display only: the position and the analysis don't change. Explanations name each side by the colour it shows.
-// S.palette (from an imported photo) replaces the two colours: dark = the Blue slot, light = the White slot.
+// S.palette (from an imported photo) replaces the two colours: dark = the Blue slot, light = the White slot; its board: photo-colours.js.
 function applyLook() {
   document.body.classList.toggle('swapc', !!S.colorSwap);
   const st = document.documentElement.style, P = S.palette;
@@ -415,9 +483,10 @@ function applyLook() {
       st.setProperty(`--c-${slot}`, c.fill); st.setProperty(`--c-${slot}-edge`, edgeOf(rgb)); st.setProperty(`--c-${slot}-ink`, lumOf(rgb) > 0.6 ? '#222' : '#fff');
     } else ['', '-edge', '-ink'].forEach((x) => st.removeProperty(`--c-${slot}${x}`));
   }
+  SCHEME.photo(P, boardFlip());                     // the photo's felt, points, frame and bar
 }
 function swapColour() { S.colorSwap = !S.colorSwap; applyLook(); saveState(); render(); toast(`You (on roll) now play ${meName()}`); }
-function resetColours() { S.palette = null; applyLook(); saveState(); render(); openMenu(); toast('Checkers are Blue and White again'); }
+function resetColours() { S.palette = null; applyLook(); saveState(); render(); openMenu(); toast('The board is in your own colours again'); }
 // --- colours: names, values, the shade of the rim, the ink on a checker
 const hexRgb = (h) => (/^#?[0-9a-f]{6}$/i.test(h || '') ? [0, 2, 4].map((i) => parseInt(h.replace('#', '').slice(i, i + 2), 16)) : null);
 const rgbHex = (c) => '#' + c.map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
@@ -443,7 +512,7 @@ function colourKey(t) {
 // A palette with clean shades: each colour by its name; two shades of one colour become a lighter and a darker one.
 function canonPalette(light, dark) {
   const L = CANON[light] || CANON.white, D = CANON[dark] || CANON.black;
-  if (L[0] !== D[0]) return { light: { name: L[0], fill: L[1] }, dark: { name: D[0], fill: D[1] } };
+  if (L[0] !== D[0]) { const l = hexRgb(L[1]); return { light: { name: L[0], fill: L[1] }, dark: { name: D[0], fill: rgbHex(shadeFor(hexRgb(D[1]), (c) => farOf(l, c) / 30)) } }; }      // (white and cream: the second a little darker, so that the sides stand apart)
   return { light: { name: 'Light-' + L[0].toLowerCase(), fill: rgbHex(mixRgb(hexRgb(L[1]), [255, 255, 255], 0.45)) },
     dark: { name: 'Dark-' + D[0].toLowerCase(), fill: rgbHex(mixRgb(hexRgb(D[1]), [0, 0, 0], 0.3)) } };
 }
@@ -452,7 +521,7 @@ function fixPalette(P) {
   if (!P || !P.dark || !P.light) return null;
   if (/^(Light|Dark)-/.test(P.light.name)) return P;
   const l = colourKey(P.light.name), d = colourKey(P.dark.name);
-  return l && d ? canonPalette(l, d) : P;
+  return l && d ? { ...canonPalette(l, d), ...(P.board ? { board: P.board } : {}) } : P;
 }
 // A plain name for a colour value, when the reading gave none.
 function rgbWord(c) {
@@ -487,8 +556,8 @@ const costBands = (t) => String(t || '').replace(/−(\d+\.\d{3})/g, (m, x) => `
 function landRing() {
   const ac = arrowColour(); if (ac) return ac[0];     // the landing rings match the arrows
   const f = S.palette && (S.colorSwap ? S.palette.light.fill : S.palette.dark.fill), c = f && hexRgb(f);
-  if (!c) return 'var(--good)';
-  const w = rgbWord(c); return w === 'Green' || w === 'Teal' ? 'var(--arr-plain)' : 'var(--good)';
+  if (!c) return 'var(--mark)';
+  const w = rgbWord(c); return w === 'Green' || w === 'Teal' ? 'var(--arr-plain)' : 'var(--mark)';
 }
 const darkName = () => (S.palette && S.palette.dark.name) || 'Blue', lightName = () => (S.palette && S.palette.light.name) || 'White';
 const meName = () => (S.colorSwap ? lightName() : darkName()), oppName = () => (S.colorSwap ? darkName() : lightName());
@@ -534,14 +603,15 @@ function openMenu() {
     <div class="row">${DESKTOP ? '' : `<button onclick="closeOv();$('impCam').click()">📷 Take a photo</button>`}<button onclick="closeOv();$('impFile').click()">${DESKTOP ? 'From a file (photo)' : '🖼 From gallery'}</button><button onclick="closeOv();importClipboard()">From clipboard</button></div>${posCam()}
     <div class="field small muted"><span>Import test</span><input type="text" id="impTest" value="${esc(impTestRaw())}" oninput="impTestSet(this.value)" autocomplete="off" spellcheck="false" style="width:220px;padding:4px 6px"></div>`}
     ${P ? `<h4>Checker colours</h4>
-    <div class="field"><span><span class="chip" style="background:${P.dark.fill};border:1.5px solid ${edgeOf(hexRgb(P.dark.fill))}"></span> ${esc(P.dark.name)} &nbsp;<span class="chip" style="background:${P.light.fill};border:1.5px solid ${edgeOf(hexRgb(P.light.fill))}"></span> ${esc(P.light.name)} <span class="muted">(from the photo)</span></span><button onclick="resetColours()">Blue &amp; White</button></div>` : ''}
+    <div class="field"><span><span class="chip" style="background:${P.dark.fill};border:1.5px solid ${edgeOf(hexRgb(P.dark.fill))}"></span> ${esc(P.dark.name)} &nbsp;<span class="chip" style="background:${P.light.fill};border:1.5px solid ${edgeOf(hexRgb(P.light.fill))}"></span> ${esc(P.light.name)} <span class="muted">${P.board ? 'and the board (from the photo)' : '(from the photo)'}</span></span><button onclick="resetColours()">Use my own</button></div>` : ''}
     <h4>Share</h4>
     <div class="row"><button onclick="openExport()">Export (email the results and XGID)</button></div>
     </section><section>
     <h4>Position</h4>
     <input type="text" id="xgidBox" value="${toXgid()}" onfocus="this.select()">
     <div class="row" style="margin-top:6px"><button onclick="copyX()">Copy XGID</button><button onclick="loadX()">Load XGID from box</button></div>
-    <div class="row" style="margin-top:6px"><button onclick="restoreLast()">Last position analysed</button><button onclick="S.board=START.slice();S.dice=null;S.cube={value:1,owner:0};closeOv();if(S.mode!=='setup')backToSetup();render()">Starting position</button></div>
+    <div class="row" style="margin-top:6px"><button onclick="restoreLast()">Last position analysed</button><button onclick="S.board=START.slice();S.dice=null;S.cube={value:1,owner:0};ownColours();closeOv();if(S.mode!=='setup')backToSetup();render()">Starting position</button></div>
+    ${SCHEME.html('<h4>Colours</h4>')}
     <div${POS && RVX.pos.only ? ' style="display:none"' : ''}><h4>Engine</h4>
     <div class="field"><span>Workers (cores used)</span><div class="seg" style="width:200px">${(DESKTOP ? [1, 2, 4, 6, 8, 12] : [1, 2, 4, 6]).map((n) => `<button class="${S.workers === n ? 'on' : ''}" onclick="setWorkers(${n})">${n}</button>`).join('')}</div></div>
     <div class="small muted">4 is fastest on your phone; 6 gained nothing in the speed test.</div>
@@ -946,7 +1016,7 @@ async function analyze() {
   S.mode = 'results'; S.sel = 0; S.explain = (POS && POS.hold) || null; S.preview = null;
   S.pos = { board: S.board.slice(), dice: S.decision === 'checker' && S.dice ? S.dice.slice() : null, cube: { ...S.cube }, game: { ...S.game }, g };
   S.res = { kind: S.decision === 'checker' ? 'checker' : 'cube', depth: 0, t: [], plays: [], levels: {}, rollout: null, run: my };
-  saveState(); saveLast(); render();
+  saveState(); saveLast(); saveLastLook(); render();
   RANK = { id: timingId(), gen: my, off: t0 - tap, kind: S.res.kind, xgid: toXgid(S.pos), workers: S.workers || 0 };
   await pool.all({ cmd: 'reset' });
   try {
@@ -1591,6 +1661,21 @@ function promptCube(t, groups) {
   const raceTxt = race ? `Pure race.${short ? ' Under 30 pips in total: count rolls; Keith, 8-9-12 and the 10% rule don\'t apply.' : ` Keith counts: Blue ${k.blue} (+1/7 for being on roll = ${k.blue_on_roll}), White ${k.white}; Blue's count is ${Math.abs(k.margin)} ${k.margin >= 0 ? 'above' : 'below'} White's (Blue's higher count = Blue behind).`}` : 'Contact remains: no race formulas (Keith, 8-9-12) — use PRAT.';
   return `${RULES}\n\n---\n# The position\n${gameText()}\n${boardText(b)}\nBlue is on roll and deciding whether to ${d}; White decides whether to take.\n\n# Engine cube verdict (Open Sage ${S.res.rollout && S.res.rollout.done ? 'rollout' : S.res.depth + '-ply'}; per unit of the current cube, from Blue's side)\nNo ${d} ${L.equity_nd.toFixed(3)}; ${d}/take ${(L.is_beaver ? L.equity_dt / 2 : L.equity_dt).toFixed(3)}; ${d}/pass ${L.equity_dp.toFixed(3)}${L.is_beaver ? `; ${d}/beaver ${L.equity_dt.toFixed(3)}` : ''}.\nVerdict: ${t.v.title}. Blue: ${t.v.you}${t.v.youCost}. White: ${t.v.opp}${t.v.oppCost}.\n\n# How firm the verdict is\n${JSON.stringify(f)}\n${close ? `BORDERLINE (${[f.double_or_not_is_borderline ? 'double or not' : '', f.take_or_pass_is_borderline ? 'take or pass' : ''].filter(Boolean).join('; ')}): follow 1c.3 (Borderline) in the rules.` : 'Clear-cut: explain the engine\'s answer.'}\n\n# Race\nPip counts: Blue ${pm}, White ${po}; Blue ${pm <= po ? 'leads' : 'trails'} by ${Math.abs(po - pm)} pips, ${Math.abs(lead)}% of Blue's count. ${raceTxt}\n${bgc ? `\n# Back game (the position's facts, counted from the board)\n${JSON.stringify({ back_game: bgc })}${bgRulesIf(true)}\n` : ''}${tp ? `\n# Take point (money; White's chances against what a take needs; write them in these words, never as percentages)\n${JSON.stringify(tp)}\n` : ''}${race ? '' : `\n# PRAT facts (computed on the phone; board numbering)\nPosition, Blue: ${JSON.stringify(blue)}\nPosition, White: ${JSON.stringify(white)}\nRace: Blue ${pm}, White ${po} (see above).\nThreats, Blue: ${(gatherCube.extra && gatherCube.extra.threats ? gatherCube.extra.threats.blue_rolls_of_36_that_hit_or_make_a_point : 0)} of Blue's 36 rolls hit or make a point next turn (list under Threats and market).\nThreats, White: after Blue's best play, ${leave.reduce((a, r) => a + r.w, 0)} of Blue's 36 rolls leave White a shot; White's hitting rolls average ${avgShots.toFixed(1)} of 36 across all Blue rolls.\n`}${gatherCube.bear ? `\n# Bear-off counts (exact, computed on the phone; quote these numbers, don't estimate)\n${JSON.stringify(gatherCube.bear)}\n(bears_off_this_turn_of_36: rolls that bear off every remaining checker this turn; missing_rolls: the rolls that don't (when most rolls miss, finishing_rolls lists the rolls that do and misses_with_rolls_of_36 counts the others); bears_off_within_two_turns_of_1296: sequences of two rolls, playing the first roll to give the best chance with the second. White's counts are for White's next turn, which comes after Blue's roll.)\n` : ''}${wdq}\n# Threats and market (counts of rolls, never percentages)\n${JSON.stringify(gatherCube.extra)}\n\n# Blue's 21 rolls, grouped by what Blue's best play does (2-ply cube evaluations of White's position afterwards)\ntake_share > 0: White's take loses on those rolls; double_share > 0: doubling gains for Blue on those rolls. blue_wins_after / blue_gammons_after: Blue's chances after that group of rolls.\n${JSON.stringify(groups)}\n\n# Write the explanation now\nFollow section 1c of the rules: the first line with the engine's verdict exactly as given (${t.v.title})${close ? ', marked as close' : ''}, with what the wrong actions cost; then two to four bullets, in the order of 1c.2; the last line "At the table:".\n${sw}\nCall the players by their checker colours, Blue and White; where the data says who a player is, add the name in parentheses at the first mention ("Blue (you)"), then the colour alone. Never a bare "you", "I" or "the opponent". Write rolls high die first (4-1, not 1-4). Market losers and threats are numbers of rolls (for example "9 of Blue's 36 rolls"), game chances coarse words; never percentages. Use only counts that appear in the data; never say "every roll" or "all" unless the data gives 36 of 36.`;
 }
+// (27 December 2026) "Claude is busy": the quick explanation is asked again by itself, twice at most, after a wait each time, and the
+// page says so. The buttons are there meanwhile; one of them pressed (or a question begun) ends the waiting: the user has moved on.
+let QUICK_WAITS = [10000, 30000];          // (let: a test may shorten them)
+async function quickAsk(mine, ask) {
+  for (let n = 0; ; n++) {
+    try { return await ask(); } catch (e) {
+      const w = QUICK_WAITS[n]; if (!e || e.code !== 'rate_limited' || w == null || S.explain !== mine) throw e;
+      Object.assign(mine, { state: 'done', text: '', slow: false, qwait: `Claude is busy. The quick explanation is asked for again by itself in ${Math.max(1, Math.round(w / 1000))} seconds (${n + 1} of ${QUICK_WAITS.length}).` }); render();
+      const t0 = performance.now(), waiting = () => S.explain === mine && !mine.asking && !mine.deep.length;
+      while (waiting() && performance.now() - t0 < w) await new Promise((r) => setTimeout(r, 200));
+      mine.qwait = ''; if (!waiting()) throw e;
+      Object.assign(mine, { state: 'run', step: `Claude is writing… (asked again, ${n + 1} of ${QUICK_WAITS.length})` }); render();
+    }
+  }
+}
 async function openExplain() {
   // (hand-off chat 4) the background pass ends first, so the prompt's rows are the same each time (bgWait)
   let w = null, bgw = null;
@@ -1598,7 +1683,7 @@ async function openExplain() {
   if (POS) { const g0 = gen; await posSettled(); if (gen !== g0 || S.mode !== 'results' || (w && S.explain !== w)) return; }
   const t = explainTarget();
   const hit = xcache[t.key];
-  S.explain = Object.assign(w || {}, { bgw, t, stale: hit ? hit.stale || '' : '', secs: hit ? hit.secs || null : null, text: hit ? hit.text : '', by: hit ? hit.by : '', at: hit ? hit.at || '' : '', check: hit ? hit.check : null, prompt: hit ? hit.prompt : '', deep: hit ? hit.deep : [], state: hit ? 'done' : 'run', step: 'Gathering the facts on the phone…', err: '' });
+  S.explain = Object.assign(w || {}, { bgw, t, stale: hit ? hit.stale || '' : '', secs: hit ? hit.secs || null : null, text: hit ? hit.text : '', by: hit ? hit.by : '', at: hit ? hit.at || '' : '', check: hit ? hit.check : null, prompt: hit ? hit.prompt : '', deep: hit ? hit.deep : [], state: hit ? 'done' : 'run', step: 'Gathering the facts on the phone…', err: '', qerr: hit ? hit.qerr || '' : '', qwait: '' });
   render();
   if (xcache[t.key]) { if (POS) posSync(); return; }
   if (POS && posExplain(t)) return;      // (positions) what is kept for it, or the engine first
@@ -1631,12 +1716,16 @@ async function openExplain() {
     // So leave full screen until the first explanation has worked once on this phone.
     let ok = false; try { ok = localStorage.getItem('bgpa-sample-ok') === '1'; } catch (e) {}
     if (!ok && document.fullscreenElement) { fsUserExit = true; try { await document.exitFullscreen(); } catch (e) {} setTimeout(() => { fsUserExit = false; }, 30000); }
-    waitT = setTimeout(() => { if (S.explain === mine && !mine.text) { mine.slow = true; render(); } }, 20000);
-    stopT = setTimeout(() => { if (!mine.text) mine.abort(); }, 120000);
     const qp = prompt + nameSwap(QUICK_TASK), qc = callNote(null, 'quick', qp);
     const opts = { ...QUICK_MODEL, onText: ({ text }) => { callText(qc); if (S.explain === mine) { mine.text = text; if (mine.slow) { mine.slow = false; render(); } updateExplainText(); } } };
     if (ctrl) opts.signal = ctrl.signal;
-    const r = await sampleFn(qp, opts); qc.r = String((r && r.text) || '').length;
+    const r = await quickAsk(mine, () => {
+      clearTimeout(waitT); clearTimeout(stopT);
+      waitT = setTimeout(() => { if (S.explain === mine && !mine.text) { mine.slow = true; render(); } }, 20000);
+      stopT = setTimeout(() => { if (!mine.text) mine.abort(); }, 120000);
+      return sampleFn(qp, opts).finally(() => { clearTimeout(waitT); clearTimeout(stopT); });
+    });
+    qc.r = String((r && r.text) || '').length;
     mine.text = r.text || mine.text; mine.by = whoAnswered(r, QUICK_MODEL); mine.at = new Date().toISOString();
     { const tq2 = performance.now(), sec = (a, b) => Math.round((b - a) / 100) / 10; timingCallsNext = callsRec([qc]); mine.secs = { facts: sec(tq0, tq1), claude: sec(tqk, tq2) };
       timingLog({ level: 'quick', kind: S.res.kind, total: sec(tq0, tq2), steps: [['engine: facts for the quick explanation', sec(tq0, tq1)],
@@ -1649,12 +1738,14 @@ async function openExplain() {
     const check = null;
     mine.check = check; mine.checking = false; mine.state = 'done'; xcache[t.key] = { text: mine.text, check, prompt, deep: mine.deep, by: mine.by, secs: mine.secs, at: mine.at }; if (POS) posKeepQuick(mine); else if (RVX && RVX.pfp && !RV.qx && mine.text) pfPut({ quick: posQuick(mine) });
   } catch (e) {
-    mine.state = 'err';
-    mine.err = e && e.code === 'no_rules' ? RULES_MISSING
+    const why = e && e.code === 'no_rules' ? RULES_MISSING
       : e && e.code === 'rate_limited' ? 'Claude is busy; try again in a minute.'
       : e && e.code === 'not_granted' ? 'Permission to ask Claude was not given. Explain needs it; it is asked again on the next try.'
       : e && (e.name === 'AbortError' || e.code === 'aborted') ? 'No reply from Claude after two minutes. Try again.'
       : 'Explain failed: ' + ((e && e.message) || String(e));
+    // The facts are there: only the quick explanation is missing. Medium, High and a question need no more than them (mine.prompt),
+    // so their buttons stay, and on a phone the decision can still go to a computer (27 December 2026; before, they went with it).
+    if (mine.prompt) Object.assign(mine, { state: 'done', qerr: why, text: '', by: '', slow: false }); else { mine.state = 'err'; mine.err = why; }
   }
   clearTimeout(waitT); clearTimeout(stopT);
   if (S.explain === mine) render();
@@ -1752,7 +1843,7 @@ const METHOD_VERSION = '2026-11-29.3';
 // `time` "21:09"), where, link (a review's), secs, by (the writer as recorded: "Opus 5.5, effort high"), effort (a
 // review's), check (the verifier's record), checks / tier / old (an engine explanation's), method, rules, engine (what
 // the analysis was built on), replaced ({ kind, at, method, rules }) }. Returns the lines: [{ k, t }], k names the line.
-const TILE_RULES = '2026-12-25.1', TILE_RULES_LABEL = 'the swap test: a reason that is as true of the other play is cut, White’s reply groups are all shown and set against each other, and the cause is found by test where they cancel', TILE_RULES_AT = '2026-12-26T20:27:00Z';
+const TILE_RULES = '2026-12-28.1', TILE_RULES_LABEL = 'pay now or pay later by one question: a shot that buys only movement, and what a hit costs now and later; the opening replies’ costs made again from rollouts; in the opening tiles you are Blue and the other side White', TILE_RULES_AT = '2026-12-28T11:48:00Z';
 const STAMP_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const STAMP_KIND = { high: 'High', medium: 'Medium', quick: 'Quick explanation', review: 'Full game review', engine: 'Engine explanation', study: 'Reply study' };
 const STAMP_WAS = { high: 'the High', medium: 'the Medium', review: 'the full game review\'s section', engine: 'the engine explanation' };
@@ -2205,35 +2296,33 @@ function isOpening(b) {
 }
 // ------------------------------------------------------------- pay now or pay later (S5, P2; the user's decisions of 9 December 2026)
 // ---- shared/paynow.js: pay now or pay later, the test. Change it in shared/paynow.js only, then: python3 tools/build.py --write
-// The code test of claude/pay-now-or-later-2026-12-01.md, exactly (the user's decision 1 of 9 December 2026). Pure: boards and shot
-// counts in, no engine and nothing of the page: the analyzer's trigger and the Blunder Quiz's theme (quiz.js themeOf) carry it.
+// One question, from the sources (the user's decision of 27 December 2026; docs/specs/2026-12-27-pay-now-one-question.md):
+// what does the shot buy? Only movement: pay now or pay later. A point, an anchor or a hit: the bold play against the safe
+// one, which is not this theme. Pure: boards and shot counts in, no engine and nothing of the page: the analyzer's trigger
+// and the Blunder Quiz's theme (quiz.js themeOf) carry it.
 // Boards are the side on roll's (Blue, or you): [0] the other side's bar, [25] its own, + its own, - the other side's; `before` is the
 // board before the roll, a and b the boards after the two compared plays, shotsA and shotsB the other side's rolls of 36 that could
 // hit a blot after each. The two plays fit when
-//   - one leaves no shot, and the other pays now: it leaves a shot and gives up a point on the 7 point or higher
-//     (2 or more checkers there before the roll, fewer after) or moves a lone checker from the 13 point or
-//     higher (1 there before, none after);
+//   - one leaves no shot and the other leaves one;
+//   - the play with the shot buys only movement: it makes no point that the safe play does not make as well (a point: 2 or
+//     more checkers where there were fewer before the roll), and no checker of the other side is on the bar after either
+//     play (so neither hits, and the side on roll is not attacking or closing out);
 //   - the side on roll leads the race after the roll: its pip count is below the other's after each of the two plays;
-//   - contact remains after each play (the tile's addition: the code test's three races are out).
+//   - contact remains after each play.
 // Not an opening and not a cube decision: the caller's part. Returns null, or { wait, pay }: 0 for a, 1 for b.
 function payNowFits(before, a, b, shotsA, shotsB) {
   const pipsOf = (x) => { let me = 25 * x[25], op = 25 * x[0]; for (let p = 1; p <= 24; p++) { if (x[p] > 0) me += p * x[p]; else if (x[p] < 0) op += (25 - p) * -x[p]; } return [me, op]; };
   const contact = (x) => { let hi = x[25] ? 25 : 0, lo = x[0] ? 0 : 25; for (let q = 1; q <= 24; q++) { if (x[q] > 0) hi = Math.max(hi, q); if (x[q] < 0) lo = Math.min(lo, q); } return hi > lo; };
-  const pays = (x, s) => {
-    if (!(s > 0)) return false;
-    for (let q = 7; q <= 24; q++) if (before[q] >= 2 && x[q] < 2) return true;
-    for (let q = 13; q <= 24; q++) if (before[q] === 1 && x[q] === 0) return true;
-    return false;
-  };
-  if (![a, b].every((x) => contact(x) && pipsOf(x)[0] < pipsOf(x)[1])) return null;
-  if (shotsA === 0 && pays(b, shotsB)) return { wait: 0, pay: 1 };
-  if (shotsB === 0 && pays(a, shotsA)) return { wait: 1, pay: 0 };
+  const onlyMoves = (safe, pay) => { for (let q = 1; q <= 24; q++) if (pay[q] >= 2 && before[q] < 2 && safe[q] < 2) return false; return true; };
+  if (![a, b].every((x) => contact(x) && pipsOf(x)[0] < pipsOf(x)[1] && !(x[0] > 0))) return null;
+  if (shotsA === 0 && shotsB > 0 && onlyMoves(a, b)) return { wait: 0, pay: 1 };
+  if (shotsB === 0 && shotsA > 0 && onlyMoves(b, a)) return { wait: 1, pay: 0 };
   return null;
 }
 // ---- end of shared/paynow.js
-// The rule's text (tests/analyzer/later/tile_paynow_block.md, word for word), added once, after the test's figures, only
+// The rule's text (rules/cards/paynow.md, and tests/analyzer/later/tile_paynow_block.md word for word), added once, after the test's figures, only
 // to the deep data of a position where the test ran; nothing in rules/ (decision 3).
-const PN_RULES = "# Pay now or pay later: the rule (it applies to this position: the test above ran because the two compared plays fit it)\n- **Pay now or pay later** (the user's rule, 2026-12-01: \"Explanations should analyze the position to see if it fits a pay now or later theme, and consider that in replies\"). The two compared plays fit when one takes a risk this turn that the other avoids (it leaves a shot, or gives up an anchor or a point that keeps its checkers safe: it pays now) and the safe side can't wait for ever, because its spare moves run out. Name the theme in the summary and answer these questions in this order, each with its count from the section \"Pay now or pay later\" above; they are the bullets, after the summary, one bullet a question, each opening with its bold label below or that label turned into its answer (\"**Blue pays later, not now**\"), and the analysis may run to about 400 words (about 450 to 500 where the structure table is in the data):\n  1. **The price now:** the shots, the rolls on which the best reply hits, hits two, or makes a point on a blot (part 1 and the Why section).\n  2. **Must Blue pay later, and when?** The rolls Blue can still play safely and the rolls that get away with no shot (part 2); next turn, the sequences in which Blue's best play gives the point up and the shots it then leaves (part 3).\n  3. **Whose game is getting better?** The home points of each side next turn (part 3), whether the safe play builds or only buries checkers, and White's spare moves: the replies that give up a point, leave a blot or take a checker off its anchor.\n  4. **The boards when the hit comes:** each side's home points now (part 1) and at a later hit (part 4).\n  5. **The race and the cube:** the lead after the roll; with the cube in the centre, paying now wins only the one point a safe play could also win.\n- **The playouts are the engine's own play, not counts a player can make.** They go in one sentence, after the counts, introduced as \"in the engine's playouts\", as games of 100 and never as rolls.\n- **The three premises of waiting are tested one by one**, whether or not the player named them, each with its line in the section above: who gives up the point first (part 4's \"still holds its anchor at that moment\"); White's board when the first hit comes (part 4's \"White has 3 or more home points\"); White's spare moves (part 3's \"a checker leaves its anchor on\"). Say which hold, with the figure, and then why the verdict follows from them or doesn't. After the five, the bullet on why <the play in question> is tempting states the reasoning for paying now (or later) in the player's own terms, and the sentence after it answers that reasoning.\n- **The questions take the place of the Why bullets only:** the table, the bullet on why <the play in question> is tempting, \"At the table\" and the confidence line stay.\n- **\"At the table\"** turns the questions into a habit: the shots now, the rolls that get away free next turn, whose spare moves run out first, the two boards.\n- **Reading the section:** every point is numbered from Blue's side, except White's replies in part 3, which are in White's own numbering. Parts 1 to 3 are counts of 36 and of 1,296 sequences (White's roll, then Blue's). Part 4 is playouts: \"61 of 100\" is 61 games, not rolls; \"the first hit\" is the first time any Blue checker is hit in a game. \"Gives up point 20\" includes moving both checkers to another point together (2-2 played 20/18(2) moves the anchor; it is not a run home).";
+const PN_RULES = "# Pay now or pay later: the rule (it applies to this position: the test above ran because the two compared plays fit it)\n- **Pay now or pay later** (the user's rule, 2026-12-01: \"Explanations should analyze the position to see if it fits a pay now or later theme, and consider that in replies\"). The two compared plays fit when one leaves a shot that buys only movement (it makes no point and hits nothing that the safe play does not: it pays now, to bring its checkers past White sooner) and the other is safe for the roll. Name the theme in the summary and answer these questions in this order, each with its count from the section \"Pay now or pay later\" above; they are the bullets, after the summary, one bullet a question, each opening with its bold label below or that label turned into its answer (\"**Blue pays later, not now**\"), and the analysis may run to about 400 words (about 450 to 500 where the structure table is in the data):\n  1. **The price now:** the shots, the rolls on which the best reply hits, hits two, or makes a point on a blot (part 1 and the Why section).\n  2. **Must Blue pay later, and when?** The rolls Blue can still play safely and the rolls that get away with no shot (part 2); next turn, the sequences in which Blue's best play gives the point up and the shots it then leaves (part 3).\n  3. **Whose game is getting better?** The home points of each side next turn (part 3), whether the safe play builds or only buries checkers, and White's spare moves: the replies that give up a point, leave a blot or take a checker off its anchor.\n  4. **The boards when the hit comes:** each side's home points now (part 1) and at a later hit (part 4).\n  5. **The race and the cube:** the lead after the roll; with the cube in the centre, paying now wins only the one point a safe play could also win.\n- **The playouts are the engine's own play, not counts a player can make.** They go in one sentence, after the counts, introduced as \"in the engine's playouts\", as games of 100 and never as rolls.\n- **The three premises of waiting are tested one by one**, whether or not the player named them, each with its line in the section above: who gives up the point first (part 4's \"still holds its anchor at that moment\"); White's board when the first hit comes (part 4's \"White has 3 or more home points\"); White's spare moves (part 3's \"a checker leaves its anchor on\"). Say which hold, with the figure, and then why the verdict follows from them or doesn't. After the five, the bullet on why <the play in question> is tempting states the reasoning for paying now (or later) in the player's own terms, and the sentence after it answers that reasoning.\n- **What a hit costs, now and later,** goes into questions 1 and 4: White's home points now and after its best reply, and Blue's entering rolls after each kind of hit (part 1), then White's home points at a later hit (part 4). In rolls and points, never an equity. \"More home points than now\" counts any point White makes: the count for one named point is another count, taken from White's replies.\n- **Where the pay play gives up no point** (part 3 then opens with the checkers still to come past White), question 2 is about those checkers: the sequences in which Blue's best play takes one off its rearmost point with no shot left, with a shot left, or leaves them all there. Say whether paying now ends the risk (part 4: the games hit later after each play). The premise \"who gives up the point first\" does not arise: leave it out.\n- **Test the board's part** (`variants` with `versus`): one of White's home points opened after both plays, and one more made after both plays. Say in words what each does to the gap.\n- **The questions take the place of the Why bullets only:** the table, the bullet on why <the play in question> is tempting, \"At the table\" and the confidence line stay.\n- **\"At the table\"** turns the questions into a habit: the shots now, the rolls that get away free next turn, whose spare moves run out first, the two boards.\n- **Reading the section:** every point is numbered from Blue's side, except White's replies in part 3, which are in White's own numbering. Parts 1 to 3 are counts of 36 and of 1,296 sequences (White's roll, then Blue's). Part 4 is playouts: \"61 of 100\" is 61 games, not rolls; \"the first hit\" is the first time any Blue checker is hit in a game. \"Gives up point 20\" includes moving both checkers to another point together (2-2 played 20/18(2) moves the anchor; it is not a run home).";
 let PN_GAMES = 100;
 // The longest the step waits for its extra copies to start (counted from the step's start; they began starting during
 // the Why step). A copy starts in about 1-3 s (the sizing's estimate, not measured on the user's devices); 20 s is many
@@ -2296,10 +2385,18 @@ async function payNowFigures(before, g, wait, pay, payRows, payFacts, waitFacts,
   L.push(`- home points now: Blue ${ph.length} (${pyList(ph)}), White ${pw.length} (${pyList(pw)})`);
   L.push(`- pips after the roll: Blue ${pm}, White ${po}; cube: value ${g.cv}, owner ${owner} (player = Blue, opponent = White)`);
   L.push(`- the wait play leaves ${waitFacts.shots} of 36 shots; Blue's home points after it: ${made(aw, 1, 6, 1).length}`);
+  // (27 December 2026, the one question) what a hit costs now: White's home points after its reply, and Blue's entering rolls
+  const now = made(before, 19, 24, -1).length, R1 = ALLROLLS.map((r) => ({ r, ...payRows[roll(r)] })), n1 = (l) => l.reduce((s, x) => s + x.w, 0), more = R1.filter((x) => x.wh > now);
+  L.push(`- White has ${now} home points now; after its best reply to the pay play it has more, whichever point it makes, on ${n1(more)} of 36 (${more.map((x) => roll(x.r)).join(', ') || 'none'})`);
+  for (const w of [...new Set(R1.filter((x) => x.hits.length).map((x) => x.wh))].sort((x, y) => x - y)) {
+    const h = R1.filter((x) => x.hits.length && x.wh === w), e = [...new Set(h.map((x) => x.enters))].sort((x, y) => x - y);
+    L.push(`- of the hitting replies, ${n1(h)} leave White with ${w} home points (${h.map((x) => roll(x.r)).join(', ')}): Blue then enters with ${e.length === 1 ? e[0] : `${e[0]} to ${e[e.length - 1]}`} of 36`);
+  }
   // ---- 2 and 3: one job for part 2, one a White roll for part 3 (the doubles first)
   let done = 0; say(`next turn after ${wait.name}: 0 of 21 White rolls`);
+  let rear = 0; if (!held.length) rear = aw[25] ? 25 : aw.reduce((m, v, q) => (q && q < 25 && v > 0 ? q : m), 0);      // (the pay play gives up no point: the checkers still to come past White are counted on Blue's rearmost point)
   const t1 = performance.now();
-  const r23 = await pnRun(pools, [{ cmd: 'laterWait', after: aw, held }, ...ROLL_ORDER.map((i) => ({ cmd: 'nextTurnLater', after: aw, g, roll: ALLROLLS[i], held, anchors }))],
+  const r23 = await pnRun(pools, [{ cmd: 'laterWait', after: aw, held }, ...ROLL_ORDER.map((i) => ({ cmd: 'nextTurnLater', after: aw, g, roll: ALLROLLS[i], held, anchors, rear }))],
     (i) => { if (i) { done++; say(`next turn after ${wait.name}: ${done} of 21 White rolls`); } });
   secs.next_turn = Math.round((performance.now() - t1) / 100) / 10;
   const w2 = r23[0], byW = new Array(21);
@@ -2328,13 +2425,18 @@ async function payNowFigures(before, g, wait, pay, payRows, payFacts, waitFacts,
       L.push(`  - ${k}: after ${e[0]} of 36 White rolls: ${[...e[1].entries()].sort((x, y) => y[1] - x[1]).slice(0, 3).map(([m, v]) => `${m} (${v})`).join(', ')}`);
     }
   }
+  if (rear) {
+    const had = aw[rear], off = (r) => r.rear < had; let front = 0; for (let q = 1; q < rear; q++) if (aw[q] < 0) front -= aw[q];
+    L.push(`- the checkers still to come past White: Blue's rearmost point is ${rear}, with ${had} checker${had === 1 ? '' : 's'} after the wait play and ${ap[rear]} after the pay play; White checkers in front of it: ${front}`);
+    L.push(`- Blue's best play takes a checker off point ${rear} in ${T(off)} of 1296: with no shot left in ${T((r) => off(r) && !r.shots)}, with a shot left in ${T((r) => off(r) && r.shots > 0)}; it leaves them all there in ${T((r) => !off(r))}`);
+  }
   L.push(`- Blue's best play leaves a shot in ${T((r) => r.shots > 0)} of 1296; hits a White checker in ${T((r) => r.hit)}`);
   const hl = (key) => [0, 1, 2, 3, 4, 5, 6].filter((v) => T((r) => r[key] === v)).map((v) => `${v} in ${T((r) => r[key] === v)}`).join(', ');
   L.push(`- Blue's home points after its play: ${hl('bh')}`);
   L.push(`- White's home points then: ${hl('wh')}`);
   const Wn = (f) => wr.reduce((s, w) => s + (f(w) ? w.n : 0), 0), Wl = (f) => wr.filter(f).map((w) => roll(w.roll)).join(', ') || 'none';
   L.push(`- White's best replies (rolls of 36): a checker leaves its anchor on ${Wn((w) => w.off_anchor)}; the anchor is given up on ${Wn((w) => w.anchor_gone)} (${Wl((w) => w.anchor_gone)}); `
-    + `an outside point is given up on ${Wn((w) => w.outside_given_up.length)} (${Wl((w) => w.outside_given_up.length)}); a blot is left on ${Wn((w) => w.blots.length)}; a Blue checker is hit on ${Wn((w) => w.hits)}`);
+    + `an outside point is given up on ${Wn((w) => w.outside_given_up.length)} (${Wl((w) => w.outside_given_up.length)}); a blot is left on ${Wn((w) => w.blots.length)}; a Blue checker is hit on ${Wn((w) => w.hits)}; White has more home points than now (${now}), whichever point it makes, on ${Wn((w) => w.wh > now)}`);
   L.push(`- White's reply to each roll: ${wr.map((w) => `${roll(w.roll)} ${w.move}`).join('; ')} (White's own numbering)`);
   // ---- 4: one job a game, the wait play's games first
   const games = PN_GAMES, t2 = performance.now(); done = 0; say(`playouts: 0 of ${2 * games} games`);
@@ -2354,6 +2456,9 @@ async function payNowFigures(before, g, wait, pay, payRows, payFacts, waitFacts,
   row('At the first hit: White has 3 or more home points', (r) => r.hit.wh >= 3, H);
   row('At the first hit: two or more Blue checkers on the bar', (r) => r.hit.bar >= 2, H);
   row('At the first hit: White makes a point on the blot', (r) => r.hit.pointed, H);
+  const Hl = (r) => H(r) && r.hit.turn > 0;
+  row('A Blue checker is hit later, of the games not hit on White\'s very next roll', Hl, (r) => !H(r) || r.hit.turn > 0);
+  row(`At the first later hit: White has more home points than now (${now})`, (r) => r.hit.wh > now, Hl);
   if (held.length) {
     const gv = pwr.filter((r) => r.gave).map((r) => r.gave), turns = gv.map((x) => x.turn).sort((x, y) => x - y), c = (f) => gv.filter(f).length;
     L.push('', `After the wait play, Blue gives up point ${name} in ${gv.length} of ${games} games: on its next turn in ${turns.filter((t) => t === 1).length}, `
@@ -3922,6 +4027,7 @@ async function runDeeper(retryOf, level) {
   const mark = (name) => { const now = performance.now(); if (T.length && T[T.length - 1].ms == null) T[T.length - 1].ms = now - T[T.length - 1].t0; if (name) { T.push({ name, t0: now, ms: null }); trec('running'); } };
   d.renew = retryOf ? !!retryOf.renew : !!x.renew; d.was = retryOf ? retryOf.was || null : d.renew ? rvWas(rvShown(x)) : null; x.renew = false; d.h1No = (!q || !!POS) && !!x.h1No; x.h1No = false;
   x.deep.push(d); x.asking = false; x.qDraft = ''; render(); scrollDeep();
+  if (x.qerr) xcache[x.t.key] = { text: '', check: null, prompt: x.prompt, deep: x.deep, by: '', secs: null, at: '', qerr: x.qerr };      // (no quick explanation: what is written under it is found again)
   const ctrl = new AbortController(); d.abort = () => { try { ctrl.abort(); } catch (e) {} };
   const stopT = setTimeout(() => d.abort(), RV.qx ? 900000 : 600000), log = [], live = () => S.explain === x;
   try {
@@ -3937,10 +4043,10 @@ async function runDeeper(retryOf, level) {
       S.sel = Math.max(0, list.indexOf(sel));              // (K34) the selected row stays on the play explained (the rollout re-ranked)
       if (key !== x.t.key) {
         delete xcache[x.t.key];
-        if (best.name !== x.t.best.name) { x.stale = `The rollout changed the best play from ${x.t.best.name} to ${best.name} after the quick explanation was written, so it was withdrawn. The analysis below uses the rolled-out ranking.`; x.text = ''; x.by = ''; }
+        if (best.name !== x.t.best.name && !x.qerr) { x.stale = `The rollout changed the best play from ${x.t.best.name} to ${best.name} after the quick explanation was written, so it was withdrawn. The analysis below uses the rolled-out ranking.`; x.text = ''; x.by = ''; }
         x.t = { ...x.t, key, title: sel === best ? `Why ${best.name} is best` : `Why ${best.name} beats ${sel.name}` };
         if (best.lv === 5 && other.lv === 5) { x.t.ro = { best: best.name, cost: best.e - other.e }; x.t.close = false; }     // (K39) the rollout's verdict
-        xcache[key] = { text: x.text, stale: x.stale || '', check: x.check, prompt: x.prompt, deep: x.deep, by: x.by, secs: x.secs, at: x.at };
+        xcache[key] = { text: x.text, stale: x.stale || '', check: x.check, prompt: x.prompt, deep: x.deep, by: x.by, secs: x.secs, at: x.at, qerr: x.qerr || '' };
       }
     }
     d.case = S.res.kind === 'checker' ? { hidden: !!(x.deepCase && x.deepCase.hidden), best: (x.deepCase && x.deepCase.best) || '', other: (x.deepCase && x.deepCase.other) || '' } : null; d.declared = null;
@@ -4165,6 +4271,12 @@ function deepFoot() {
   return `<div class="xfoot"><div class="row" style="flex-wrap:wrap">${rvLv(x, lv, 'medium')}${rvLv(x, lv, 'high')}<button onclick="deepAsk()" style="min-height:30px">${again ? 'Ask a follow-up…' : 'Ask a question…'}</button>${maxBtn('Copy data for Max effort…')}<button onclick="flawAsk()" style="min-height:30px" title="Type what was wrong; the copy goes into a chat in the project">Report a flaw…</button></div>
     <div class="muted" style="margin-top:3px">${rvLevelNote(x)}${again ? ' A follow-up question builds on the answers above.' : ''} Copy: the XGID and the engine's results, to paste into a new chat.</div></div>`;
 }
+// the quick explanation that did not come (sideExplain): while it waits to be asked for again, and after the last try
+function quickErrHtml(x) {
+  if (x.qwait) return `<div class="xfoot close">${esc(x.qwait)} <button style="min-height:28px;margin-left:4px" onclick="retryExplain()">Try now</button></div>`;
+  if (!x.qerr || x.deep.some((d) => d.state === 'done')) return '';
+  return `<div class="xfoot close">No quick explanation. ${esc(x.qerr)} <button style="min-height:28px;margin-left:4px" onclick="retryExplain()">Try again</button></div>`;
+}
 function retryExplain() { if (S.explain && S.explain.abort) S.explain.abort(); delete xcache[S.explain && S.explain.t.key]; openExplain(); }
 function closeExplain() { if (S.explain && S.explain.abort && S.explain.state === 'run') S.explain.abort(); if (S.explain && S.explain.deep) S.explain.deep.forEach((d) => { if (d.state === 'run' && d.abort) { d.abort(); d.state = 'err'; d.err = 'Stopped when you left the explanation.'; } }); S.explain = null; render(); }
 function updateExplainText() { const el = $('xtext'); if (el && S.explain) el.innerHTML = (S.explain.stale ? `<p class="muted">${esc(S.explain.stale)}</p>` : '') + (md(S.explain.text || '') || (S.explain.state === 'run' ? `<p class="muted">${S.explain.step}</p>` : '')) + quickStampHtml(S.explain) + deepHtml(); }
@@ -4240,7 +4352,7 @@ function sideExplain() {
     ${xStripHtml(x)}<div class="xbody${x.checking ? ' checking' : ''}" id="xtext"></div>
     ${x.state === 'err' ? `<div class="xfoot close">${x.err} <button style="min-height:28px;margin-left:4px" onclick="retryExplain()">Try again</button> ${maxBtn('Copy data for Max effort')}</div>`
       : x.state === 'run' && x.slow ? `<div class="xfoot close">No reply from Claude yet. If a permission prompt is open, answer it. <button style="min-height:28px;margin-left:4px" onclick="retryExplain()">Try again</button></div>`
-      : x.state === 'run' ? `<div class="xfoot"><span class="status"><span class="run">${x.step}</span></span></div>` : (warn ? foot : '') + xFoldHtml(x, (x.check ? checkFoot(x.check) : '') + (warn ? '' : foot) + deepFoot())}`;
+      : x.state === 'run' ? `<div class="xfoot"><span class="status"><span class="run">${x.step}</span></span></div>` : quickErrHtml(x) + (warn ? foot : '') + xFoldHtml(x, (x.check ? checkFoot(x.check) : '') + (warn ? '' : foot) + deepFoot())}`;
   updateExplainText();
 }
 
@@ -4293,7 +4405,8 @@ dice: none | <d1> <d2> <A or B or ?>
 pips: none | <n> <n>
 numbers: none | row1 <first>-<last> row2 <first>-<last>
 unsure: none | <r1c1 ... r2c12>
-colors: name each colour the way a player would, ignoring shadows and the lighting, with one word from: white, cream, beige, yellow, orange, red, pink, purple, blue, green, brown, grey, black (two different words). Each c is one point: 0 if empty, otherwise the count and colour letter, for example 3A or 5B. Count every checker in a stack, including overlapping ones; if the top checker shows a number, the stack has that many. bar = checkers on the bar strip; trays = checkers in the bear-off trays or off the board. cube: a centred cube usually shows 64; A or B = the side whose half the cube sits on. dice only if two dice show a roll still to be played. pips: pip counts printed on screen. numbers: point numbers printed at the row ends. unsure: points you could not count reliably (r = row, c = 1-12 from the left).`;
+board: felt=<colour> first=<colour> other=<colour> frame=<colour> bar=<colour>
+colors: name each colour the way a player would, ignoring shadows and the lighting, with one word from: white, cream, beige, yellow, orange, red, pink, purple, blue, green, brown, grey, black (two different words). Each c is one point: 0 if empty, otherwise the count and colour letter, for example 3A or 5B. Count every checker in a stack, including overlapping ones; if the top checker shows a number, the stack has that many. bar = checkers on the bar strip; trays = checkers in the bear-off trays or off the board. cube: a centred cube usually shows 64; A or B = the side whose half the cube sits on. dice only if two dice show a roll still to be played. pips: pip counts printed on screen. numbers: point numbers printed at the row ends. unsure: points you could not count reliably (r = row, c = 1-12 from the left). board: the board's own colours, named the same way from the same words, with light or dark before the word if needed: felt = the ground between the points; first = the first point of row1; other = the point beside it.`;
 // The page straightened the photo using the four corners the user tapped: the user's home board is bottom right.
 const IMP_PROMPT_RECT = `This image is a backgammon board, straightened and cropped to the playing area: two rows of 12 points (6 each side of the bar in the middle). Read the checkers on every point.
 row1 = the top row, left to right; row2 = the bottom row, left to right.
@@ -4372,7 +4485,7 @@ function impApply(toast_, keep) {
   S.colorSwap = you === 'A';                                   // the side on roll shows the lighter colour when it's the lighter one
   S.mirror = homeYou[1] === 'L';
   S.flipView = homeYou[0] === 'T'; saveView();                 // the board lies as the image does: the side on roll's home in its row
-  S.palette = impPalette(rd);                                  // the photo's checker colours (Blue and White when it shows none)
+  S.palette = impPalette(rd, IMP.K, you);                      // the photo's own colours, checkers and board (Blue and White when it shows none)
   applyLook();
   // cube and dice, when the image shows them
   const cu = rd.cube;
@@ -4550,6 +4663,7 @@ function parseRead(text) {
   const di = (lines.dice || '').match(/([1-6])\D+([1-6])\s*([AB?])?/i); rd.dice = di ? { values: [+di[1], +di[2]], color: di[3] && di[3] !== '?' ? di[3].toUpperCase() : null } : null;
   const pp = (lines.pips || '').match(/(\d+)\D+(\d+)/); rd.pip_counts = pp ? [+pp[1], +pp[2]] : null;
   const nm = (lines.numbers || '').match(/row1\s*(\d+)\s*-\s*(\d+).*row2\s*(\d+)\s*-\s*(\d+)/i); rd.point_numbers = nm ? { row1_first: +nm[1], row1_last: +nm[2], row2_first: +nm[3], row2_last: +nm[4] } : null;
+  rd.table = {}; String(lines.board || '').replace(/\b(felt|first|other|frame|bar)\s*=\s*([a-z][a-z -]*?)(?=\s+(?:felt|first|other|frame|bar)\s*=|\s*[,;.]|\s*$)/gi, (_, k, n) => { rd.table[k.toLowerCase()] = n.toLowerCase(); });
   rd.unsure = (lines.unsure || '').match(/r[12]c\d+/gi) || [];
   return rd;
 }
@@ -4593,11 +4707,12 @@ async function warpBoard(bmp, pts, T = {}) {
 // The two checker colours for the screen and for the names in explanations: the colour word in the reading, else the
 // family of a colour value Claude gave. Always shown as clean shades: the photo's own pixels are darker and greyer than
 // the checkers look (a 2026-11-17 photo of green and white checkers came out near-black and grey).
-function impPalette(rd) {
+function impPalette(rd, K, roll) {
   const names = rd.colors || {}, hex = rd.hex || {};
   const key = (k) => colourKey(names[k]) || (hexRgb(hex[k]) ? rgbWord(hexRgb(hex[k])).toLowerCase() : '');
   const a = key('A'), b = key('B');
-  return a && b ? canonPalette(a, b) : null;            // no colours in the image: Blue and White
+  if (!a || !b) return null;                            // no colours in the image: Blue and White
+  const P = canonPalette(a, b), n = numFor(K, 't', 0), board = photoTable(rd.table, P, (n % 2 === 1) === (roll === 'A')); return board ? { ...P, board } : P;
 }
 const CORNER_STEPS = ['1 · the corner of the on-roll side\'s home board, at its outer edge (where it bears off)', '2 · the other corner on that player\'s side of the board',
   '3 · the corner straight across from 2', '4 · the last corner (across from 1)'];
@@ -4677,7 +4792,7 @@ async function impRead(j, my) {
     const c2 = { t0: performance.now() }; j.recount = { kept: false, prompt: again.length };
     try {
       const r2 = await sampleFn(again, opts(c2)), rd2 = parseRead(r2.text), t2 = tot(rd2); j.recount.reply = String(r2.text || '').length;
-      if (Math.abs(t2.onA - 15) + Math.abs(t2.onB - 15) <= Math.abs(t.onA - 15) + Math.abs(t.onB - 15) || (t2.A === 15 && t2.B === 15)) { rd = rd2; j.recount.kept = true; }
+      if (Math.abs(t2.onA - 15) + Math.abs(t2.onB - 15) <= Math.abs(t.onA - 15) + Math.abs(t.onB - 15) || (t2.A === 15 && t2.B === 15)) { rd = Object.keys(rd2.table).length ? rd2 : { ...rd2, table: rd.table }; j.recount.kept = true; }
     } catch (e) { if (my.signal.aborted || (e && (e.name === 'AbortError' || e.code === 'cancelled'))) throw e; j.recount.error = String((e && (e.code || e.name)) || 'error').slice(0, 40); }
     j.ms.recount = performance.now() - c2.t0;
   }
@@ -4756,6 +4871,61 @@ async function importClipboard() {
   }
 }
 
+// ------------------------------------------------------------- a photo's or a screenshot's board in its own colours
+// (28 December 2026, the owner's word) A board drawn from an image has the image's colours, the felt, the points, the frame and the bar as
+// well as the checkers, so that the players find on the screen what lies in front of them. Claude names the colours (IMP_FORMAT's last line);
+// here each name becomes a clean shade, as the checkers' do (CANON), and shades too close to be told apart are moved apart: lighter or darker,
+// never another colour. The palette then carries `board`: { felt, odd, even (the points with odd and even numbers, as the side on roll counts
+// them), frame, bar, rim (round a checker on the bar), num (the numbers on the frame), note (a word on the felt), on ('light' or 'dark': which
+// of the sheet's two sets of arrows is seen on it) }. shared/scheme.js puts it on the page (SCHEME.photo). It goes with the position: kept,
+// opened again, sent to a computer. No board named: the present board, whatever scheme is picked, as with the palettes kept before this day.
+// TABLE_OWN: the present board's colours (shared/style.css, light) for a part the reading does not name.
+const TABLE_OWN = { felt: '#d9cfb7', odd: '#a8875c', even: '#e9e0cc', frame: '#6b5a43' }, INK_W = [255, 255, 255], INK_B = [0, 0, 0];
+const lin = (v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+const lumW = (c) => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+const ratio = (a, b) => { const x = lumW(a), y = lumW(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };      // WCAG's contrast, 1 to 21
+// how far apart two colours look (the distance in CIE Lab: about 2 is the least a person sees, 100 is black against white)
+function labOf(c) {
+  const [r, g, b] = c.map(lin), f = (t) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+  const x = f((0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.9505), y = f(0.2126 * r + 0.7152 * g + 0.0722 * b), z = f((0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.089);
+  return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+}
+const farOf = (a, b) => { const p = labOf(a), q = labOf(b); return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]); };
+// The colour, or the nearest lighter or darker shade of it for which good(shade) is at least 1; else the best there is
+function shadeFor(c, good) {
+  let best = c, top = -1;
+  for (let k = 0; k <= 38; k++) for (const ink of k ? (lumW(c) > 0.3 ? [INK_B, INK_W] : [INK_W, INK_B]) : [INK_W]) { const x = mixRgb(c, ink, k * 0.025), g = good(x); if (g >= 1) return x; if (g > top) { top = g; best = x; } }
+  return best;
+}
+// "dark green" -> the clean green, darker; null: no colour in it
+function wordRgb(t) {
+  const k = colourKey(t); if (!k) return null;
+  const c = hexRgb(CANON[k][1]); return /\b(light|pale)\b/i.test(t) ? mixRgb(c, INK_W, 0.35) : /\b(dark|deep)\b/i.test(t) ? mixRgb(c, INK_B, 0.35) : c;
+}
+// t: the words read ({ felt, first, other, frame, bar }); P: the checkers' palette; odd: the first point of row1 has an odd number for the
+// side on roll. -> the palette's board, or null when no part is named
+function photoTable(t, P, odd) {
+  const w = {}; let any = false; for (const k of ['felt', 'first', 'other', 'frame', 'bar']) { w[k] = wordRgb(t && t[k]); any = any || !!w[k]; }
+  if (!any) return null;
+  const own = (k) => hexRgb(TABLE_OWN[k]), men = [hexRgb(P.dark.fill), hexRgb(P.light.fill)], off = (c, L, least) => Math.min(...L.map((x) => farOf(c, x))) / least;
+  // a checker on a point of its own colour is seen by its edge, as on the table (white on white): the edge has to stand out there, the fill a little
+  const rims = men.map((m) => hexRgb(edgeOf(m))), on = (c) => Math.min(off(c, men, 6), off(c, rims, 16));
+  const felt = shadeFor(w.felt || own('felt'), (c) => Math.min(off(c, men, 14), off(c, rims, 16)));
+  const p1 = shadeFor((odd ? w.first : w.other) || own('odd'), (c) => Math.min(off(c, [felt], 16), on(c)));
+  const p2 = shadeFor((odd ? w.other : w.first) || own('even'), (c) => Math.min(off(c, [felt, p1], 16), on(c)));
+  const frame = shadeFor(w.frame || own('frame'), (c) => Math.min(off(c, [felt], 14), Math.max(...[INK_W, INK_B].map((x) => Math.min(ratio(x, c), ratio(x, mixRgb(c, INK_B, 0.18))))) / 4.6));
+  // on the bar (drawn at 85% over the felt): the rim against the bar, and each checker against its rim or the bar, at least 3 to 1
+  const drawn = (c) => mixRgb(felt, c, 0.85), rimOf = (c) => [mixRgb(drawn(c), INK_W, 0.9), mixRgb(drawn(c), INK_B, 0.9)].map((r) => [Math.min(ratio(r, drawn(c)), ...men.map((m) => Math.max(ratio(r, m), ratio(m, drawn(c))))) / 3.05, r]).sort((a, b) => b[0] - a[0])[0];
+  const bar = shadeFor(w.bar || frame, (c) => Math.min(rimOf(c)[0], off(drawn(c), [felt], 12)));
+  const num = [INK_W, INK_B].sort((a, b) => Math.min(ratio(b, frame), ratio(b, mixRgb(frame, INK_B, 0.18))) - Math.min(ratio(a, frame), ratio(a, mixRgb(frame, INK_B, 0.18))))[0];
+  const x = rgbHex; return { felt: x(felt), odd: x(p1), even: x(p2), frame: x(frame), bar: x(bar), rim: x(rimOf(bar)[1]), num: x(num), note: x(ratio(INK_W, felt) > ratio(INK_B, felt) ? INK_W : INK_B), on: lumW(felt) < 0.3 ? 'dark' : 'light' };
+}
+// The same table seen from the other side: every point's number changes from odd to even
+const turnTable = (P) => (P && P.board ? { ...P, board: { ...P.board, odd: P.board.even, even: P.board.odd } } : P);
+// A palette as it is kept with a position and sent with a job: plain values only
+const plainPalette = (P) => (P ? { light: { name: P.light.name, fill: P.light.fill }, dark: { name: P.dark.name, fill: P.dark.fill }, ...(P.board ? { board: { ...P.board } } : {}) } : null);
+// A position with no image behind it is drawn in the tile's own colours
+function ownColours() { if (S.palette && !IMP) { S.palette = null; applyLook(); } }
 // ------------------------------------------------------------- full screen by default, saved state, start
 // Browsers allow full screen only from a tap (the "user activation" comes on pointerup/click for touch, not
 // pointerdown). The first tap anywhere enters it; after the app goes to the background and comes back, the next
@@ -4776,6 +4946,8 @@ document.addEventListener('fullscreenchange', () => { if (!document.fullscreenEl
 function saveState() { if (POS) return posSave(); try { localStorage.setItem('bgplay-rv', JSON.stringify({ v: 2, workers: S.workersSet ? S.workers : 0, roPreset: S.roPreset })); } catch (e) {} }
 // Opens on the starting position; only the settings carry over. The last analysed position is kept
 // under its own key (editing the board doesn't overwrite it), offered under Clear at start-up and in the ⋯ menu.
+// The last position's colours, when a photo gave them: apart from saveLast() (whose body BG Play's review build replaces whole)
+function saveLastLook() { try { localStorage.setItem('bgpa-last-look', JSON.stringify({ pal: plainPalette(S.palette), swap: !!S.colorSwap })); } catch (e) {} }
 function saveLast() { if (POS) posAt(); }
 function savedState() {
   if (POS) return posLast();
@@ -4790,7 +4962,7 @@ function loadState() {
   S.offerLast = false; if (POS) posLoad(); applyLook(); return;
   let s = null; try { s = JSON.parse(localStorage.getItem('bgpa-state') || 'null'); } catch (e) {}
   try { const v = JSON.parse(localStorage.getItem('bgpa-view') || 'null'); S.flipView = !!(v && v.flipView); } catch (e) {}
-  if (s) { if (s.game) S.game = s.game; if (s.workers && s.workersSet) { S.workers = s.workers; S.workersSet = true; }   /* an older saved number was only the old default */ if (s.roPreset) S.roPreset = s.roPreset; S.colorSwap = !!s.colorSwap; S.mirror = !!s.mirror; S.palette = fixPalette(s.palette); }
+  if (s) { if (s.game) S.game = s.game; if (s.workers && s.workersSet) { S.workers = s.workers; S.workersSet = true; }   /* an older saved number was only the old default */ if (s.roPreset) S.roPreset = s.roPreset; S.colorSwap = !!s.colorSwap; S.mirror = !!s.mirror; }      // (a photo's colours come back with its position: restoreLast)
   applyLook();
   const last = savedState();
   S.offerLast = !!(last && JSON.stringify(last.board) !== JSON.stringify(START) && last.board.some((v) => v));
@@ -4799,6 +4971,8 @@ function restoreLast() {
   S.offerLast = false;
   const s = savedState(); if (!s) { toast('No saved position'); return; }
   S.board = s.board; S.dice = s.dice; S.decision = s.decision || 'checker'; S.cube = s.cube || { value: 1, owner: 0 };
+  let k = null; try { k = JSON.parse(localStorage.getItem('bgpa-last-look') || 'null'); } catch (e) {}
+  if (k && (k.pal || S.palette)) { S.palette = fixPalette(k.pal); S.colorSwap = !!k.swap; applyLook(); }                          // (a photo's position in its own colours)
   if (S.mode !== 'setup') backToSetup(); closeOv(); render(); toast('Last position restored');
 }
 // The start-up offer goes as soon as anything else is pressed (it stays in the ⋯ menu).
@@ -4871,6 +5045,34 @@ window.addEventListener('resize', () => requestAnimationFrame(render));
 let lastBox = '';
 try { new ResizeObserver(() => { const r = $('board').getBoundingClientRect(), k = `${Math.round(r.width)}x${Math.round(r.height)}`; if (k !== lastBox) { lastBox = k; requestAnimationFrame(drawBoard); } }).observe($('boardWrap')); } catch (e) {}
 
+// ---- shared/taco.js: the TACO ladder. Change it in shared/taco.js only, then: python3 tools/build.py --write
+// Closing out one checker with the cube on your side: the money table of claude/taco-reference-2026-12-20.md (kept for the tests:
+// tests/bg-play/fixtures/taco-money.md). A look into a table: no engine, no Claude, and nothing of it is sent to Claude.
+// Boards are the closing side's own view (b[1..24] + its checkers, - the other side's; b[0] the other side's bar). It reads nothing
+// of the page it is in.
+const TACO = (() => {
+  // TACO-0 to TACO-9: [first redouble, last take, first pass], each the checkers on its 6, 5, 4, 3, 2 and 1 points
+  const table = [['002202', '000212', '000122'], ['002203', '002023', '002202'], ['002132', '002221', '002122'], ['022202', '020222', '002042'], ['020322', '020223', '022202'], ['022222', '022222', '022203'], ['023222', '022232', '022223'], ['222222', '033222', '022332'], ['222223', '203322', '203232'], ['333222', '323222', '233222']];
+  const own = (b) => { let n = 0; for (let p = 1; p <= 25; p++) n += Math.max(0, b[p]); return n; }, left = (n) => `${n} checker${n === 1 ? '' : 's'} left`;
+  const home = (b) => { for (let p = 7; p <= 25; p++) if (b[p] > 0) return false; return true; };
+  // The number of a position, or -1 where it does not fit: cash, the closing side's cube (owner 1) at 2 or more, one checker on the bar
+  // and at most 9 more, all on that side's 1 to 3 points; the closing side all home
+  function of(b, cube, cash) {
+    if (!cash || cube.owner !== 1 || cube.value < 2 || b[0] !== 1 || !home(b)) return -1;
+    let op = 0, low = 0; for (let p = 1; p <= 24; p++) if (b[p] < 0) { op -= b[p]; if (p >= 22) low -= b[p]; }
+    const n = own(b); return op === low && low <= 9 && n >= 1 && n <= 15 ? low : -1;
+  }
+  // The folding line. o: { n (its number), board, who ('' the user, else the other side's name), open, on (the toggle's script), note (a line of its own) }
+  function html(o) {
+    const t = (x) => String(x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]), P = [6, 5, 4, 3, 2, 1], N = own(o.board), who = t(o.who || '');
+    const row = (name, sum, L, cls) => `<tr${cls ? ` class="${cls}"` : ''}><td>${name}</td><td><b>${sum}</b></td>${L.map((x) => `<td>${x || '<span class="muted">–</span>'}</td>`).join('')}</tr>`;
+    return `<details class="taco" ${o.open ? 'open' : ''} ontoggle="${o.on}"><summary><b>TACO-${o.n} ladder</b><span class="muted">${who || 'you'} ${who ? 'has' : 'have'} ${left(N)}</span></summary>
+      <table><tr><th>Step</th><th>${who ? 'Theirs' : 'Yours'}</th>${P.map((p) => `<th>${p}</th>`).join('')}</tr>${['First redouble', 'Last take', 'First pass'].map((w, i) => { const L = [...table[o.n][i]].map(Number); return row(w, L.reduce((a, x) => a + x, 0), L); }).join('')}${row(`${who || 'You'} now`, N, P.map((p) => Math.max(0, o.board[p])), 'now')}</table>
+      ${o.note ? `<div class="small" data-note>${t(o.note)}</div>` : ''}<div class="muted small">${who ? `${who}'s` : 'Your'} checkers in all, and on each point. The layout matters too, not only the number.</div></details>`;
+  }
+  return { table, of, html, home };
+})();
+// ---- end of shared/taco.js
 // ------------------------------------------------------------- BG Play review: the game's positions, one at a time
 // Items (from BG Play): {id, who: 'me'|'bot' (on roll), board (its view), dice | null, cube {value, owner 0|1|2},
 // game (this page's S.game, from the side on roll), played: {after, name, by} | {action, by}, answer?: {action, by},
@@ -4908,7 +5110,7 @@ function rvShow(it) {
   S.colorSwap = it.who === 'me' ? sw : !sw; S.mirror = !!o.mirror;
   if (o.palette && o.palette.light && o.palette.dark) S.palette = canonPalette(String(o.palette.light), String(o.palette.dark));   // a host with other checker colours (the opening tiles: white and black)
   applyLook();
-  S.rvItem = it; S.rvPlayed = !cv && it.played && it.played.after ? it.played.after.slice() : null; RV.follow = true;
+  RV.lad = null; S.rvItem = it; S.rvPlayed = !cv && it.played && it.played.after ? it.played.after.slice() : null; RV.follow = true;
 }
 function rvFlip() { return !!(S.rvItem && S.rvItem.who === 'bot'); }
 const rvKey = (it) => it.id + (it.dice && RV.view === 'cube' ? ':cube' : '');
@@ -4968,7 +5170,7 @@ function rvBar() {
   const list = rvList(), it = list[RV.idx], nE = RV.items.filter((x) => x.err).length, nB = RV.items.filter((x) => x.blunder).length, nA = RV.items.length;
   const seg = (m, text, n, title) => `<button class="${RV.mode === m ? 'on' : ''}" ${n ? '' : 'disabled'} onclick="rvMode('${m}')" title="${title}">${text}</button>`;
   const n = list.length ? RV.idx + 1 : 0, ib = rvIb() ? rvIbBtn() : '';
-  if (RVX && RVX.pfp && nA === 1) return `<div class="rvbarbox"><div class="rvbar rvalone"><button onclick="rvClose()" style="min-height:32px" title="Back to the game">‹ Back to the game</button><span style="flex:1"></span>${ib}</div></div>
+  if (RVX && RVX.pfp && RVX.open && nA === 1) return `<div class="rvbarbox"><div class="rvbar rvalone"><button onclick="rvClose()" style="min-height:32px" title="Back to the game">‹ Back to the game</button><span style="flex:1"></span>${ib}</div></div>
     <div class="rvlabel">${esc(it.base)} · <span class="rvcost ${it.tier || 'small'}">${esc(it.costTxt)}</span>${rvMk(it.id) ? ' ' + rvMk(it.id) : ''}</div>`;
   return `<div class="rvbarbox"><div class="rvbar${ib ? ' hasib' : ''}"><button class="icon rvx" onclick="rvClose()" title="Back to the game" aria-label="Back to the game">✕</button>${ib}
     <div class="seg">${seg('all', 'All moves', nA, `${nA} positions`)}${seg('errors', `Errors ${nE}`, nE, 'Your errors: 0.020 or more')}${seg('blunders', `Blunders ${nB}`, nB, 'Your blunders: 0.080 or more')}</div>
@@ -4998,6 +5200,7 @@ function rvPlGo(i) { closeOv(); if (i !== RV.idx) rvGo(i - RV.idx); }
 // up what they lack, down to its size beside an explanation; what is still missing scrolls (.rvtight).
 function rvFit() {
   const w = $('boardWrap'), s = $('side'); if (!w || !s) return;
+  rvTacoPut(s);
   w.style.height = ''; s.classList.remove('rvtight');
   if (S.mode !== 'results' || S.explain) return;
   rvOneScroll(s);
@@ -5020,6 +5223,33 @@ function rvOneScroll(s) {
   a.before(w); w.append(a, h, b);
   if (RV.sy && RV.sy.r === r) w.scrollTop = RV.sy.y;
   w.onscroll = () => { if (w.isConnected) RV.sy = { r, y: w.scrollTop }; };          // (the panel written anew: the old box, gone, says 0)
+}
+// ------------------------------------------------------------- the TACO ladder; Play from here and Add (28 December 2026)
+// A cube decision whose board fits (TACO.of: the test looks at that board alone, whatever game it came from): one folding line under
+// the cube's result, and above an explanation's text. For your answer to a redouble it is read for the other side's checkers.
+// Drawn by the page alone, nothing of it is sent to Claude. Folded each time a decision or its explanation opens (RV.lad: the one
+// that was opened, kept while the panel is drawn again).
+function rvTacoPut(s) {
+  if (RV.qx || S.mode !== 'results' || !S.pos || !S.res || S.res.kind !== 'cube' || s.querySelector('.taco')) return;
+  const at = S.explain ? $('xtext') : s.querySelector('.cubebox'), n = at ? TACO.of(S.pos.board, S.pos.cube, S.pos.game.type === 'money') : -1; if (n < 0) return;
+  const L = RV.lad, open = !!(L && L.pos === S.pos && L.x === S.explain), who = rvWho(1);
+  at.insertAdjacentHTML(S.explain ? 'beforebegin' : 'afterend', TACO.html({ n, board: S.pos.board, who: who === 'You' ? '' : who, open, on: 'rvLad(this.open)' }));
+}
+function rvLad(open) { const L = RV.lad; if (open === !!(L && L.pos === S.pos && L.x === S.explain)) return; RV.lad = open ? { pos: S.pos, x: S.explain } : null; rvFit(); }
+// Under a decision's results: a round from it (RVX.play: BG Play's own review pages), with its board, cube, roll and game, you on the
+// side you had; and for a decision of the round on the board, Add to the Blunder Quiz or Keep for the tile (RVX.add)
+function rvPlayRow() {
+  const it = S.rvItem; if (!it || RV.qx || !RVX || !RVX.play) return ''; const a = RVX.add ? RVX.add.st(it.id) : '';
+  return `<div class="rvplay"><button id="rvPlay" onclick="rvPlay()" title="Play Open Sage from this position">Play from here</button>${a && !rvCubeView() ? `<button id="rvAdd" ${a === 'in' || RV.adding ? 'disabled' : ''} onclick="rvAdd()">${esc(RVX.add.word(it.id))}</button>` : ''}</div>`;
+}
+function rvPlay() {
+  const it = S.rvItem; if (!it) return; let why = '';
+  try { why = String(RVX.play({ board: it.board, cube: it.cube, dice: it.dice && !rvCubeView() ? it.dice : null, game: it.game, flip: it.who === 'bot', src: { k: 'game', line: it.base == null ? it.label : it.base } }) || ''); } catch (e) { why = String((e && e.message) || e); }
+  if (why) return toast(why, 3500); rvClose();
+}
+async function rvAdd() {
+  const it = S.rvItem; if (!it || RV.adding) return; RV.adding = true; render();
+  try { await RVX.add.go(it.id, (t, ms) => toast(t, ms)); } finally { RV.adding = false; render(); }
 }
 // a mark or the number changed: only what shows them is written again
 function rvPush() {
@@ -5682,9 +5912,11 @@ function posPutStart(st) {
   if (light() !== was) { S.colorSwap = !S.colorSwap; applyLook(); render(); }
 }
 function posPick(k, x) {
-  const src = k === 'taco' ? { k, n: x } : k === 'past' ? { k, c: x } : { k }, st = RVX.pos.from.draw(src, posCopy(posPlayBase()));
+  const r = RVX.pos.from.role(k) ? { r: 1 } : {}, src = k === 'taco' ? { k, n: x, ...r } : k === 'past' ? { k, c: x } : { k, ...r }, st = RVX.pos.from.draw(src, posCopy(posPlayBase()));
   if (!st) return toast('None of these yet', 2500); posPutStart(st); const l = $('posLine'); if (l) l.scrollIntoView({ block: 'nearest' });
 }
+// the chip's other role: the same position, you on its other side
+function posRole(r) { const f = posSrc(); if (!!f.r !== !!r) posPutStart(RVX.pos.from.turn(posCopy({ ...posPlayBase(), src: f }), r)); }
 let posFold = false; try { posFold = localStorage.getItem('bgplay-pf-fold') === '1'; } catch (e) {}
 function posFolded(open) { if (open === !posFold) return; posFold = !open; try { localStorage.setItem('bgplay-pf-fold', posFold ? '1' : ''); } catch (e) {} }
 function posFromHtml() {
@@ -5695,6 +5927,7 @@ function posFromHtml() {
       <div class="pfr pfn"><span>TACO</span>${[8, 7, 6, 5, 4, 3, 2, 1, 0].map((n) => b(n, `posPick('taco', ${n})`, f.k === 'taco' && f.n === n, false, `TACO-${n}`)).join('')}</div>
       <div class="pfr">${b('Ace-point bear-off', "posPick('ace')", f.k === 'ace')}${c.od ? b('On demand', 'posOdOpen()', f.k === 'od') : ''}${b('Recent starts', 'posStarts()', false, !F.recent().length)}</div>
       ${c.past ? `<div class="small muted">Your past positions</div><div class="pfr">${c.past.map((x) => b(`${esc(x.name)} <span class="n">${x.n}</span>`, `posPick('past', '${x.c}')`, f.k === 'past' && f.c === x.c, !x.n, `${x.n} position${x.n === 1 ? '' : 's'} from your games`)).join('')}</div>` : ''}
+      ${['taco', 'ace'].includes(f.k) ? `<div class="pfrole" id="posRole"><span>You play:</span><div class="seg">${(f.k === 'taco' ? ['turning it around', 'closed out'] : ['bearing off', 'holding the ace point']).map((t, i) => b(t, `posRole(${i})`, !!f.r === !!i)).join('')}</div></div>` : ''}
       ${line ? `<div class="small" id="posLine">${line}</div>` : ''}
       <label class="pfread"><input type="checkbox" id="posRead" ${F.read() ? 'checked' : ''} onchange="RVX.pos.from.setRead(this.checked)"><span><b>Read it first</b>: name its kind and the favourite</span></label>
     </details>`;
@@ -5727,12 +5960,12 @@ const posStartName = (e) => (e.k === 'od' ? `On demand: “${e.w || ''}”` : ['
 function posStarts() {
   const L = POS.starts = posCopy(RVX.pos.from.recent()), swap = !!(RVX.opts || {}).swapColour;
   const row = (e, i) => { let x; try { x = parseXgid(e.x); } catch (err) { return ''; }
-    return `<div class="prow"><button class="pgo" onclick="posStartAt(${i})">${posMini({ xgid: e.x, view: { flip: !!e.f, swap: swap !== !!e.f, mirror: S.mirror } })}<span class="pt1"><b>${esc(posStartName(e))}</b><br>${esc(posScore(x.game))} · ${e.f ? 'Open Sage' : 'you'} ${x.dice ? `to play ${x.dice[0]}-${x.dice[1]}` : 'to roll'}${e.k === 'past' && e.l ? `<br>${esc(e.l)}` : ''}<br><span class="muted">${esc(posWhen(e.at))}</span></span></button></div>`; };
+    return `<div class="prow"><button class="pgo" onclick="posStartAt(${i})">${posMini({ xgid: e.x, view: { flip: !!e.f, swap: swap !== !!e.f, mirror: S.mirror } })}<span class="pt1"><b>${esc(posStartName(e))}</b><br>${esc(posScore(x.game))} · ${e.f ? 'Open Sage' : 'you'} ${x.dice ? `to play ${x.dice[0]}-${x.dice[1]}` : 'to roll'}${(e.k === 'past' || e.k === 'game') && e.l ? `<br>${esc(e.l)}` : ''}<br><span class="muted">${esc(posWhen(e.at))}</span></span></button></div>`; };
   posSheet(`<div class="bar-top"><h3 style="flex:1;margin:0">Recent starts</h3><button class="icon" onclick="closeOv()" aria-label="Close">✕</button></div><div class="pstarts">${L.map(row).join('')}</div>`);
 }
 function posStartAt(i) {
   const e = (POS.starts || [])[i]; if (!e) return; let x; try { x = parseXgid(e.x); } catch (err) { return toast('This start can\'t be read'); }
-  posPutStart({ ...x, flip: !!e.f, src: { k: e.k, ...(e.n != null ? { n: e.n } : {}), ...(e.c ? { c: e.c } : {}), ...(e.w ? { w: e.w } : {}), ...(e.l ? { line: e.l } : {}), ...(e.ed ? { ed: 1 } : {}) } });
+  posPutStart({ ...x, flip: !!e.f, src: { k: e.k, ...(e.n != null ? { n: e.n } : {}), ...(e.r ? { r: 1 } : {}), ...(e.c ? { c: e.c } : {}), ...(e.w ? { w: e.w } : {}), ...(e.l ? { line: e.l } : {}), ...(e.ed ? { ed: 1 } : {}) } });
 }
 const posPlayable = () => !!(POS && RVX.pos.play && !RVX.qx);
 const posPlayBase = () => { const P = S.mode === 'results' && S.pos ? S.pos : { board: S.board, cube: S.cube, dice: S.decision === 'checker' ? S.dice : null, game: S.game }; return { board: P.board, cube: P.cube, dice: P.dice || null, game: P.game, flip: !!S.flipView }; };
@@ -5751,7 +5984,7 @@ function posGoHtml(analyzeBtn) {
 }
 const posFirst = () => { const d = S.decision === 'checker' && S.dice, w = S.flipView ? esc(meName()) : 'you'; return d ? `${w} play${S.flipView ? 's' : ''} ${d[0]}-${d[1]} first` : `${w} roll${S.flipView ? 's' : ''} first`; };
 const posProb = (t) => (POS && POS.play && t === 'Set the dice' ? 'no dice set' : t);
-const posPlayRow = () => (posPlayable() ? `<div style="display:flex;flex:none"><button id="posPlay" style="flex:1" onclick="posPlay()">Play from here</button></div>${posNoHtml()}` : '');
+const posPlayRow = () => (!POS ? rvPlayRow() : posPlayable() ? `<div style="display:flex;flex:none"><button id="posPlay" style="flex:1" onclick="posPlay()">Play from here</button></div>${posNoHtml()}` : '');
 function posRender() {
   const el = $('posList'); if (!el) return false;
   const on = S.mode === 'recent'; el.classList.toggle('open', on); if (!on) return false;
@@ -5785,12 +6018,13 @@ function posMini(d) {
   const v = d.view || {}, P = fixPalette(v.pal), hx = (c, f) => (P && /^#[0-9a-f]{6}$/i.test(c.fill) ? [c.fill, edgeOf(hexRgb(c.fill)), lumOf(hexRgb(c.fill)) > 0.6 ? '#222' : '#fff'] : [`var(--c-${f})`, `var(--c-${f}-edge)`, `var(--c-${f}-ink)`]);
   const blue = hx(P && P.dark, 'blue'), white = hx(P && P.light, 'white'), me = v.swap ? white : blue, op = v.swap ? blue : white;
   const W = 140, H = 100, w = 10.5, bw = 8, x0 = 3, X = (c) => x0 + c * w + (c > 5 ? bw : 0);
-  let s = `<rect width="${W}" height="${H}" fill="var(--felt)"/><rect x="${x0 + 6 * w}" width="${bw}" height="${H}" fill="var(--frame)"/>`;
+  const T = (P && P.board) || { felt: 'var(--felt)', odd: 'var(--pt1)', even: 'var(--pt2)', bar: 'var(--frame)' };      // (a photo's own board)
+  let s = `<rect width="${W}" height="${H}" fill="${T.felt}"/><rect x="${x0 + 6 * w}" width="${bw}" height="${H}" fill="${T.bar}"/>`;
   const pile = (cx, top, n, mine) => { const c = mine ? me : op, k = Math.min(n, 5), r = 4.6; for (let i = 0; i < k; i++) s += `<circle cx="${cx}" cy="${top ? 5.6 + i * 8.9 : H - 5.6 - i * 8.9}" r="${r}" fill="${c[0]}" stroke="${c[1]}" stroke-width=".9"/>`;
     if (n > 5) s += `<text x="${cx}" y="${(top ? 5.6 + 4 * 8.9 : H - 5.6 - 4 * 8.9) + 2.7}" font-size="7.6" font-weight="700" text-anchor="middle" fill="${c[2]}">${n}</text>`; };
   for (let p = 1; p <= 24; p++) {
     const { c, top } = BOARD.col(p, v.mirror, v.flip);
-    const x = X(c); s += `<path d="${top ? `M${x} 0h${w}l${-w / 2} 42z` : `M${x} ${H}h${w}l${-w / 2} -42z`}" fill="${p % 2 ? 'var(--pt1)' : 'var(--pt2)'}"/>`;
+    const x = X(c); s += `<path d="${top ? `M${x} 0h${w}l${-w / 2} 42z` : `M${x} ${H}h${w}l${-w / 2} -42z`}" fill="${p % 2 ? T.odd : T.even}"/>`;
     if (b[p]) pile(x + w / 2, top, Math.abs(b[p]), b[p] > 0);
   }
   const bx = x0 + 6 * w + bw / 2, bar = (n, mine, top) => { if (!n) return; const c = mine ? me : op, y = top ? 38 : 62; s += `<circle cx="${bx}" cy="${y}" r="4.6" fill="${c[0]}" stroke="${c[1]}" stroke-width=".9"/>${n > 1 ? `<text x="${bx}" y="${y + 2.7}" font-size="7.6" font-weight="700" text-anchor="middle" fill="${c[2]}">${n}</text>` : ''}`; };
@@ -5890,7 +6124,7 @@ function posFields(R) { const D = POS.doc && POS.doc.id === POS.id ? POS.doc : n
 function posFieldsOf(R, id, from, made) {
   const p = S.pos, now = new Date().toISOString();
   return { v: 1, id, xgid: toXgid(p), kind: S.res.kind, dice: p.dice ? `${p.dice[0]}-${p.dice[1]}` : '', score: posScore(p.game), from, made: made || now, at: now,
-    view: { swap: !!S.colorSwap, mirror: !!S.mirror, flip: !!S.flipView !== rvFlip(), pal: S.palette ? { light: { name: S.palette.light.name, fill: S.palette.light.fill }, dark: { name: S.palette.dark.name, fill: S.palette.dark.fill } } : null }, best: R.best, rank: R.rank };
+    view: { swap: !!S.colorSwap, mirror: !!S.mirror, flip: !!S.flipView !== rvFlip(), pal: plainPalette(S.palette) }, best: R.best, rank: R.rank };
 }
 // kept, and in this page's own copy at once; ans: an answer added to those kept. Resolves to true when it is stored
 function posPut(f, ans) {
@@ -5999,10 +6233,10 @@ const posSel = () => (S.res && S.res.kind === 'cube' ? '' : S.explain && S.expla
 function posAsk(level, q, quiet) {
   const t = explainTarget(), T = posTgt(t), cube = S.res.kind === 'cube', D = POS.doc && POS.doc.id === POS.id ? POS.doc : null, R = S.res.frozen ? null : posRankNow(), k = S.res.frozen ? D && D.rank : R && R.rank; if (!k) return null;
   const rows = (k.rows || []).filter((r) => r.roe != null).map(({ n, roe, rose, rop, rops }) => ({ n, roe, rose, rop, rops })), ro = k.ro || rows.length ? { ...(k.ro ? { ro: k.ro } : {}), ...(rows.length ? { rows } : {}) } : null;
-  const p = S.palette, score = posScore(S.pos.game), what = cube ? `Cube: ${T.best}` : `${S.pos.dice.join('-')}: ${T.sel}`;
+  const score = posScore(S.pos.game), what = cube ? `Cube: ${T.best}` : `${S.pos.dice.join('-')}: ${T.sel}`;
   if (R && POS.unkept && !quiet) posPut(posFields(R));                                  // (the computer writes into this document)
   return { id: `x-${POS.id}-${posHash(`${T.sel}|${q}`).slice(0, 10)}`, ref: POS.id, xgid: toXgid(S.pos), sel: T.sel, best: T.best, level: levelOf(level), q, replace: !!(D && D.deep), ro, ...(cube ? { parts: Math.min(S.workers, 4) } : {}),
-    sw: !!S.colorSwap, pal: p ? { light: { name: p.light.name, fill: p.light.fill }, dark: { name: p.dark.name, fill: p.dark.fill } } : null,
+    sw: !!S.colorSwap, pal: plainPalette(S.palette),
     title: `${what}${q ? `, your question: “${q.length > 40 ? `${q.slice(0, 38).trim()}…` : q}”` : ''} · Position, ${score.charAt(0).toLowerCase()}${score.slice(1)}` };
 }
 // the position whose Explain is open, for BG Play to work ahead on: what its High would be asked with; null: a High is kept, or something runs
@@ -6125,7 +6359,9 @@ function posKeepQuick(x) {
 const posQuick = (x) => ({ md: x.text, by: x.by || '', at: x.at || '', method: METHOD_VERSION, rules: TILE_RULES, where: xWhere(), facts: x.secs ? x.secs.facts : 0, claude: x.secs ? x.secs.claude : 0, ...posTgt(explainTarget()) });
 // a Medium, a High or an answer as a position keeps it
 const posEntry = (d, q, was) => ({ md: String(d.text), level: levelOf(d.level), by: String(d.by || ''), model: d.model || null, tier: d.tier || null, at: d.at, where: d.where || xWhere(), method: d.method || '', rules: d.rules || '', engine: d.engine || '', secs: Math.round((d.secs || 0) * 10) / 10,
-  timing: (d.timing || []).map(([n, s]) => ({ n, s })), toolSecs: d.toolSecs || null, tools: d.tools || 0, check: rvCheckCopy(d.check), ...(q ? { q: String(q) } : {}), ...(was ? { replaced: was } : {}), ...posTgt(explainTarget()) });
+  timing: (d.timing || []).map(([n, s]) => ({ n, s })), toolSecs: d.toolSecs || null, tools: d.tools || 0, check: rvCheckCopy(d.check), ...(q ? { q: String(q) } : {}), ...(was ? { replaced: was } : {}), ...pfDid(), ...posTgt(explainTarget()) });
+// (a round's cube decision) what was done there: an explanation of a no double is not shown on the double played in its place
+const pfDid = () => { const it = S.rvItem; return it && it.pf && !it.dice && it.played ? { did: [it.played.action, it.answer && it.answer.action].filter(Boolean).join('/') } : {}; };
 // ---- (Play From Position, 25 December 2026) a decision of its game is shown as a game's review shows it, and what is explained of it
 // is a position of the user's as well (RVX.pfp: put(fields, answer), get(id)); what a position keeps of the same play shows here
 function pfPut(f, ans) {
@@ -6134,7 +6370,7 @@ function pfPut(f, ans) {
 }
 function pfMade(d, q) { try { const R = posRankNow(); return R ? { f: posFieldsOf(R, posId(toXgid(S.pos)), 'game'), e: posEntry(d, q) } : null; } catch (e) { return null; } }
 async function pfKept(t) {
-  const D = posCopy((await Promise.race([RVX.pfp.get(posId(toXgid(S.pos))), new Promise((r) => setTimeout(() => r(null), 3000))])) || null), T = posTgt(t), e = D && D.deep; if (!e || !e.md || e.sel !== T.sel || e.best !== T.best) return null;
+  const D = posCopy((await Promise.race([RVX.pfp.get(posId(toXgid(S.pos))), new Promise((r) => setTimeout(() => r(null), 3000))])) || null), T = posTgt(t), e = D && D.deep; if (!e || !e.md || e.sel !== T.sel || e.best !== T.best || (e.did && e.did !== pfDid().did)) return null;
   return { kind: 'deeper', md: e.md, level: e.level === 'medium' ? 'medium' : 'high', by: e.by || '', method: e.method || '', check: e.check || null, secs: +e.secs || 0, timing: e.timing || null, toolSecs: e.toolSecs || null, tools: e.tools || 0, at: e.at || '', where: e.where || '', rules: e.rules || '', engine: e.engine || '', replaced: e.replaced || null, quiz: false, pos: true };
 }
 // A Medium or High that finished replaces the one kept (what it replaced is noted in its stamp); an answer to a typed

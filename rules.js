@@ -387,8 +387,10 @@
   //     opts.botNoDoubles, Open Sage's too: side 'bot', board from its view; the progress tracker scores them)
   //   {type: 'double', side, turn, board (the doubler's view), cube (before), value, answer: 'take'|'drop'|'beaver', beaver}
   // cube: {value, owner: 0 | 'me' | 'bot'}. Turn numbers count every roll from the opening roll (turn 1).
+  // opts.start (Play From Position): { board (yours), cube, rolled }: the game began there, not with the opening roll. Then the first
+  // side may roll a double, and unless it had its roll already (rolled) turn 1 has a cube decision like any other.
   function replayGames(parsed, rules, opts) {
-    const botND = !!(opts && opts.botNoDoubles);
+    const botND = !!(opts && opts.botNoDoubles), at0 = (opts && opts.start) || null, first = at0 && !at0.rolled ? 1 : 2;      // (first: the first turn with a cube decision)
     const out = []; let crawUsed = false;
     const sideName = (s) => (s === 1 ? 'me' : 'bot');
     parsed.games.forEach((G) => {
@@ -397,18 +399,18 @@
       if (G.crawford != null) { crawford = !!G.crawford; crawUsed = crawUsed || crawford; }   // a single game whose Crawford flag is known
       else if (len && !crawUsed && (score.me === len - 1 || score.bot === len - 1) && !(score.me === len - 1 && score.bot === len - 1)) { crawford = true; crawUsed = true; }
       const ctx = { crawfordGame: crawford, score };
-      let B = START.slice(), cube = { value: 1, owner: 0 }, turn = 0, pending = null, doubledThisTurn = 0, over = null;
+      let B = at0 ? at0.board.slice() : START.slice(), cube = at0 ? { ...at0.cube } : { value: 1, owner: 0 }, turn = 0, pending = null, doubledThisTurn = 0, over = null;
       const pos = [], fail = (why) => { throw new Error(`game ${G.n}: ${why}`); };
       G.events.forEach((e, i) => {
         if (over && e.type !== 'win') fail('moves after the end of the game');
         const s = sideName(e.side);
         if (pending && !['take', 'drop', 'beaver'].includes(e.type)) fail('a double with no answer');
         if (e.type === 'roll') {
-          if (turn === 0 && e.dice[0] === e.dice[1]) fail('a double on the opening roll');
+          if (!at0 && turn === 0 && e.dice[0] === e.dice[1]) fail('a double on the opening roll');
           if (turn > 0 && pos.length && pos[pos.length - 1].type === 'roll' && pos[pos.length - 1].side === s) fail('the same side rolled twice');
           turn++;
-          if (s === 'me' && turn > 1 && doubledThisTurn !== 1 && R_canDouble('me', cube, rules, ctx)) pos.push({ type: 'nodouble', side: 'me', turn, board: B.slice(), cube: { ...cube } });
-          else if (botND && s === 'bot' && turn > 1 && doubledThisTurn !== 2 && R_canDouble('bot', cube, rules, ctx)) pos.push({ type: 'nodouble', side: 'bot', turn, board: flip(B), cube: { ...cube } });
+          if (s === 'me' && turn >= first && doubledThisTurn !== 1 && R_canDouble('me', cube, rules, ctx)) pos.push({ type: 'nodouble', side: 'me', turn, board: B.slice(), cube: { ...cube } });
+          else if (botND && s === 'bot' && turn >= first && doubledThisTurn !== 2 && R_canDouble('bot', cube, rules, ctx)) pos.push({ type: 'nodouble', side: 'bot', turn, board: flip(B), cube: { ...cube } });
           doubledThisTurn = 0;
           const before = s === 'me' ? B.slice() : flip(B), [d1, d2] = e.dice;
           const lp = legalPlays(before, d1, d2);
@@ -425,7 +427,7 @@
           B = s === 'me' ? bd : flip(bd);
           const fin = finished(B); if (fin) over = { winner: fin.won > 0 ? 'me' : 'bot', kind: fin.kind, how: 'played', at: i };
         } else if (e.type === 'double') {
-          if (turn === 0) fail('a double before the opening roll');
+          if (turn + 1 < first) fail('a double before the opening roll');
           if (!R_canDouble(s, cube, rules, ctx)) fail(`turn ${turn + 1}: a double without access to the cube`);
           if (e.value !== cube.value * 2) fail(`turn ${turn + 1}: the cube went to ${e.value}`);
           if (pos.length && pos[pos.length - 1].type === 'roll' && pos[pos.length - 1].side === s) fail('a double after the same side rolled');

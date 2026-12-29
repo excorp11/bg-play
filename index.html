@@ -18,10 +18,11 @@
   /* ---- shared/style.css: the tiles' one style sheet: the palette, the buttons, the error colours, the stamp, an explanation's text. Change it in shared/style.css only, then: python3 tools/build.py --write */
   /* (a) THE PALETTE. Every colour of every tile has its name here and nowhere else (tests/build/test_style.py). A tile's own rules
      use the names; what a tile draws bigger or smaller stands in its own rules after this block.
-     A colour scheme is one block of values: copy the names of "the board" (and, for a scheme that goes further, "the page") into
-     :root[data-scheme=NAME] { ... }, and the dark values into :root[data-scheme=NAME][data-theme=dark] { ... } and the same inside
-     @media (prefers-color-scheme: dark) for :root[data-scheme=NAME]:not([data-theme=light]). The test reads the blocks and
-     checks that the checkers stand out from the bar and from each other. */
+     These are the present colours ("Classic"). Two schemes stand beside them, Club and Sky (section (a2)); shared/scheme.js applies the
+     one picked, and light or dark. A scheme is one block of values: the names of "the board" (and "the page") in :root[data-scheme=NAME]
+     { ... }, its dark values in :root[data-scheme=NAME][data-theme=dark] { ... } and the same inside @media (prefers-color-scheme: dark)
+     for :root[data-scheme=NAME]:not([data-theme=light]). The test reads the blocks and checks that the checkers stand out from the bar
+     and from each other, and that the texts can be read. */
   :root {
     /* the page */
     --bg: #efece4; --panel: #fbfaf7; --ink: #1d1d1b; --muted: #6b6a65; --line: #dcd8cd; --sel: #e7eef6;
@@ -33,11 +34,13 @@
     --tray: #000; --num: #efe6d2;                 /* the trays' shade (at 18%), and the numbers and words on the frame */
     --cube: #f4efe2; --cube-edge: #222; --cube-ink: #222;
     /* arrows and rings on the board. A play's: green the best, grey close, yellow an error, red a blunder, each with its rim; --arrow a
-       play with no judgement (the opponent's last move). Rings where checkers arrived, and round one that was hit. */
+       play with no judgement (the opponent's last move). The one set for every board, BG Play's quiz too: each, or its rim, stands out from the felt
+       and from both points, 3 to 1, in every palette. Rings where checkers arrived, and round one that was hit. */
     --arrow: #e8871e; --arrow-edge: #3a2a10; --arr-plain: #e8871e; --arr-plain-edge: #5a2d00;
     --arr-best: #2e9e4f; --arr-best-edge: #0e3a1c; --arr-close: #a4a4a4; --arr-close-edge: #3a3a3a;
-    --arr-error: #f2c230; --arr-error-edge: #5c4500; --arr-blunder: #e0413a; --arr-blunder-edge: #5a0f0b;
-    --mark: var(--good); --mark-hit: var(--bad); --mark-last: var(--arrow);
+    --arr-error: #f2c230; --arr-error-edge: #453300; --arr-blunder: #e0413a; --arr-blunder-edge: #5a0f0b;
+    --badge-ink: #120c06;                         /* the "×2" on a double's arrow: dark enough on every arrow's colour */
+    --mark: var(--good); --mark-hit: var(--bad); --mark-last: var(--arrow); --note: var(--ink);      /* note: a word on the felt, under the dice */
     /* made from the names above, so a scheme need not name them: soft grounds, and inks dark enough to read on them */
     --sunk: color-mix(in srgb, var(--ink) 5%, var(--bg)); --muted-ink: color-mix(in srgb, var(--muted) 90%, var(--ink));
     --good-soft: color-mix(in srgb, var(--good) 12%, var(--panel)); --good-ink: color-mix(in srgb, var(--good) 85%, var(--ink));
@@ -55,12 +58,69 @@
     --bg: #151514; --panel: #1f1f1d; --ink: #ecebe6; --muted: #a3a199; --line: #34332f; --sel: #22303d;
     --accent: #6fa3d8; --accent-ink: #0d1b28; --good: #6cc392; --warn: #e3a25f; --bad: #e07a7a; --yel: #f2c230; --doc: #c3a8f0;
     --c-blue: #5b8fc4; --c-blue-edge: #9cc0e6; --c-white: #efece4; --c-white-edge: #8f8b80;
+    --arrow-edge: #1c1003; --arr-plain-edge: #1c1003; --arr-best: #52c47a; --arr-best-edge: #04160a; --arr-close-edge: #141414; --arr-blunder: #ff7a70; --arr-blunder-edge: #1c0403;
     --felt: #3a352b; --frame: #22201b; --pt1: #7a6243; --pt2: #575043; } }
   :root[data-theme=dark] {
     --bg: #151514; --panel: #1f1f1d; --ink: #ecebe6; --muted: #a3a199; --line: #34332f; --sel: #22303d;
     --accent: #6fa3d8; --accent-ink: #0d1b28; --good: #6cc392; --warn: #e3a25f; --bad: #e07a7a; --yel: #f2c230; --doc: #c3a8f0;
     --c-blue: #5b8fc4; --c-blue-edge: #9cc0e6; --c-white: #efece4; --c-white-edge: #8f8b80;
+    --arrow-edge: #1c1003; --arr-plain-edge: #1c1003; --arr-best: #52c47a; --arr-best-edge: #04160a; --arr-close-edge: #141414; --arr-blunder: #ff7a70; --arr-blunder-edge: #1c0403;
     --felt: #3a352b; --frame: #22201b; --pt1: #7a6243; --pt2: #575043; }
+  /* (a2) THE SCHEMES beside the present colours (28 December 2026), picked in every tile that draws a board. Your checkers stay blue and the
+     other side's white in each: the explanations call them so. */
+  /* Club: green felt, points in oxblood and cream, a mahogany frame */
+  :root[data-scheme=club] {
+    --bg: #f3ecdc; --panel: #fffaf0; --ink: #231a14; --muted: #6c5f50; --line: #e0d3b8; --sel: #e6ebf5; --accent: #1f4fa3; --accent-ink: #fff;
+    --c-blue: #1f4fa3; --c-blue-edge: #d5e3ff; --c-blue-ink: #fff; --c-white: #fff8e7; --c-white-edge: #6b4a2c; --c-white-ink: #231a14;
+    --felt: #3b8c62; --frame: #5a2b1a; --pt1: #9c2e34; --pt2: #efd9a3; --bar-rim: #f8e2ac; --num: #f6e0a8; --cube: #fff8e7; --cube-edge: #231a14; --cube-ink: #231a14;
+    --hint: #ffb02e; --arrow: #ff9a2e; --arrow-edge: #3a1c00; --arr-plain: #ff9a2e; --arr-plain-edge: #3a1c00;
+    --arr-best: #5ce690; --arr-best-edge: #06301a; --arr-close: #d6d6d6; --arr-close-edge: #2e2e2e; --arr-error: #ffd83a; --arr-error-edge: #3a2b00; --arr-blunder: #ff8279; --arr-blunder-edge: #470905; --mark: #5ce690; --mark-hit: #ff5a4d; }
+  @media (prefers-color-scheme: dark) { :root[data-scheme=club]:not([data-theme=light]) {
+    --bg: #15110e; --panel: #211a15; --ink: #f2e9da; --muted: #b3a48f; --line: #3d3128; --sel: #22304a; --accent: #7fabf0; --accent-ink: #0c1a33;
+    --c-blue: #3a74cf; --c-blue-edge: #bcd5ff; --c-white: #f6ecd6; --c-white-edge: #8d7553;
+    --felt: #1d4f38; --frame: #30160d; --pt1: #8a2930; --pt2: #a98d57; --num: #e8cf95; } }
+  :root[data-scheme=club][data-theme=dark] {
+    --bg: #15110e; --panel: #211a15; --ink: #f2e9da; --muted: #b3a48f; --line: #3d3128; --sel: #22304a; --accent: #7fabf0; --accent-ink: #0c1a33;
+    --c-blue: #3a74cf; --c-blue-edge: #bcd5ff; --c-white: #f6ecd6; --c-white-edge: #8d7553;
+    --felt: #1d4f38; --frame: #30160d; --pt1: #8a2930; --pt2: #a98d57; --num: #e8cf95; }
+  /* Sky: a dawn sky; in the dark the night sky, its points northern lights, the cube gold */
+  :root[data-scheme=sky] {
+    --bg: #fbf0ec; --panel: #fffaf7; --ink: #2b1c3d; --muted: #6b5b7c; --line: #ecd6d6; --sel: #ece4fb; --accent: #5a3da6; --accent-ink: #fff;
+    --c-blue: #1d5bc4; --c-blue-edge: #0b2a66; --c-blue-ink: #fff; --c-white: #fffdf7; --c-white-edge: #7d6396; --c-white-ink: #2b1c3d;
+    --felt: #fbdcc8; --frame: #4a2c66; --pt1: #9a7cd0; --pt2: #f7a983; --bar-rim: #ffe7c2; --num: #ffe3c4; --cube: #ffd257; --cube-edge: #4a2c66; --cube-ink: #3a2150;
+    --hint: #ff8a1f; --arrow: #ff8a1f; --arrow-edge: #4a1f00; --arr-plain: #ff8a1f; --arr-plain-edge: #4a1f00;
+    --mark: var(--good); --mark-hit: var(--bad);
+    --felt-art: url(#sky-dawn); --pt1-art: url(#sky-p1); --pt2-art: url(#sky-p2); --sky-top: #d9c8ee; --sky-mid: #fbdcc8; --sky-low: #ffe9b8; --sheen: #fff; --shade: #000; }
+  @media (prefers-color-scheme: dark) { :root[data-scheme=sky]:not([data-theme=light]) {
+    --bg: #0b0f1c; --panel: #141a2d; --ink: #e9ecf9; --muted: #a0a9c6; --line: #2b3555; --sel: #21315a; --accent: #7fd9c4; --accent-ink: #06231d;
+    --c-blue: #2f7de6; --c-blue-edge: #c3dcff; --c-white: #f5f5ff; --c-white-edge: #8f96ba; --c-white-ink: #141a2d;
+    --arrow-edge: #3f1a00; --arr-plain-edge: #3f1a00; --felt: #101c3a; --frame: #070b17; --pt1: #17806f; --pt2: #5b3fa6; --bar-rim: #ffe7c2; --num: #a9ecd9; --cube: #ffd257; --cube-edge: #070b17; --cube-ink: #141a2d;
+    --arr-best: #7dffa0; --arr-best-edge: #05301a; --arr-close: #d2d6e6; --arr-close-edge: #1c2238; --arr-error: #ffe04a; --arr-error-edge: #4a3800; --arr-blunder: #ff7782; --arr-blunder-edge: #4d0610; --mark: #7dffa0; --mark-hit: #ff5f6b;
+    --felt-art: url(#sky-night); } }
+  :root[data-scheme=sky][data-theme=dark] {
+    --bg: #0b0f1c; --panel: #141a2d; --ink: #e9ecf9; --muted: #a0a9c6; --line: #2b3555; --sel: #21315a; --accent: #7fd9c4; --accent-ink: #06231d;
+    --c-blue: #2f7de6; --c-blue-edge: #c3dcff; --c-white: #f5f5ff; --c-white-edge: #8f96ba; --c-white-ink: #141a2d;
+    --arrow-edge: #3f1a00; --arr-plain-edge: #3f1a00; --felt: #101c3a; --frame: #070b17; --pt1: #17806f; --pt2: #5b3fa6; --bar-rim: #ffe7c2; --num: #a9ecd9; --cube: #ffd257; --cube-edge: #070b17; --cube-ink: #141a2d;
+    --arr-best: #7dffa0; --arr-best-edge: #05301a; --arr-close: #d2d6e6; --arr-close-edge: #1c2238; --arr-error: #ffe04a; --arr-error-edge: #4a3800; --arr-blunder: #ff7782; --arr-blunder-edge: #4d0610; --mark: #7dffa0; --mark-hit: #ff5f6b;
+    --felt-art: url(#sky-night); }
+  /* (a3) A BOARD DRAWN FROM A PHOTO OR A SCREENSHOT has the image's own colours (shared/scheme.js, SCHEME.photo): its checkers, felt, points, frame and
+     bar, the rim, the numbers and the note come from the position's palette; what lies on it is here, one set for a pale felt, one for a dark one, the
+     same by day and by night. The page round it keeps the scheme picked. */
+  :root[data-photo][data-photo] {
+    --tray: #000; --cube: #f4efe2; --cube-edge: #222; --cube-ink: #222; --hint: #e8871e; --arrow: #e8871e; --arrow-edge: #3a2a10; --arr-plain: #e8871e; --arr-plain-edge: #5a2d00;
+    --arr-best: #2e9e4f; --arr-best-edge: #0e3a1c; --arr-close: #a4a4a4; --arr-close-edge: #3a3a3a; --arr-error: #f2c230; --arr-error-edge: #453300; --arr-blunder: #e0413a; --arr-blunder-edge: #5a0f0b;
+    --mark: #2e7d4f; --mark-hit: #b23a3a; }
+  :root[data-photo][data-photo=dark] {
+    --hint: #ffb02e; --arrow: #ff9a2e; --arrow-edge: #3a1c00; --arr-plain: #ff9a2e; --arr-plain-edge: #3a1c00;
+    --arr-best: #5ce690; --arr-best-edge: #06301a; --arr-close: #d6d6d6; --arr-close-edge: #2e2e2e; --arr-error: #ffd83a; --arr-error-edge: #3a2b00; --arr-blunder: #ff8279; --arr-blunder-edge: #470905;
+    --mark: #5ce690; --mark-hit: #ff5a4d; }
+  /* Sky's drawing: the felt, the points and the checkers are filled from the shapes that shared/scheme.js puts into the page (#schemeDefs), which take
+     their colours from the names above; the plain colour behind each is what shows if a shape is not there. Not on a photo's board */
+  :root[data-scheme=sky]:not([data-photo]) rect[fill="var(--felt)"] { fill: var(--felt-art) var(--felt); }
+  :root[data-scheme=sky]:not([data-photo]) polygon[fill="var(--pt1)"] { fill: var(--pt1-art) var(--pt1); }
+  :root[data-scheme=sky]:not([data-photo]) polygon[fill="var(--pt2)"] { fill: var(--pt2-art) var(--pt2); }
+  :root[data-scheme=sky]:not([data-photo]) circle[fill="var(--me)"] { fill: url(#sky-me) var(--me); }
+  :root[data-scheme=sky]:not([data-photo]) circle[fill="var(--opp)"] { fill: url(#sky-opp) var(--opp); }
   /* (b) BUTTONS */
   button { font: inherit; padding: 0 var(--btn-p); cursor: pointer; white-space: nowrap; }
   button, .btn, .btnlink { color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: var(--btn-r); min-height: var(--btn-h); }
@@ -80,6 +140,14 @@
   .mdt th, .mdt td { border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
   .mdt th { color: var(--muted); font-weight: 600; }
   .mdt .num { text-align: right; font-variant-numeric: tabular-nums; }
+  /* (f) THE PICKER of the colours and of light or dark (shared/scheme.js) */
+  .look { display: grid; gap: 6px; }
+  .look > div { display: flex; border: 1px solid var(--line); border-radius: var(--btn-r); overflow: hidden; background: var(--panel); }
+  .look button { flex: 1; min-width: 0; min-height: 36px; margin: 0; padding: 0 6px; border: 0; border-radius: 0; background: none; color: var(--ink); }
+  .look button + button { border-left: 1px solid var(--line); }
+  .look button[aria-pressed=true] { background: var(--accent); color: var(--accent-ink); font-weight: 650; }
+  #look { flex: 1 1 250px; max-width: 430px; }
+  .look p { margin: 0; color: var(--muted-ink); font-size: .86em; }
   /* ---- end of shared/style.css */
   :root { color-scheme: light dark; }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; min-width: 0; }
@@ -115,11 +183,11 @@
   td.cost { font-weight: 650; font-variant-numeric: tabular-nums; }
   .botbox { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 6px 9px; font-size: 13px; }
   .botbox summary { cursor: pointer; } .botbox[open] summary { margin-bottom: 4px; }
-  /* Play From Position: your box, the line of errors, the game's own buttons */
+  /* Play From Position: your box, the TACO ladder, the game's own buttons */
   .pftag { font-size: 10.5px; font-weight: 700; color: var(--accent); border: 1px solid currentColor; border-radius: 7px; padding: 0 4px; } .pfc { white-space: nowrap; }
-  button.pflink { min-height: 28px; padding: 0 4px; border: 0; background: none; font-size: 13px; font-weight: 650; text-decoration: underline; text-underline-offset: 3px; }
-  button.pflink.yel { color: var(--yel); } button.pflink.bad { color: var(--bad); }
-  .pflad { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--line); } .pflad table.mini td, .pflad table.mini th { text-align: center; } .pflad table.mini td:first-child, .pflad table.mini th:first-child { text-align: left; }
+  details.taco { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 0 9px; font-size: 13px; } .taco summary { cursor: pointer; padding: 7px 0; } .taco summary .muted { margin-left: 8px; font-size: 12.5px; }
+  .taco table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 12.5px; } .taco th, .taco td { text-align: center; padding: 3px 2px; border-top: 1px solid var(--line); } .taco th { color: var(--muted); font-weight: 600; border-top: 0; }
+  .taco th:first-child, .taco td:first-child { text-align: left; white-space: nowrap; } .taco tr.now td { background: var(--sel); font-weight: 650; } .taco table ~ div { margin: 4px 0; } .taco [data-note] { font-weight: 600; }
   .pfrow > button { flex: 1 1 auto; padding: 0 7px; font-size: 13px; }
   table.mini { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 12.5px; margin: 4px 0; }
   table.mini th { text-align: left; color: var(--muted); font-weight: 600; font-size: 11.5px; border-bottom: 1px solid var(--line); padding: 2px 4px; }
@@ -176,6 +244,68 @@
   @media (orientation: landscape) and (max-height: 420px) { .row.big button { min-height: 42px; } .status { font-size: 15px; } #side { gap: 5px; } }
   @media (prefers-reduced-motion: reduce) { #board.shake, #board .pulse rect, .status.run::after { animation: none; } }
 </style>
+<script>
+// ---- shared/scheme.js: the colour scheme and light or dark, picked in each tile and kept on the device. Change it in shared/scheme.js only, then: python3 tools/build.py --write
+// The values are in shared/style.css: the present colours ("Classic") and one block a scheme. This names the one that is on (data-scheme on the
+// page's root) and sets light or dark (data-theme). It stands in the page's head, so the first picture is right already.
+// - Automatic leaves data-theme to the host: what the host set, before or later, is kept in mind and is what Automatic goes back to. A choice of
+//   Light or Dark stands even when the host sets the attribute afterwards.
+// - A frame of the same tile (BG Play's review page) takes both from the page it is in, at once when it is written and at every change.
+// - photo(P, turned): a board drawn from a photo or a screenshot has the image's own colours, whatever is picked; the page round it keeps the choice.
+//   P: the position's palette, whose board is { felt, odd, even, frame, bar, rim, num, note, on } (parts/analyzer/photo-colours.js), or null; turned: the
+//   picture counts the points from the other side. A palette with checkers alone (kept before 28 December 2026): the present colours, all of them.
+// The page places html(head) where it likes (nothing in a frame of the same tile), or has an empty #look, filled when
+// the page is there; the taps are taken here.
+const SCHEME = (() => {
+  const KEY = 'bg-look', S = [['', 'Classic'], ['club', 'Club'], ['sky', 'Sky']], T = [['', 'Automatic'], ['light', 'Light'], ['dark', 'Dark']];
+  const root = document.documentElement, shown = () => root.getAttribute('data-theme');
+  const known = (L, v) => (L.some(([k]) => k === v) ? v : ''), clean = (v) => ({ s: known(S, v && v.s), t: known(T, v && v.t) });
+  let host = shown(), form = null, held = false, photod = false, pick = kept() || clean();      // form: the host's own color-scheme, while a choice of light or dark stands over it
+  function kept() { try { return clean(JSON.parse(localStorage.getItem(KEY) || 'null')); } catch (e) { return null; } }
+  const seen = new MutationObserver(() => { host = shown(); apply(); });       // (only the host's changes come here: this script's own are taken out as they are made)
+  // Sky's shapes: the dawn, the night with its stars (x, y, size, how bright), the points' beams, the checkers' sheen
+  const STARS = '86,117d60 160,42d70 148,23c43 102,184a68 76,96b69 155,17a45 48,10d53 112,43b70 95,138d71 78,115a74 61,50c37 106,26a82 74,198a47 173,15d89 76,19b78 53,22c36 79,190b49 22,16d45 106,94b89 144,89d41 81,47c83 181,124a47 ' +
+    '76,177a37 31,93a77 64,64a39 42,133a68 72,96d81 29,82b52 46,127b44 118,116d84 114,89a41 97,56d49 154,124c64 173,201b48 106,176a50 171,45a39 79,54a45 71,120b40 29,95c71 130,122b67 172,100c74 179,8a62 137,68a39 103,153b79';
+  const stop = (at, c) => `<stop offset="${at}" style="stop-color:${c}"/>`, mix = (n, k, to) => `color-mix(in srgb,var(--${n}) ${k}%,var(--${to}))`;
+  const beam = (id, n) => `<linearGradient id="${id}">${stop(0, mix(n, 78, 'felt')) + stop(0.5, mix(n, 90, 'sheen')) + stop(1, mix(n, 78, 'felt'))}</linearGradient>`;
+  const ball = (id, n) => `<radialGradient id="${id}" cx=".36" cy=".32" r=".8">${stop(0, mix(n, 80, 'sheen')) + stop(0.55, `var(--${n})`) + stop(1, mix(n, 86, 'shade'))}</radialGradient>`;
+  const shapes = () => `<svg id="schemeDefs" width="0" height="0" style="position:absolute" aria-hidden="true"><defs><linearGradient id="sky-dawn" x2="0" y2="1">${stop(0, 'var(--sky-top)') + stop(0.55, 'var(--sky-mid)') + stop(1, 'var(--sky-low)')}</linearGradient>` +
+    `<pattern id="sky-night" width="190" height="210" patternUnits="userSpaceOnUse"><rect width="190" height="210" style="fill:var(--felt)"/><g style="fill:var(--sheen)">` +
+    STARS.replace(/(\d+),(\d+)([a-d])(\d+) ?/g, (m, x, y, r, o) => `<circle cx="${x}" cy="${y}" r="${{ a: 0.8, b: 0.9, c: 1.2, d: 1.7 }[r]}" opacity=".${o}"/>`) +
+    `</g></pattern>${beam('sky-p1', 'pt1') + beam('sky-p2', 'pt2') + ball('sky-me', 'me') + ball('sky-opp', 'opp')}</defs></svg>`;
+  const put = (name, v) => { if (v ? root.getAttribute(name) !== v : root.hasAttribute(name)) { if (v) root.setAttribute(name, v); else root.removeAttribute(name); } };
+  function apply() {
+    if (seen.takeRecords().length) host = shown();
+    const s = held ? '' : pick.s;
+    put('data-scheme', s); put('data-theme', pick.t || host); seen.takeRecords();
+    if (pick.t) { if (form === null) form = root.style.colorScheme; root.style.colorScheme = pick.t; } else if (form !== null) { root.style.colorScheme = form; form = null; }
+    if (s === 'sky' && document.body && !document.getElementById('schemeDefs')) document.body.insertAdjacentHTML('beforeend', shapes());
+    for (const b of document.querySelectorAll('[data-look]')) b.setAttribute('aria-pressed', on(b.dataset.look));
+    for (const f of document.querySelectorAll('iframe')) { try { f.contentWindow.bgLook(pick, host); } catch (e) { /* another site's frame, or a page without schemes */ } }
+  }
+  const on = (look) => look === `s:${pick.s}` || look === `t:${pick.t}`;
+  const row = (k, L, label) => `<div role="group" aria-label="${label}">${L.map(([v, n]) => `<button type="button" data-look="${k}:${v}" aria-pressed="${on(`${k}:${v}`)}">${n}</button>`).join('')}</div>`;
+  function set(v) { pick = clean(v); try { localStorage.setItem(KEY, JSON.stringify(pick)); } catch (e) { /* storage off: for this visit */ } apply(); }
+  function photo(P, turned) {
+    const B = (P && P.board) || {}, V = { felt: B.felt, pt1: turned ? B.even : B.odd, pt2: turned ? B.odd : B.even, frame: B.frame, bar: B.bar, 'bar-rim': B.rim, num: B.num, note: B.note };
+    const all = Object.values(V).every((c) => /^#[0-9a-f]{6}$/i.test(c || ''));
+    for (const n of Object.keys(V)) { if (all) root.style.setProperty(`--${n}`, V[n]); else root.style.removeProperty(`--${n}`); }
+    put('data-photo', all ? (B.on === 'dark' ? 'dark' : 'light') : ''); photod = !!P; held = photod && !all; apply();
+  }
+  // what a frame asks of the page it is in as it starts, and what the page tells its frames afterwards
+  window.bgLook = (v, h) => { if (v) { pick = clean(v); host = h || null; apply(); } return [pick, host]; };
+  let inner = false;      // a frame in one of these pages: the picker is the outer page's
+  try { if (window.parent !== window) { const [v, h] = window.parent.bgLook(); pick = clean(v); host = h; inner = true; } } catch (e) { /* not in a page of ours */ }
+  seen.observe(root, { attributes: true, attributeFilter: ['data-theme'] });
+  addEventListener('storage', (e) => { if (e.key === KEY || e.key === null) { pick = kept() || pick; apply(); } });
+  addEventListener('DOMContentLoaded', () => { const e = document.getElementById('look'); if (e) e.innerHTML = html(); apply(); });
+  document.addEventListener('click', (e) => { const b = e.target.closest && e.target.closest('[data-look]'); if (b) { const [k, v] = b.dataset.look.split(':'); set({ ...pick, [k]: v }); } });
+  apply();
+  const html = (head = '') => (inner ? '' : `${head}<div class="look">${row('s', S, 'Colours') + row('t', T, 'Light or dark') + (photod ? '<p>A photo’s board keeps its own colours.</p>' : '')}</div>`);
+  return { html, photo };
+})();
+// ---- end of shared/scheme.js
+</script>
 </head>
 <body>
 <div id="app">
@@ -185,7 +315,7 @@
 <div class="ov" id="ovMenu" onclick="if (event.target === this) closeMenu()"><div class="sheet" id="menu"></div></div>
 <div class="toast" id="toast"></div>
 <button id="update" class="primary" onclick="location.reload()">A new version is ready: tap to reload</button>
-<script>window.BGP_TARGET="pwa";window.BGP_VERSION="2026.12.27.2359-fbb9bab6";window.BGP_TILE_URL="https://claude.ai/artifact/Sr472PM5geY9AhTPzhwWHt";window.BGP_TRIGGER="";window.BGP_PUSH_TASK="";</script>
+<script>window.BGP_TARGET="pwa";window.BGP_VERSION="2026.12.28.1927-cc258fd8";window.BGP_TILE_URL="https://claude.ai/artifact/Sr472PM5geY9AhTPzhwWHt";window.BGP_TRIGGER="";window.BGP_PUSH_TASK="";</script>
 <script src="rules.js"></script>
 <script src="progress.js"></script>
 <script src="quiz.js"></script>

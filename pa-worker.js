@@ -188,7 +188,10 @@ function replyRows(after, g, ply = 2, rolls = ROLLS, pick = 1) {
     for (let q = 13; q <= 24; q++) if (nb[q] > Math.max(opp[q], 0)) lands.push(25 - q);
     if (!noPlay(ms, opp)) move = mirror(notation(opp, nb, r[0], r[1]));
     const ours = flip(nb);
-    rows[rollStr(r)] = { w: W(r), eq, move, hits, pointed, lands, dance, blue_shots_next: shotsAt(ours) };
+    // (27 December 2026, the pay now or pay later figures) wh: White's home points after the reply; enters: with a Blue checker on the bar, Blue's
+    // rolls of 36 that bring one in
+    rows[rollStr(r)] = { w: W(r), eq, move, hits, pointed, lands, dance, blue_shots_next: shotsAt(ours), wh: madeCount(ours, 19, 24, -1),
+      enters: ours[25] ? ROLLS.reduce((n, d) => n + (d.some((v) => ours[25 - v] > -2) ? W(d) : 0), 0) : null };
   }
   return rows;
 }
@@ -400,8 +403,9 @@ function laterWait(aw, held) {
 }
 // Part 3 (bgx.py _later_next_turn), for one White roll a: White's best reply at 3-ply (the reply screen), then Blue's
 // best play to each of its 21 rolls at 3-ply. 21 jobs make the 1,296 sequences. `after` is Blue's board after the wait
-// play. Moves: White's in White's own numbering, Blue's in Blue's, as the toolkit prints them.
-function nextTurnLater(after, g, a, held, anchors) {
+// play. Moves: White's in White's own numbering, Blue's in Blue's, as the toolkit prints them. rear: Blue's rearmost point, whose
+// checkers after Blue's play each row carries too (0: not asked for).
+function nextTurnLater(after, g, a, held, anchors, rear) {
   const wopp = flip(after), go = swapG(g);
   const wb = best3(wopp, a[0], a[1], go).b;
   const bv = flip(wb);
@@ -411,13 +415,13 @@ function nextTurnLater(after, g, a, held, anchors) {
     anchor_gone: anchors.length > 0 && !anchors.some((q) => bv[q] <= -2),
     blots: (() => { const o = []; for (let q = 1; q <= 24; q++) if (bv[q] === -1) o.push(q); return o; })(),
     outside_given_up: (() => { const o = []; for (let q = 8; q <= 18; q++) if (after[q] <= -2 && bv[q] > -2) o.push(q); return o; })(),
-    hits: bv[25] > after[25],
+    hits: bv[25] > after[25], wh: madeCount(bv, 19, 24, -1),
   };
   const rows = [];
   for (const c of ROLLS) {
     const nb = best3(bv, c[0], c[1], g).b;
     rows.push({ w: a, b: c, n: W(a) * W(c), move: sameBoard(nb, bv) ? '(no move)' : notation(bv, nb, c[0], c[1]), held: held.map((q) => nb[q]),
-      held_before: held.every((q) => bv[q] >= 2), shots: shots(nb).n, hit: nb[0] > bv[0], bh: madeCount(nb, 1, 6, 1), wh: madeCount(nb, 19, 24, -1) });
+      held_before: held.every((q) => bv[q] >= 2), shots: shots(nb).n, hit: nb[0] > bv[0], bh: madeCount(nb, 1, 6, 1), wh: madeCount(nb, 19, 24, -1), ...(rear ? { rear: nb[rear] } : {}) });
   }
   return { white, rows };
 }
@@ -573,7 +577,7 @@ self.onmessage = async (ev) => {
       case 'cubeRows': result = cubeRows(m.board, m.rolls, m.g); break;
       // S5 (P2, N2): pay now or pay later (bgx.py later, parts 2-4) and the next-turn table (bgx.py nextturn)
       case 'laterWait': result = laterWait(m.after, m.held); break;
-      case 'nextTurnLater': result = nextTurnLater(m.after, m.g, m.roll, m.held, m.anchors); break;
+      case 'nextTurnLater': result = nextTurnLater(m.after, m.g, m.roll, m.held, m.anchors, m.rear); break;
       case 'playout': result = playout(m.after, m.g, m.seed, m.held, m.anchors); break;
       case 'nextTurnTable': result = nextTurnTable(m.after, m.g, m.roll); break;
       default: throw new Error('unknown command ' + m.cmd);

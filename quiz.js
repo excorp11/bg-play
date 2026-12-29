@@ -11,7 +11,7 @@
 // panel): the kind of position and the favourite asked before the roll is shown. Exposes window.BQ.
 (function () {
   'use strict';
-  const V = 1, OK = 0.020, BLUN = 0.080, DAYS = 3, KF = 'bq-focus', KS = 'bq-sess', KT = 'bq-th2', KC = 'bq-st', KX = 'bq-x', KR = 'bq-read';
+  const V = 1, OK = 0.020, BLUN = 0.080, DAYS = 3, KF = 'bq-focus', KS = 'bq-sess', KT = 'bq-th3', KC = 'bq-st', KX = 'bq-x', KR = 'bq-read';
   const THEMES = [['hitting', 'Hitting'], ['attack', 'Attacking without a board'], ['blocking', 'Blocking and priming'], ['anchoring', 'Anchoring'],
     ['entering', 'Entering from the bar'], ['safety', 'Safety'], ['unhittable', 'Blots nothing can hit'], ['holding', 'Holding game'], ['paynow', 'Pay now or pay later'],
     ['backgame', 'Back games'], ['bearin', 'Bear-in, bear-off and races'], ['closing', 'Closing out'], ['gammon', 'Saving the gammon'], ['cube', 'Cube'], ['other', 'Other']];
@@ -22,7 +22,7 @@
   const r3 = (x) => Math.round(x * 1000) / 1000;
   const band = (c) => { const v = r3(Math.max(0, c)); return v >= BLUN ? 'blunder' : v >= OK ? 'error' : v > 0 ? 'close' : 'best'; };
   const BANDCLS = { best: 'bq-best', close: 'bq-close', error: 'bq-error', blunder: 'bq-blunder' };
-  const ARROW = { best: 'var(--good)', close: 'var(--muted)', error: 'var(--yel)', blunder: 'var(--bad)' };
+  const ARROW = { best: 'var(--arr-best)', close: 'var(--arr-close)', error: 'var(--arr-error)', blunder: 'var(--arr-blunder)' };      // the board's names, as in the review page
   const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
   const jget = (k, d) => { try { return JSON.parse(localStorage.getItem(k) || 'null') || d; } catch (e) { return d; } };
   const jset = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* full: kept in memory */ } };
@@ -94,7 +94,7 @@
   // ------------------------------------------------------------- themes
   // The earlier reviews' errors carry Claude's theme; for the rest, a rough one from what the best play does that
   // yours didn't (a hit, a home or prime point, an anchor, fewer shots; or one of the two pays now where the other waits,
-  // by the analyzer's pay now or pay later test), else from the position's type. Guesses are kept under KT ('bq-th2' since S5).
+  // by the analyzer's pay now or pay later test), else from the position's type. Guesses are kept under KT ('bq-th3' since 27 December 2026: the one question).
   function shots(a) {        // the opponent's rolls (of 36) that hit one of your blots, counting by distance only
     const blots = [], from = [];
     for (let p = 1; p <= 24; p++) { if (a[p] === 1) blots.push(p); if (a[p] < 0) from.push(p); }
@@ -115,29 +115,27 @@
   // blocking: the longest run of points from your 2 to 11 point, plus half the points made from 3 to 8
   const block = (a) => { let run = 0, best = 0, n = 0; for (let p = 2; p <= 11; p++) { run = a[p] >= 2 ? run + 1 : 0; best = Math.max(best, run); if (p >= 3 && p <= 8 && a[p] >= 2) n++; } return best + n / 2; };
   // ---- shared/paynow.js: pay now or pay later, the test. Change it in shared/paynow.js only, then: python3 tools/build.py --write
-  // The code test of claude/pay-now-or-later-2026-12-01.md, exactly (the user's decision 1 of 9 December 2026). Pure: boards and shot
-  // counts in, no engine and nothing of the page: the analyzer's trigger and the Blunder Quiz's theme (quiz.js themeOf) carry it.
+  // One question, from the sources (the user's decision of 27 December 2026; docs/specs/2026-12-27-pay-now-one-question.md):
+  // what does the shot buy? Only movement: pay now or pay later. A point, an anchor or a hit: the bold play against the safe
+  // one, which is not this theme. Pure: boards and shot counts in, no engine and nothing of the page: the analyzer's trigger
+  // and the Blunder Quiz's theme (quiz.js themeOf) carry it.
   // Boards are the side on roll's (Blue, or you): [0] the other side's bar, [25] its own, + its own, - the other side's; `before` is the
   // board before the roll, a and b the boards after the two compared plays, shotsA and shotsB the other side's rolls of 36 that could
   // hit a blot after each. The two plays fit when
-  //   - one leaves no shot, and the other pays now: it leaves a shot and gives up a point on the 7 point or higher
-  //     (2 or more checkers there before the roll, fewer after) or moves a lone checker from the 13 point or
-  //     higher (1 there before, none after);
+  //   - one leaves no shot and the other leaves one;
+  //   - the play with the shot buys only movement: it makes no point that the safe play does not make as well (a point: 2 or
+  //     more checkers where there were fewer before the roll), and no checker of the other side is on the bar after either
+  //     play (so neither hits, and the side on roll is not attacking or closing out);
   //   - the side on roll leads the race after the roll: its pip count is below the other's after each of the two plays;
-  //   - contact remains after each play (the tile's addition: the code test's three races are out).
+  //   - contact remains after each play.
   // Not an opening and not a cube decision: the caller's part. Returns null, or { wait, pay }: 0 for a, 1 for b.
   function payNowFits(before, a, b, shotsA, shotsB) {
     const pipsOf = (x) => { let me = 25 * x[25], op = 25 * x[0]; for (let p = 1; p <= 24; p++) { if (x[p] > 0) me += p * x[p]; else if (x[p] < 0) op += (25 - p) * -x[p]; } return [me, op]; };
     const contact = (x) => { let hi = x[25] ? 25 : 0, lo = x[0] ? 0 : 25; for (let q = 1; q <= 24; q++) { if (x[q] > 0) hi = Math.max(hi, q); if (x[q] < 0) lo = Math.min(lo, q); } return hi > lo; };
-    const pays = (x, s) => {
-      if (!(s > 0)) return false;
-      for (let q = 7; q <= 24; q++) if (before[q] >= 2 && x[q] < 2) return true;
-      for (let q = 13; q <= 24; q++) if (before[q] === 1 && x[q] === 0) return true;
-      return false;
-    };
-    if (![a, b].every((x) => contact(x) && pipsOf(x)[0] < pipsOf(x)[1])) return null;
-    if (shotsA === 0 && pays(b, shotsB)) return { wait: 0, pay: 1 };
-    if (shotsB === 0 && pays(a, shotsA)) return { wait: 1, pay: 0 };
+    const onlyMoves = (safe, pay) => { for (let q = 1; q <= 24; q++) if (pay[q] >= 2 && before[q] < 2 && safe[q] < 2) return false; return true; };
+    if (![a, b].every((x) => contact(x) && pipsOf(x)[0] < pipsOf(x)[1] && !(x[0] > 0))) return null;
+    if (shotsA === 0 && shotsB > 0 && onlyMoves(a, b)) return { wait: 0, pay: 1 };
+    if (shotsB === 0 && shotsA > 0 && onlyMoves(b, a)) return { wait: 1, pay: 0 };
     return null;
   }
   // ---- end of shared/paynow.js
@@ -195,7 +193,7 @@
     const m = new Map(Q.docs); m.set(q.id, doc); Q.docs = m;
     if (Q.db) Promise.resolve().then(() => Q.db.doc('quiz/' + q.id).set(JSON.parse(JSON.stringify(doc)))).catch((e) => { Q.err = 'Saving your answers: ' + (e.code || e.message || e); });
   }
-  function loadLocal() { Q.F = { ...DEF, ...jget(KF, {}) }; Q.sess = jget(KS, {}); Q.th = jget(KT, {}); try { localStorage.removeItem('bq-th'); } catch (e) { /* none */ }   // (S5) the guesses made before the theme Pay now or pay later: dropped once
+  function loadLocal() { Q.F = { ...DEF, ...jget(KF, {}) }; Q.sess = jget(KS, {}); Q.th = jget(KT, {}); try { localStorage.removeItem('bq-th'); localStorage.removeItem('bq-th2'); } catch (e) { /* none */ }   // the guesses made before the theme Pay now or pay later (S5), and those made by its first test: dropped once
     Q.stc = jget(KC, {}); Q.xl = jget(KX, {}); Q.rd = { ...Q.rd, on: false, at: '', keep: {}, card: null, ...jget(KR, {}) }; if (Q.rd.on && !Q.rd.at) Q.rd.at = RD_FIRST; }
   const saveF = () => jset(KF, Q.F);
   function focusKey(F = Q.F) {
@@ -620,7 +618,7 @@
   // `time` "21:09"), where, link (a review's), secs, by (the writer as recorded: "Opus 5.5, effort high"), effort (a
   // review's), check (the verifier's record), checks / tier / old (an engine explanation's), method, rules, engine (what
   // the analysis was built on), replaced ({ kind, at, method, rules }) }. Returns the lines: [{ k, t }], k names the line.
-  const TILE_RULES = '2026-12-25.1', TILE_RULES_LABEL = 'the swap test: a reason that is as true of the other play is cut, White’s reply groups are all shown and set against each other, and the cause is found by test where they cancel', TILE_RULES_AT = '2026-12-26T20:27:00Z';
+  const TILE_RULES = '2026-12-28.1', TILE_RULES_LABEL = 'pay now or pay later by one question: a shot that buys only movement, and what a hit costs now and later; the opening replies’ costs made again from rollouts; in the opening tiles you are Blue and the other side White', TILE_RULES_AT = '2026-12-28T11:48:00Z';
   const STAMP_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const STAMP_KIND = { high: 'High', medium: 'Medium', quick: 'Quick explanation', review: 'Full game review', engine: 'Engine explanation', study: 'Reply study' };
   const STAMP_WAS = { high: 'the High', medium: 'the Medium', review: 'the full game review\'s section', engine: 'the engine explanation' };
@@ -5184,6 +5182,7 @@ Rules:
   function ibLinkLook(v) {
     const b = document.body, K = ['me', 'opp'], P = v && v.pal && v.pal.light && v.pal.dark ? v.pal : null, hex = (c) => /^#[0-9a-f]{6}$/i.test((c && c.fill) || '');
     b.classList.toggle('swapc', v && 'swap' in v ? !!v.swap : !!S.set.swapColour); for (const k of K) for (const x of ['', '-edge', '-ink']) b.style.removeProperty(`--${k}${x}`);
+    SCHEME.photo(P);                                // (28 December 2026) and the board of the photo it was read from
     if (P && hex(P.light) && hex(P.dark)) K.forEach((k, i) => { const c = (i === 0) === !v.swap ? P.dark : P.light, n = parseInt(c.fill.slice(1), 16), lum = (0.3 * (n >> 16) + 0.59 * ((n >> 8) & 255) + 0.11 * (n & 255)) / 255; b.style.setProperty(`--${k}`, c.fill); b.style.setProperty(`--${k}-edge`, lum > 0.6 ? '#6f6c63' : '#1e1e1e'); b.style.setProperty(`--${k}-ink`, lum > 0.6 ? '#222' : '#fff'); });
   }
   // The board: the position with the play marked (the row picked in the ranking, else the one explained) and the best one
@@ -5288,6 +5287,7 @@ Rules:
     for (const [id, d] of Object.entries(Q.xl)) if (d && d.unsaved) { const x = { ...d }; delete x.unsaved; xPut(id, x); }
     try {
       db.collection('quiz').onSnapshot((snap) => {
+        if (window.startSee) startSee('quiz', snap);
         const m = new Map(); for (const d of snap.docs) { const x = d.data(); if (x) m.set(d.id, x); }
         Q.docs = m; Q.loaded = true; Q.err = '';
         // answers given while the database was out of reach go in now
@@ -5306,6 +5306,7 @@ Rules:
     // list), _proactive (the runs, above).
     try {
       db.collection('qexp').onSnapshot((snap) => {
+        if (window.startSee) startSee('qexp', snap);
         const seen = new Set(), old = snapOld(snap); let pa = null, rq = null, mq = null, ho = null, bell = null, sw = null, pu = null, wk = null, rs = null; const jobs = [], drs = [], ejs = [];      // (K46: old: this device's own copy, the store has not answered yet)
         for (const d of snap.docs) {
           if (String(d.id).startsWith('_')) { if (d.id === '_proactive') pa = d.data(); else if (d.id === '_pa-req') rq = d.data(); else if (d.id === '_morning') mq = d.data(); else if (d.id === '_ho') ho = d.data(); else if (d.id === '_hq') bell = d.data(); else if (d.id === '_read') sw = d.data(); else if (d.id === '_push') pu = d.data(); else if (d.id === '_wake') wk = d.data(); else if (d.id === '_starts') rs = d.data(); else if (String(d.id).startsWith('_dr-')) drs.push(d.data()); else if (String(d.id).startsWith('_ej-')) ejs.push(d.data()); else if (String(d.id).startsWith('_hq-')) jobs.push(d.data()); continue; }      // (_pa-req: 2026-12-01, evening; _morning: U5)
@@ -5389,7 +5390,7 @@ Rules:
   .bqfold .bqfoldbar { width: 100%; margin-top: 8px; } .bqfold.shut .bqfoldin { display: none; }
   .bqx .bqask textarea { width: 100%; box-sizing: border-box; margin-top: 8px; font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
   .bqx .bqans { margin-top: 10px; padding-top: 6px; border-top: 1px solid var(--line); }
-  .bqx .bqsw { flex-wrap: nowrap; gap: 0; } .bqx .bqsw button { flex: 1 1 0; min-width: 0; white-space: normal; } .bqx .bqsw button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .bqx .bqsw { flex-wrap: nowrap; gap: 0; } .bqx .bqsw button { flex: 1 1 0; min-width: 0; white-space: normal; } .bqx .bqsw button.on { background: var(--accent); color: #fff; border-color: var(--accent); } :root[data-scheme] .bqx .bqsw button.on { color: var(--accent-ink); }
   .bqx .bqqp { margin-top: 10px; padding: 6px 8px; border: 1px dashed var(--line); border-radius: 8px; } .bqx .bqqpgame { margin-top: 10px; padding-top: 6px; border-top: 1px solid var(--line); }
   .bqodbox textarea#bqXsText { font: 12px/1.35 ui-monospace, monospace; height: 40vh; }
   .bqpa p { margin: 6px 0; } .bqpa .bqpaf { display: flex; flex-direction: column; gap: 3px; margin: 10px 0; font-size: 14px; }

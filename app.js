@@ -25,6 +25,22 @@ function verSee(v) {
   // now when the tile is on screen, else when it is next shown)
   heldBtn(); if (!document.hidden) heldCheck('shown');
 }
+// (28 December 2026, the code review's R9) How long the start took, one record a start in `timing` (tile 'bgplay-start'): the seconds from the
+// page's opening to the first screen, the database and the engine, and for each collection read whole its first answer, whether that came
+// from this device's own copy, and how many documents it held. Written once, when all of it is in or after START_MAX; it slows nothing and
+// is asked for by nothing. window.BGP_NO_START (tests): none.
+const START_MAX = 60000, STARTED = { at: new Date().toISOString(), hid: document.hidden, screen: null, db: null, engine: null, docs: {}, tm: 0, done: TARGET !== 'tile' || !!window.BGP_NO_START };
+function startSee(k, snap) {
+  if (STARTED.done) return; const s = Math.round(performance.now() / 10) / 100;
+  if (snap) { if (!STARTED.docs[k]) STARTED.docs[k] = { s, n: snap.docs.length, own: !!(snap.metadata && snap.metadata.fromCache) }; } else if (STARTED[k] == null) STARTED[k] = s;
+  if (!STARTED.tm) STARTED.tm = setTimeout(startWrite, START_MAX);
+  if (STARTED.engine != null && ['games', 'progress', 'quiz', 'qexp'].every((c) => STARTED.docs[c])) startWrite();
+}
+function startWrite() {
+  if (STARTED.done || !CAP.db) return; STARTED.done = true; clearTimeout(STARTED.tm);
+  const { at, hid, screen, db, engine, docs } = STARTED;
+  Promise.resolve().then(() => CAP.db.doc(`timing/${uid()}`).set({ v: 2, state: 'done', at, tile: 'bgplay-start', level: 'start', version: VERSION, screen, db, engine, docs, hid, link: !!linkId(), device: String(navigator.userAgent || '').slice(0, 160), cores: navigator.hardwareConcurrency || 0 })).catch(() => {});
+}
 const TILE_URL = window.BGP_TILE_URL || '';
 const TRIGGER_ID = window.BGP_TRIGGER || '';
 const USER = 'q_game';
@@ -272,9 +288,9 @@ async function startPool() {
     return false;
   }
   if (my !== poolGen) { p.terminate(); return false; }        // a later start, or a review that opened meanwhile, wins
-  ENG.pool = p; ENG.state = 'ready'; ENG.msg = '';
+  ENG.pool = p; ENG.state = 'ready'; ENG.msg = ''; startSee('engine');
   const gm = window.BQ && BQ.on ? BQ.realGame() : S.game;
-  if (gm) { hidden(gm, '_curDec', null); hidden(gm, '_cubePre', null); if (gm.phase !== 'over' && !gm.pfp) for (const d of gm.decisions) if (!d.res) analyzeDecision(d, 'lo'); }
+  if (gm) { hidden(gm, '_curDec', null); hidden(gm, '_cubePre', null); if (gm.phase !== 'over' && kindOf(gm).rec) for (const d of gm.decisions) if (!d.res) analyzeDecision(d, 'lo'); }
   if (window.BQ && BQ.on) BQ.restarted();
   renderSide(); drive();
   if (window.PG) PG.kick();                          // progress tracking carries on in the background
@@ -454,6 +470,19 @@ function computeER(decs) {
 
 // ------------------------------------------------------------- the game
 let driveToken = 0, busy = false;
+// The two kinds of game: one against Open Sage from the opening roll, and a round (Play From Position: pfp, start), from any position.
+// What each shows and records stands here; a new difference between them becomes a row, not a test of its own in the code.
+//   book: the XG opening book, for Open Sage's first move and your score     box: your last decision, scored, beside the game
+//   live: the Review button during play      ladder: the TACO ladder during play, where it fits
+//   made: a line that says when your rolls are made for you
+//   back: Take back, Restart, New position, Edit position (each decision keeps the game just before it)
+//   rec: recorded: the session or the match, the ER, Progress, the quiz, a full review on request
+//   own: what is explained is kept under each decision's own name (pfRec), and as a position
+const KINDS = {
+  game: { book: true, box: false, live: false, ladder: false, made: false, back: false, rec: true, own: false },
+  round: { book: false, box: true, live: true, ladder: true, made: true, back: true, rec: false, own: true },
+};
+const kindOf = (gm) => KINDS[gm && gm.pfp ? 'round' : 'game'];
 function newGameObj(n) {
   const rules = S.set.type === 'match' && S.match ? { type: 'match', length: S.match.length } : { type: 'cash', jacoby: S.set.jacoby, beavers: S.set.beavers };
   const ply = S.set.type === 'match' && S.match ? S.match.ply : S.set.ply;
@@ -475,7 +504,7 @@ function startMatch() {
   S.set.type = 'match'; S.game = newGameObj(1); S.ui.view = null; S.ui.home = false; save(); resetCaches(); drive();
 }
 function nextGame() {
-  if (S.game && S.game.pfp) return pfRestart();
+  if (kindOf(S.game).back) return pfRestart();
   if (S.set.type === 'match' && S.match && !S.match.over) { S.game = newGameObj(S.match.games.length + 1); }
   else if (S.set.type === 'cash') { startCash(false); return; }
   else { startMatch(); return; }
@@ -580,7 +609,7 @@ function pfPlay(st0) {
   PF.next = st; return '';
 }
 // ---- where a start comes from (chat 6, 26 December 2026). A start carries src: { k: 'taco' | 'ace' | 'past' | 'od' | 'xgid' | 'hand' |
-// 'photo' | 'game', n (TACO's number), c (which of the past chips), w (the On demand words), line (what the setup screen said), ed: 1
+// 'photo' | 'game', n (TACO's number), r (1: the chip's other role), c (which of the past chips), w (the On demand words), line (what the setup screen said), ed: 1
 // (changed by hand afterwards) }. The setup screen (review.js posFromHtml) has the chips; what they draw is made here.
 // The two generators are the ones of claude/pfp-chip-cards-2026-12-22.md, rule for rule. r() -> [0, 1): PF.rnd, which a test can seed.
 PF.rnd = Math.random; PF.adding = 0;
@@ -612,21 +641,38 @@ function pfAce(r) {
 }
 const pfCash = () => ({ type: 'money', jacoby: true, beaver: !!S.set.beavers, len: 7, me: 0, opp: 0, crawford: false });
 const pfAnd = (L) => (L.length < 2 ? L.join('') : `${L.slice(0, -1).join(', ')} and ${L[L.length - 1]}`);
-function pfTacoStart(n) {                  // Open Sage to roll from the bar; you own the cube at 2
-  const b = pfTaco(PF.rnd, n);
-  return { board: R.flip(b), cube: { value: 2, owner: 2 }, dice: null, game: pfCash(), flip: true, src: { k: 'taco', n, line: n ? `TACO-${n}: Open Sage has ${plural(n, 'checker')} left and one on the bar.` : 'TACO-0: Open Sage\'s last checker is on the bar.' } };
+// The two roles of a chip (28 December 2026): src.r 1 is the other side of the same draw, with the same side on roll and the same cube:
+// TACO closed out (you on roll from the bar, Open Sage's cube), the ace point held (Open Sage bearing off, on roll).
+const pfFlip = (src) => (src.k === 'taco' ? !src.r : !!src.r);
+const pfTacoLine = (n, r) => (r ? `TACO-${n}, closed out: ${n ? `you have ${plural(n, 'checker')} left and one on the bar` : 'your last checker is on the bar'}.` : n ? `TACO-${n}: Open Sage has ${plural(n, 'checker')} left and one on the bar.` : 'TACO-0: Open Sage\'s last checker is on the bar.');
+function pfTacoStart(n, r) {               // the closed-out side to roll from the bar; the other owns the cube at 2
+  return { board: R.flip(pfTaco(PF.rnd, n)), cube: { value: 2, owner: 2 }, dice: null, game: pfCash(), flip: !r, src: { k: 'taco', n, ...(r ? { r: 1 } : {}), line: pfTacoLine(n, r) } };
 }
-function pfAceStart() {                    // you to roll; Open Sage owns the cube at 2 (gammons count), or it is in the middle
-  const x = pfAce(PF.rnd), b = x.b, home = [6, 5, 4, 3, 2].filter((p) => b[p] > 0), top = home.slice(0, 2), n = top.reduce((a, p) => a + b[p], 0), gaps = []; for (let p = 2; p < home[0]; p++) if (!b[p]) gaps.push(p);
-  const line = `${x.stage === 'in' ? `Bearing in, ${x.out} to come home` : x.stage === 'home' ? 'All 15 home' : `Bearing off, ${R.counts(b).me} left`} · ${n % 2 ? 'odd' : 'even'} on your top two points (${top.join(' and ')}) · Open Sage's board is ${x.strong ? 'strong' : 'crumbling'} · ${gaps.length ? `gap on your ${pfAnd(gaps)} point${gaps.length > 1 ? 's' : ''}` : 'no gap'}.`;
-  return { board: b, cube: x.centre ? { value: 1, owner: 0 } : { value: 2, owner: 2 }, dice: null, game: pfCash(), flip: false, src: { k: 'ace', line } };
+function pfAceLine(b, r) {                 // b: the bearing off side's view
+  const home = [6, 5, 4, 3, 2].filter((p) => b[p] > 0), top = home.slice(0, 2), n = top.reduce((a, p) => a + b[p], 0), gaps = [], N = R.counts(b).me; for (let p = 2; p < home[0]; p++) if (!b[p]) gaps.push(p);
+  const out = b.slice(7, 25).reduce((a, x) => a + Math.max(0, x), 0), strong = b[19] < 0;      // (a strong board holds its 6 point, a crumbling one has given it up)
+  const [stage, its, theirs] = r ? [out ? `Open Sage is bearing in, ${out} to come home` : N === 15 ? 'Open Sage has all 15 home' : `Open Sage is bearing off, ${N} left`, 'its', 'your'] : [out ? `Bearing in, ${out} to come home` : N === 15 ? 'All 15 home' : `Bearing off, ${N} left`, 'your', 'Open Sage\'s'];
+  return `${stage} · ${n % 2 ? 'odd' : 'even'} on ${its} top two points (${top.join(' and ')}) · ${theirs} board is ${strong ? 'strong' : 'crumbling'} · ${gaps.length ? `gap on ${its} ${pfAnd(gaps)} point${gaps.length > 1 ? 's' : ''}` : 'no gap'}.`;
+}
+function pfAceStart(r) {                   // the side bearing off to roll; the other owns the cube at 2 (gammons count), or it is in the middle
+  const x = pfAce(PF.rnd);
+  return { board: x.b, cube: x.centre ? { value: 1, owner: 0 } : { value: 2, owner: 2 }, dice: null, game: pfCash(), flip: !!r, src: { k: 'ace', ...(r ? { r: 1 } : {}), line: pfAceLine(x.b, r) } };
+}
+// The start on the setup screen in the other role: the position stays. The last role picked is kept on this device
+const PF_ROLE = 'bgplay-pf-role';
+const pfRoles = () => { try { return JSON.parse(localStorage.getItem(PF_ROLE) || '{}') || {}; } catch (e) { return {}; } };
+const pfRole = (k) => (['taco', 'ace'].includes(k) && pfRoles()[k] ? 1 : 0);
+function pfTurn(st, r) {
+  const { r: _r, line: _l, ...f } = st.src, src = { ...f, ...(r ? { r: 1 } : {}) };
+  try { localStorage.setItem(PF_ROLE, JSON.stringify({ ...pfRoles(), [src.k]: r ? 1 : 0 })); } catch (e) { /* the first role at the next visit */ }
+  return { ...st, flip: pfFlip(src), src: { ...src, line: src.ed ? `${pfChip(src)}.` : src.k === 'taco' ? pfTacoLine(src.n, r) : pfAceLine(st.board, r) } };
 }
 // A start as one line of text (what two of them have in common when they are the same), and its short name
 const pfX = (st) => { const g = st.game || {}, m = g.type === 'match'; return R.xgid(st.board, st.cube, st.dice || null, m ? { type: 'match', length: g.len } : { type: 'cash', jacoby: g.jacoby, beavers: g.beaver }, { mine: g.me, theirs: g.opp, crawford: g.crawford }); };
 const pfSame = (a, b) => !!(a && b && pfX(a) === pfX(b) && !a.flip === !b.flip);
 const PF_PAST = [['blitz', 'Blitz', ['blitz', 'vs-blitz']], ['primes', 'Primes', ['primevprime', 'priming', 'vs-priming']], ['holding', 'Holding game', ['holding', 'vs-holding']], ['back', 'Back game', ['backgame', 'vs-backgame']]];
 const pfPastName = (c) => (PF_PAST.find((x) => x[0] === c) || [0, ''])[1];
-const pfChip = (src) => !src ? '' : src.k === 'taco' ? `TACO-${src.n}` : src.k === 'ace' ? 'Ace-point bear-off' : src.k === 'past' ? `${pfPastName(src.c)}, your past positions` : src.k === 'od' ? 'On demand' : '';
+const pfChip = (src) => !src ? '' : src.k === 'taco' ? `TACO-${src.n}${src.r ? ', closed out' : ''}` : src.k === 'ace' ? `Ace-point bear-off${src.r ? ', holding the ace point' : ''}` : src.k === 'past' ? `${pfPastName(src.c)}, your past positions` : src.k === 'od' ? 'On demand' : '';
 // Your past positions: the Blunder Quiz's questions of these kinds (quiz.js pfPast), each start once, those no game can start from left out
 function pfPastOf(c) {
   const L = TARGET === 'tile' && window.BQ && BQ.pfPast ? BQ.pfPast() : [], K = PF_PAST.find((x) => x[0] === c); if (!K) return [];
@@ -636,7 +682,7 @@ function pfPastOf(c) {
 }
 // One draw of a chip, never the start that is there now (not) again when the chip has another: a start, or null
 function pfDraw(src, not) {
-  const past = src.k === 'past' ? pfPastOf(src.c) : null, one = () => (src.k === 'taco' ? pfTacoStart(src.n) : src.k === 'ace' ? pfAceStart() : null);
+  const past = src.k === 'past' ? pfPastOf(src.c) : null, one = () => (src.k === 'taco' ? pfTacoStart(src.n, src.r) : src.k === 'ace' ? pfAceStart(src.r) : null);
   if (past) {
     const L = past.filter((x) => !pfSame(x.st, not)), x = (L.length ? L : past)[Math.floor(PF.rnd() * (L.length || past.length))]; if (!x) return null;
     return { ...JSON.parse(JSON.stringify(x.st)), src: { k: 'past', c: src.c, line: x.line + (past.length === 1 ? ' The only one of this kind.' : '') } };
@@ -654,7 +700,7 @@ async function pfNew() {
 const pfNewBtn = (gm) => (pfNewOk(gm.start && gm.start.src) ? btn('New position', 'pfNew()', '', false, gm.start.src.k === 'od' ? 'Ask Claude for another one of the same words' : `Another ${pfChip(gm.start.src)}`) : '');
 // ---- Recent starts: the last PF_STARTS starting positions, newest first, one entry a start (key: its own text). Kept in this browser
 // and, in the tile, in one document of the database, qexp/_starts { v, kind 'starts', s: { <key>: { x (XGID, the side on roll
-// first), f (1: you are not on roll), at, k, n, c, w, l (the line), ed } } }. A write names only the keys it changes and the store
+// first), f (1: you are not on roll), at, k, n, r, c, w, l (the line), ed } } }. A write names only the keys it changes and the store
 // merges them, so two devices never lose each other's; an entry past the last PF_STARTS becomes null. What this browser
 // started and the document lacks is written at its next word (pfRsHeal), also after a start without a connection.
 const PF_STARTS = 20, RS = { key: 'bgplay-starts', text: '', db: null, busy: false, at: 0, nil: 0 };
@@ -669,7 +715,7 @@ const pfRsKeep = (L) => { try { localStorage.setItem(RS.key, JSON.stringify({ v:
 const pfRsList = () => pfRsTop(pfRsHere(), RS.db).map(([, e]) => e);
 function pfNote(st) {
   const s = st.src || {}, x = pfX(st), top = pfRsList()[0], at = new Date(Math.max(Date.now(), top ? Date.parse(top.at) + 1 : 0)).toISOString(), e = { x, at, k: String(s.k || 'hand') };
-  if (st.flip) e.f = 1; if (s.n != null) e.n = s.n; if (s.c) e.c = s.c; if (s.w) e.w = String(s.w).slice(0, 400); if (s.line) e.l = String(s.line).slice(0, 300); if (s.ed) e.ed = 1;
+  if (st.flip) e.f = 1; if (s.n != null) e.n = s.n; if (s.r) e.r = 1; if (s.c) e.c = s.c; if (s.w) e.w = String(s.w).slice(0, 400); if (s.line) e.l = String(s.line).slice(0, 300); if (s.ed) e.ed = 1;
   pfRsKeep(pfRsTop(pfRsHere(), RS.db, { [pfHash(x + (st.flip ? 'f' : ''))]: e })); pfRsHeal(true);
 }
 // the document as the database has it (quiz.js, the qexp listener); old: this device's own old copy, on whose word nothing is written
@@ -764,6 +810,7 @@ function pfFrom() {
     chips: () => ({ past: TARGET === 'tile' ? PF_PAST.map(([c, name]) => ({ c, name, n: pfPastOf(c).length })) : null, od: TARGET === 'tile' && !!(window.claude && window.claude.use) }),
     draw: (src, now) => pfDraw(posPlain(src), posPlain(now)), name: (src) => pfChip(src), recent: () => pfRsList(),
     ...(TARGET === 'tile' ? { ask: (o) => pfAsk(posPlain(o)) } : {}),
+    role: (k) => pfRole(k), turn: (st, r) => pfTurn(posPlain(st), r),
     read: () => pfReadOn(), setRead: (on) => pfReadSet(!!on),
   };
 }
@@ -784,13 +831,13 @@ function addDec(d) {
   const dec = { ...d, rules: gm.rules, score: { me: gm.score.me, bot: gm.score.bot, crawford: gm.crawford }, cube: { ...gm.cube } };
   if (d._c) hidden(dec, '_c', d._c);
   if (d._rk) hidden(dec, '_rk', d._rk);
-  if (gm.pfp) { pfDec(gm, dec, pfSnap(gm)); return dec; }
+  if (kindOf(gm).back) { pfDec(gm, dec, pfSnap(gm)); return dec; }
   gm.decisions.push(dec); analyzeDecision(dec, 'lo').then(() => { save(); if (gm.phase === 'over') finishER(); });
   return dec;
 }
 function drive() {
   const gm = S.game; renderAll();
-  if (gm && gm.pfp) pfKick(gm);
+  if (gm && kindOf(gm).back) pfKick(gm);
   if (!gm || gm.quiz || !engFree() || busy || (atHome() && gm.phase !== 'over')) return;      // the quiz's positions wait for you (and the game under a review page)
   const token = ++driveToken;
   if (gm.phase === 'over') { finishER(); return; }
@@ -905,13 +952,13 @@ function curMoveDec() {
   const gm = S.game, k = gm.id + ':' + gm.turnNo;
   if (!gm._curDec || gm._curDec.key !== k) {
     hidden(gm, '_curDec', { key: k, d: { k: 'M', turn: gm.turnNo, board: gm.board.slice(), dice: gm.dice.slice(), g: gFor(gm, 'me'), rules: gm.rules,
-      score: { me: gm.score.me, bot: gm.score.bot, crawford: gm.crawford }, cube: { ...gm.cube }, ...(gm.pfp ? { nb: 1 } : {}) } });
+      score: { me: gm.score.me, bot: gm.score.bot, crawford: gm.crawford }, cube: { ...gm.cube }, ...(kindOf(gm).book ? {} : { nb: 1 }) } });
   }
   return gm._curDec.d;
 }
 function finishUserMove(t, auto) {
   if (S.game && S.game.quiz) return window.BQ && BQ.moveDone(t);     // a quiz answer, not a game move
-  const gm = S.game, before = gm.board.slice(), after = t.board.slice(), snap = gm.pfp ? pfSnap(gm) : null;
+  const gm = S.game, before = gm.board.slice(), after = t.board.slice(), snap = kindOf(gm).back ? pfSnap(gm) : null;
   gm.events.push({ side: 1, type: 'roll', dice: gm.dice.slice(), steps: t.steps.map((s) => [s.from, s.to]) });
   const name = R.notation(before, after, gm.dice[0], gm.dice[1]);
   if (t.L.size > 1) {
@@ -1015,7 +1062,7 @@ function botRoll() {
 // was the book's best play in 241; in the other 12 the book rates its choice 0.001 to 0.018 worse. bookFor reads
 // `score.me` as the side on roll's score, so the score is turned round.
 function botBook(gm, bb, d1, d2, lp) {
-  if (gm.pfp || gm.ply !== PACE_PLY || gm.turnNo > 2) return null;
+  if (!kindOf(gm).book || gm.ply !== PACE_PLY || gm.turnNo > 2) return null;
   const bk = bookFor({ board: bb, dice: [d1, d2], turn: gm.turnNo, cube: gm.cube, rules: gm.rules, score: { me: gm.score.bot, bot: gm.score.me, crawford: gm.crawford } });
   return bk && lp.plays.has(R.key(bk.plays[0].b)) ? bk : null;
 }
@@ -1059,7 +1106,7 @@ async function botAnswerDouble(token) {
   const ans = !c.should_take ? 'drop' : beaversOn(gm) && c.is_beaver ? 'beaver' : 'take';
   gm.botLog.push({ kind: 'answer', turn: gm.turnNo + 1, ply: gm.ply, ans, c: slimCube(c) });
   await sleep(500 * delay()); if (!live(token)) return;
-  if (gm.pfp) { const d = gm.decisions[gm.decisions.length - 1]; if (d && d.k === 'D') d.ans = ans; }
+  if (kindOf(gm).back) { const d = pfLast(gm); if (d && d.k === 'D') d.ans = ans; }
   const v = gm.cube.value;
   if (ans === 'drop') { gm.events.push({ side: 2, type: 'drop' }); gm.offer = null; toast('Open Sage passes'); return endGame('me', v, 'drop', 1); }
   if (ans === 'take') { gm.cube = { value: v * 2, owner: 'bot' }; gm.events.push({ side: 2, type: 'take' }); toast(`Open Sage takes: the cube is at ${v * 2}`); }
@@ -1093,7 +1140,7 @@ function endGame(winner, points, how, kind) {
   gm.result = { winner, points, how, kind }; gm.phase = 'over'; gm.dice = null; gm.turnSt = null; gm.offer = null; gm.resign = null;
   gm.events.push({ side: winner === 'me' ? 1 : 2, type: 'win', points });
   gm.ended = Date.now();
-  if (gm.pfp) { save(); drive(); return; }           // (Play From Position) one position, one game: no tally, no score, no record
+  if (!kindOf(gm).rec) { save(); drive(); return; }           // (a round) no tally, no score, no record
   const rec = { id: gm.id, n: gm.n, rules: gm.rules, ply: gm.ply, score: { ...gm.score }, crawford: gm.crawford, events: gm.events, result: gm.result, ended: gm.ended, er: null };
   if (gm.rules.type === 'cash') { S.sess.tally += winner === 'me' ? points : -points; S.sess.games.push(rec); }
   else {
@@ -1108,12 +1155,12 @@ function endGame(winner, points, how, kind) {
 let erBusy = false;
 async function finishER(g0) {
   // the game's own match and session: a new one may start (Next game, Home) before the ER is done (g0: one that waits under a position's game)
-  const gm = g0 || S.game, M = S.match, sess = S.sess; if (!gm || gm.pfp || gm.phase !== 'over' || erBusy) return;
+  const gm = g0 || S.game, M = S.match, sess = S.sess; if (!gm || gm.phase !== 'over' || erBusy) return;
   erBusy = true;
   try {
     await Promise.all(gm.decisions.map((d) => analyzeDecision(d, 'hi')));
-    if (gm.decisions.some((d) => !d.res)) return;          // the engine was stopped (a review opened): done after the restart
-    gm.er = computeER(gm.decisions);
+    if (gm.phase !== 'over' || gm.decisions.some((d) => !d.res)) return;          // the engine was stopped (a review opened): done after the restart; or (a round) its last decision was taken back
+    gm.er = computeER(gm.decisions); if (!kindOf(gm).rec) { save(); renderAll(); return; }      // (a round: kept with it in the browser, and nowhere else)
     const rec = ((gm.rules.type === 'cash' ? sess && sess.games : M && M.games) || []).find((x) => x.id === gm.id);
     if (rec) { rec.er = { er: gm.er.er, n: gm.er.n, total: gm.er.total }; rec.decs = compactDecs(gm.decisions, 1); }
     save(); if (g0) renderSide(); else renderAll();
@@ -1141,7 +1188,7 @@ const pfSnap = (gm) => JSON.parse(JSON.stringify({ board: gm.board, cube: gm.cub
 function pfDec(gm, d, sn) {
   const k = pfKey(d), was = (gm.was || []).filter((x) => x.key === k);
   d.sn = sn; d.dn = gm.dn = (gm.dn || 0) + 1; if (was.length) d.was = was.map(({ key, ...x }) => x);
-  gm.decisions.push(d); S.ui.pfAt = 0; pfScore(gm, d);
+  gm.decisions.push(d); pfScore(gm, d);
 }
 // Your roll of a turn whose cube decision was taken back stays the roll it was; every other roll is new
 function pfDice(gm) { const k = gm.keepRoll; if (k) gm.keepRoll = null; return k && k.turn === gm.turnNo + 1 ? k.dice : rollPair(); }
@@ -1159,9 +1206,9 @@ async function pfBack() {
     } else gm.keepRoll = null;
     if (g === 'M') gm.hand = d.turn; else hidden(gm, '_curDec', null);      // (hand: this turn is not played by itself again)
     gm.was = (gm.was || []).concat({ key: pfKey(d), k: d.k, p: decPlayed(d), c: r4(d.res.cost), n: d.res.counted ? 1 : 0, ...(d.after ? { after: d.after.slice() } : {}) });
-    Object.assign(gm, n, { resign: null, result: null, turnSt: n.phase === 'move' ? { order: n.dice.slice(), steps: [] } : null, takeDec: g === 'T' ? { turn: d.turn, board: d.board.slice(), g: d.g } : null });
+    Object.assign(gm, n, { resign: null, result: null, er: null, turnSt: n.phase === 'move' ? { order: n.dice.slice(), steps: [] } : null, takeDec: g === 'T' ? { turn: d.turn, board: d.board.slice(), g: d.g } : null });
     if (g === 'T' && d._c) hidden(gm.takeDec, '_c', d._c);
-    gm.decisions.pop(); gm.events.length = ev; gm.botLog.length = bl; S.ui.view = null; S.ui.pfAt = 0; S.ui.pfL = ''; save();
+    gm.decisions.pop(); gm.events.length = ev; gm.botLog.length = bl; S.ui.view = null; save();
   } finally { PF.going = false; }
   drive();
 }
@@ -1217,17 +1264,82 @@ const BOARD = (() => {
   const diceAt = (G, right) => { const s = Math.min(G.zh * 0.95, G.pw * 0.82, 40), gap = s * 0.25, cx = right ? G.colX(9) : G.colX(3); return { s, cx, y: G.mid - s / 2, x1: cx - s - gap / 2, x2: cx + gap / 2 }; };
   const cube = (G, x, y, size, v, pulse) => `<g${pulse ? ' class="pulse"' : ''}><rect x="${x - size / 2}" y="${y}" width="${size}" height="${size}" rx="4" fill="var(--cube)" stroke="var(--cube-edge)" stroke-width="${pulse ? 2.5 : 1}"/>` +
     `<text x="${x}" y="${y + size * 0.68}" font-size="${size * 0.48}" font-weight="700" text-anchor="middle" fill="var(--cube-ink)">${v}</text></g>`;
-  // One play's arrows. a: { ends: [[x1, y1, x2, y2], ...], colour, edge (the rim's colour), shade (the rim's opacity), id (its arrowhead's),
+  // A step that is played more than once (the same from, the same to: a double's 13/11(2)) is one arrow with a badge, "×2", not several on top of each
+  // other (the owner's word, 28 December 2026). ends: every step's [x1, y1, x2, y2]; steps: its [from, to], in the same order. The arrow is the first
+  // one's: from the top checker to the place where the first of them lands. -> { ends, n: how often each is played }
+  function join(ends, steps) {
+    const at = new Map(), R = { ends: [], n: [] };
+    ends.forEach((e, i) => { const k = `${steps[i][0]}/${steps[i][1]}`; if (at.has(k)) R.n[at.get(k)]++; else { at.set(k, R.ends.length); R.ends.push(e); R.n.push(1); } });
+    return R;
+  }
+  // A step two plays share at the same spots (e.g. 5/2 from the same checker in both the best play and yours) would draw one arrow over the
+  // other: each play's copy is moved sideways, in opposite directions, so both colours show (the user's report, 2026-12-01). Steps that only
+  // share points but start or end on different checkers are already apart and stay. Gives each play its offs.
+  function apart(G, sets) {
+    const ends = sets.map((a) => a.ends), near = G.r * 0.5, same = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < near && Math.hypot(p[2] - q[2], p[3] - q[3]) < near;
+    sets.forEach((a, i) => { a.offs = a.ends.map((e) => {
+      const who = []; ends.forEach((F, j) => { if (j === i || F.some((f) => same(e, f))) who.push(j); });
+      return who.length < 2 ? 0 : (who.indexOf(i) - (who.length - 1) / 2) * 0.62;
+    }); });
+  }
+  // The i-th arrow of a play as drawn: from the edge of its checker, bent, to the edge of the place it goes to
+  function curve(G, a, i) {
+    const [x1, y1, x2, y2] = a.ends[i], dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1, o = a.offs && a.offs[i] ? a.offs[i] * G.r : 0, px = (-dy / len) * o, py = (dx / len) * o;
+    const sx = x1 + (dx / len) * G.r * 0.6 + px, sy = y1 + (dy / len) * G.r * 0.6 + py, back = 0.95 - ((a.far && a.far[i]) || 0), ex = x2 - (dx / len) * G.r * back + px, ey = y2 - (dy / len) * G.r * back + py;
+    const bend = Math.min(40, len * 0.18), mx = (sx + ex) / 2 - (dy / len) * bend, my = (sy + ey) / 2 + (dx / len) * bend;
+    return { sx, sy, mx, my, ex, ey, ux: dx / len, uy: dy / len, at: (t) => [(1 - t) ** 2 * sx + 2 * t * (1 - t) * mx + t * t * ex, (1 - t) ** 2 * sy + 2 * t * (1 - t) * my + t * t * ey] };
+  }
+  // One play's arrows. a: { ends: [[x1, y1, x2, y2], ...], n (join's), colour, edge (the rim's colour), shade (the rim's opacity), id (its arrowhead's),
   // offs: per step a sideways shift in checker radii }
   function arrows(G, a) {
     let t = `<defs><marker id="${a.id}" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${a.colour}" stroke="${a.edge}" stroke-width="1"/></marker></defs>`;
-    a.ends.forEach(([x1, y1, x2, y2], i) => {
-      const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1, o = a.offs && a.offs[i] ? a.offs[i] * G.r : 0, px = (-dy / len) * o, py = (dx / len) * o;
-      const sx = x1 + (dx / len) * G.r * 0.6 + px, sy = y1 + (dy / len) * G.r * 0.6 + py, ex = x2 - (dx / len) * G.r * 0.95 + px, ey = y2 - (dy / len) * G.r * 0.95 + py;
-      const bend = Math.min(40, len * 0.18), mx = (sx + ex) / 2 - (dy / len) * bend, my = (sy + ey) / 2 + (dx / len) * bend, d = `M${sx},${sy} Q${mx},${my} ${ex},${ey}`;
+    a.ends.forEach((e, i) => {
+      const { sx, sy, mx, my, ex, ey } = curve(G, a, i), d = `M${sx},${sy} Q${mx},${my} ${ex},${ey}`;
       t += `<path d="${d}" fill="none" stroke="${a.edge}" stroke-width="5" stroke-linecap="round" opacity="${a.shade}"/>`;
       t += `<path d="${d}" fill="none" stroke="${a.colour}" stroke-width="3" stroke-linecap="round" marker-end="url(#${a.id})"/>`;
     });
+    return t;
+  }
+  // What stands on the bar to be read: the cube, in the middle or owned, and the two pip counts, [x, y, w, h] each
+  function onBar(G, o) {
+    const cx = G.barX + G.bw / 2, c = o.cube || { none: true }, L = [], half = c.at ? 4 : G.cs / 2 + 3;
+    if (!c.none) L.push([cx - G.cs / 2, !c.at ? G.mid - G.cs / 2 : (c.at === 1) !== G.flip ? G.bot - G.cs - 4 : G.top + 4, G.cs, G.cs]);
+    if (o.pips) { const [fs, ch] = chip(G), cw = Math.min(G.bw - 4, fs * 2.3); L.push([cx - cw / 2, G.mid - half - ch, cw, ch], [cx - cw / 2, G.mid + half, cw, ch]); }
+    return L;
+  }
+  // An arrow whose head would lie on one of them (from 24 to 18, an owned cube at the top) goes that much further, onto the place it goes to: the
+  // head is what tells the direction. -> the same plays, far: how many checker radii further each arrow goes
+  function clearHeads(G, sets, boxes) {
+    const on = (a, i, f) => { const c = curve(G, { ...a, far: { [i]: f } }, i), x = c.ex - c.ux * 3, y = c.ey - c.uy * 3; return boxes.some((b) => x > b[0] - 9 && x < b[0] + b[2] + 9 && y > b[1] - 9 && y < b[1] + b[3] + 9); };
+    return sets.map((a) => { const far = a.ends.map((e, i) => (on(a, i, 0) ? [0.3, 0.6, 0.9, 1.2, 1.5].find((f) => !on(a, i, f)) || 0 : 0)); return far.some((f) => f) ? { ...a, far } : a; });
+  }
+  // An arrow never covers them (the owner's word, 28 December 2026): it breaks there, two pixels of the bar round each, and goes on beyond. t: the
+  // arrows drawn, sets: their plays. A picture no arrow of which comes near one is as it was.
+  function broken(G, sets, boxes, t) {
+    const near = ([x, y, w, h]) => sets.some((a) => a.ends.some((e, i) => { const c = curve(G, a, i); for (let k = 0; k <= 64; k++) { const [p, q] = c.at(k / 64); if (p > x - 11 && p < x + w + 11 && q > y - 11 && q < y + h + 11) return true; } return false; }));
+    for (const b of boxes.filter(near)) {
+      const [x, y, w, h] = [b[0] - 2, b[1] - 2, b[2] + 4, b[3] + 4].map((v) => +v.toFixed(2)), d = `M-9,-9H${G.W + 9}V${G.H + 9}H-9z M${x},${y}h${w}v${h}h${-w}z`;
+      const id = 'cut' + [...d].reduce((s, ch) => (s * 31 + ch.charCodeAt(0)) >>> 0, 7).toString(36);      // (the same name only for the same cut: several boards stand on one page)
+      t = `<defs><clipPath id="${id}"><path d="${d}" clip-rule="evenodd"/></clipPath></defs><g class="cut" clip-path="url(#${id})">${t}</g>`;
+    }
+    return t;
+  }
+  // The badges of all the plays, drawn after all their arrows: on the middle of the arrow; on a short one beside it, never on an arrowhead, on
+  // another badge or on what must be read (taken: [x, y, w, h] each: the dice, a cube and the pip counts,
+  // the points' numbers; a fifth value: how much it matters, 20 without it)
+  function badges(G, sets, taken) {
+    const fs = Math.max(11, Math.min(17, G.r * 0.95)), h = fs * 1.45, w = fs * 2, no = taken.slice(), todo = []; let t = '';
+    for (const a of sets) a.ends.forEach((e, i) => { const c = curve(G, a, i); no.push([c.ex - c.ux * 3 - 8, c.ey - c.uy * 3 - 8, 16, 16]); if (a.n && a.n[i] > 1) todo.push([a, i, c]); });
+    const over = (x, y) => no.reduce((s, [a, b, c, d, k = 20]) => s + k * Math.max(0, Math.min(x + w / 2 + 1, a + c) - Math.max(x - w / 2 - 1, a)) * Math.max(0, Math.min(y + h / 2 + 1, b + d) - Math.max(y - h / 2 - 1, b)), 0)
+      + (x < w / 2 + 2 || x > G.W - w / 2 - 2 || y < h / 2 + 2 || y > G.H - h / 2 - 2 ? 1e8 : 0);
+    for (const [a, i, c] of todo) {
+      const L = [], far = Math.hypot(c.ex - c.sx, c.ey - c.sy), side = Math.abs(c.uy) * w / 2 + Math.abs(c.ux) * h / 2 + 4;      // side: from the line to the middle of a badge that clears it
+      if (far > Math.abs(c.ux) * w + Math.abs(c.uy) * h + 22) for (const k of [0.45, 0.36, 0.54, 0.28, 0.62, 0.7, 0.2, 0.76]) L.push(c.at(k));
+      for (const d of [side, side + h * 0.7, side + h * 1.6, side + h * 2.6]) for (const k of [0.45, 0.25, 0.65, 0.05, 0.85]) for (const s of [1, -1]) { const [x, y] = c.at(k); L.push([x - c.uy * d * s, y + c.ux * d * s]); }
+      const [x, y] = L.map((p) => [over(...p), p]).reduce((b, p) => (p[0] < b[0] ? p : b))[1]; no.push([x - w / 2, y - h / 2, w, h]);
+      t += `<g class="times"><rect x="${x - w / 2}" y="${y - h / 2}" width="${w}" height="${h}" rx="${h / 2}" fill="${a.colour}" stroke="${a.edge}" stroke-width="1.5"/>` +
+        `<text x="${x}" y="${y + fs * 0.36}" font-size="${fs}" font-weight="800" text-anchor="middle" fill="var(--badge-ink)">×${a.n[i]}</text></g>`;
+    }
     return t;
   }
   function trays(G, mine, n) {      // one side's borne-off checkers and their count
@@ -1294,15 +1406,19 @@ const BOARD = (() => {
     else if (o.dice) {
       const D = o.dice, dim = D.dim || [], { s: ds, cx, y, x1, x2 } = diceAt(G, D.right);
       dice = `<g class="dice">${die(x1, y, ds, D.v[0], D.mine, dim[0])}${die(x2, y, ds, D.v[1], D.mine, dim[1])}</g>`;
-      if (D.note) dice += `<text x="${cx}" y="${y + ds + 13}" font-size="11" font-weight="700" text-anchor="middle" fill="var(--ink)" opacity=".75">${D.note}</text>`;
+      if (D.note) dice += `<text x="${cx}" y="${y + ds + 13}" font-size="11" font-weight="700" text-anchor="middle" fill="var(--note)" opacity=".75">${D.note}</text>`;
     }
-    const plays = (o.marks || '') + (o.arrows || []).map((a) => arrows(G, a)).join('');
+    const bars = onBar(G, o), sets = clearHeads(G, o.arrows || [], bars), plays = (o.marks || '') + broken(G, sets, bars, sets.map((a) => arrows(G, a)).join(''));
     s += o.cubeLast ? dice + plays + own : own + plays + dice;
+    if (sets.some((a) => a.n && a.n.some((n) => n > 1))) {
+      const D = o.dice && diceAt(G, o.dice.right);
+      s += badges(G, sets, [...(D && !o.dice.open ? [[D.x1, D.y, D.x2 + D.s - D.x1, D.s]] : []), ...bars.map(([x, y, w, h]) => [x - 1, y - 1, w + 2, h + 2]), [0, G.top - G.lh, G.W, G.lh, 1], [0, G.bot, G.W, G.lh, 1]]);
+    }
     if (o.offer) { const { s: ds, cx } = diceAt(G, o.offer.right), size = Math.min(ds * 1.15, 44); s += cube(G, cx, mid - size / 2, size, o.offer.v, true); }
     if (o.lifted) s += checker(G, o.lifted[0], o.lifted[1], !theirs, '', 'opacity=".92"');
     return s;
   }
-  return { geo, col, point, spot, bar, slabX, slabH, barOff, checker, die, diceAt, svg };
+  return { geo, col, point, spot, bar, slabX, slabH, barOff, checker, die, diceAt, join, apart, svg };
 })();
 // ---- end of shared/board.js
 let GEO = null;      // the drawn board's sizes (BOARD.geo), for the taps, the animations and the tests: trayY: the strips' rows (bot: at the top)
@@ -1338,7 +1454,7 @@ function drawBoard() {
   if (v && v.arrows) for (const a of v.arrows) sets.push(arrowSet(a.steps, a.mine, a.colour, a.before));
   // Open Sage's last move: its arrows show until you roll or double (the user's rule, 2026-11-25), and when the game ends
   else if (gm && gm.last && gm.last.who === 'bot' && ((gm.phase === 'preroll' && gm.onRoll === 'me') || gm.phase === 'over')) sets.push(arrowSet(gm.last.steps, false, 'var(--arrow)', gm.last.before));
-  if (sets.length > 1) sharedArrowOffsets(sets);
+  if (sets.length > 1) BOARD.apart(G, sets);
   // dice and the cube being offered: your dice always on the right half of the board, Open Sage's on the left, whatever side the home
   // boards are on (the user's rule, 2026-11-25); a cube being offered sits on the offerer's half
   G.diceBox = null; G.rollBox = null;
@@ -1361,19 +1477,6 @@ function drawBoard() {
     pips: S.set.pips ? R.pips(b) : null, tag: gameTag(), dice, arrows: sets.filter((a) => a.ends.length), targets: drag && drag.targets, offer, lifted: up && drag.xy }) + '<g id="fx"></g>';
 }
 const doubles = (o) => o && o[0] === o[1];
-// A step two plays share at the same spots (e.g. 5/2 from the same checker in both the best play and yours) would draw
-// one arrow over the other: each set's copy is moved sideways, in opposite directions, so both colours show (the user's
-// report, 2026-12-01). Steps that only share points but start or end on different checkers are already apart and stay.
-// Gives each arrow set (arrowSet) its offs: the sideways offset of each step in checker radii (0 = not shared).
-function sharedArrowOffsets(sets) {
-  const ends = sets.map((a) => a.ends), near = GEO.r * 0.5;
-  const same = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < near && Math.hypot(p[2] - q[2], p[3] - q[3]) < near;
-  sets.forEach((a, i) => { a.offs = a.ends.map((e) => {
-    const who = [];
-    ends.forEach((F, j) => { if (j === i || F.some((f) => same(e, f))) who.push(j); });
-    return who.length < 2 ? 0 : (who.indexOf(i) - (who.length - 1) / 2) * 0.62;
-  }); });
-}
 // Where each arrow of a play starts and ends: [x1, y1, x2, y2] per step, the stacks' heights followed as the steps are
 // played, so each arrow starts and ends on a checker.
 function arrowEnds(steps, mine, before) {
@@ -1391,8 +1494,8 @@ function arrowEnds(steps, mine, before) {
   });
 }
 // Arrows for steps [[from, to, hit], ...] in the mover's numbering; mine = you moved. (An arrowhead per colour: the quiz shows the
-// best and your play together.)
-const arrowSet = (steps, mine, colour, before) => ({ ends: arrowEnds(steps, mine, before), colour, edge: 'var(--arrow-edge)', shade: '.5', id: 'ah' + colour.replace(/[^a-z0-9]/gi, '') });
+// best and your play together. A colour of the board, --arrow or --arr-...: its rim is the name with -edge.)
+const arrowSet = (steps, mine, colour, before) => ({ ...BOARD.join(arrowEnds(steps, mine, before), steps || []), colour, edge: /^var\(--ar[\w-]*\)$/.test(colour) ? colour.replace(')', '-edge)') : 'var(--arrow-edge)', shade: '.5', id: 'ah' + colour.replace(/[^a-z0-9]/gi, '') });
 // ---------------- animation
 function animTo(fromXY, toXY, mine, ms) {
   return new Promise((res) => {
@@ -1646,13 +1749,17 @@ function gamePanel(gm) {
   } else if (gm.phase === 'resign' && gm.resign.by === 'bot') {
     const k = gm.resign.kind, pts = R.pointsFor(k, gm.cube, gm.rules);
     h += `<div class="status">Open Sage resigns ${['', 'a single game', 'a gammon', 'a backgammon'][k]}: ${plural(pts, 'point')} to you</div><div class="row big">${btn('Decline', 'userAnswerResign(false)')}${btn('Accept', 'userAnswerResign(true)', 'primary')}</div>`;
-  } else if (gm.phase === 'over') h += gm.pfp ? pfOver(gm) : overPanel(gm);
+  } else if (gm.phase === 'over') h += overPanel(gm);
   else h += `<div class="status run">${esc(statusText || 'Open Sage is thinking…')}</div>`;
+  const K = kindOf(gm);
+  if (K.made && gm.phase !== 'over' && gm.board[25] && (gm.autoRollOn || (S.set.autoRoll && !canDbl(gm, 'me')))) h += '<div class="small muted" id="pfMade">Your checker is on the bar: your rolls are being made for you.</div>';
   if (S.ui.retry && gm.phase !== 'over') h += btn('Retry', 'S.ui.retry=false; drive()');
-  if (gm.pfp && gm.rd && gm.phase !== 'over') h += BQ.pfReadHtml(gm);
-  if (gm.pfp && gm.phase !== 'over') h += pfBox(gm);
+  if (gm.rd && gm.phase !== 'over') h += BQ.pfReadHtml(gm);
+  if (K.box && gm.phase !== 'over') h += pfBox(gm);
   if (gm.phase !== 'over' && S.set.showBot) h += botPanel(gm);
-  if (gm.pfp && gm.phase !== 'over') h += pfTally(gm) + pfRow(gm);
+  if (K.ladder && gm.phase !== 'over') h += pfLad(gm);
+  if (K.live && gm.phase !== 'over') h += rvLive(gm);
+  if (K.back && gm.phase !== 'over') h += pfRow(gm);
   return h;
 }
 // Auto-roll (the user's request, 2026-11-26: closed out, or a race he won't double in): while it's on, every turn of
@@ -1700,25 +1807,33 @@ function resultText(gm) {
   if (r.how === 'resign') return `${who} ${plural(r.points, 'point')}: ${r.winner === 'me' ? 'Open Sage resigned' : 'you resigned'} ${k}`;
   return `${who} ${k}: ${plural(r.points, 'point')}`;
 }
+// The one button to a game's review, at its end and during a round: costs, those of your errors in it
+function rvBtn(costs, cls = '') {
+  const nb = costs.filter((c) => r3(c) >= BLUNDER_MIN).length;
+  return `<div class="row" style="margin:8px 0 4px">${btn(costs.length ? `Review: your ${plural(costs.length, 'error')}${nb ? ` (${plural(nb, 'blunder')})` : ''} or every move` : 'Review every move', "openReview('current')", cls)}</div>`;
+}
+// The end of a game, for both kinds of it (KINDS)
 function overPanel(gm) {
+  const K = kindOf(gm);
   let h = `<div class="status ${gm.result.winner === 'me' ? 'good' : ''}">${esc(resultText(gm))}</div>`;
-  const pending = gm.decisions.filter((d) => !d.res).length, RR = window.PG && PG.recOf ? PG.recOf(gm, S.match) : null;
+  const pending = gm.decisions.filter((d) => !d.res).length, RR = K.rec && window.PG && PG.recOf ? PG.recOf(gm, S.match) : null;
   if (!gm.er) h += `<div class="card"><div class="run">Working out your ER at ${ER_PLY}-ply: ${plural(pending, 'decision')} left…</div></div>`;
   else if (RR && RR.lvl === 'ro') h += erCardRec(RR);       // rolled out: the rollout's figures replace the 4-ply ones
   else {
     const E = gm.er;
-    h += `<div class="card er"><div class="erbig">ER ${E.er.toFixed(2)}</div><div class="small">${E.total.toFixed(3)} equity lost × 500 / ${plural(E.n, 'decision')} (${E.nMoves} checker plays, ${E.nCube} cube). Checker ${E.n ? (E.checker * 500 / E.n).toFixed(2) : '0.00'}, cube ${E.n ? (E.cube * 500 / E.n).toFixed(2) : '0.00'}.</div>`;
+    h += `<div class="card er"><div class="erbig">ER ${E.er.toFixed(2)}</div>${K.rec ? '' : '<div class="small muted">This round · not recorded</div>'}<div class="small">${E.total.toFixed(3)} equity lost × 500 / ${plural(E.n, 'decision')} (${E.nMoves} checker plays, ${E.nCube} cube). Checker ${E.n ? (E.checker * 500 / E.n).toFixed(2) : '0.00'}, cube ${E.n ? (E.cube * 500 / E.n).toFixed(2) : '0.00'}.</div>`;
     const sk = Object.entries(E.skipped).map(([k, n]) => `${n} ${k}`).join(', ');
     if (sk) h += `<div class="muted small">Not counted: ${esc(sk)}.</div>`;
-    const errs = E.errors.filter((d) => r3(d.res.cost) >= ERR_MIN), nb = errs.filter((d) => r3(d.res.cost) >= BLUNDER_MIN).length;
-    h += `<div class="row" style="margin:8px 0 4px">${btn(errs.length ? `Review: your ${plural(errs.length, 'error')}${nb ? ` (${plural(nb, 'blunder')})` : ''} or every move` : 'Review every move', "openReview('current')", 'primary')}</div>`;
+    const errs = E.errors.filter((d) => r3(d.res.cost) >= ERR_MIN);
+    h += rvBtn(errs.map((d) => d.res.cost), 'primary');
     if (errs.length) {
       h += `<table class="mini errs"><tr><th>Turn</th><th>You</th><th>Best</th><th>Cost</th></tr>`;
-      for (const d of errs) h += `<tr onclick="openReview('current', '${decKey(1, d.turn, d.k)}')"><td>${d.turn}</td><td>${esc(decPlayed(d))}</td><td>${esc(d.res.best)}</td><td class="cost ${tierCls(tierOf(d.res.cost, true))}">${d.res.cost.toFixed(3)}</td></tr>`;
+      for (const d of errs) h += `<tr onclick="openReview('current', '${rvIdOf(gm, d)}')"><td>${d.turn}</td><td>${esc(decPlayed(d))}</td><td>${esc(d.res.best)}</td><td class="cost ${tierCls(tierOf(d.res.cost, true))}">${d.res.cost.toFixed(3)}</td></tr>`;
       h += `</table><div class="muted small">Tap a row to open it in the review. Costs at ${ER_PLY}-ply${gm.decisions.some((d) => d.res && d.res.src && d.res.src.startsWith('XG')) ? '; turns 1–2 from the XG opening book' : ''}.</div>`;
     } else h += `<div class="small good">No errors of 0.020 or more.</div>`;
     h += '</div>';
   }
+  if (!K.rec) return `${h}<div class="row big">${btn('Play it again', 'pfRestart()', 'primary')}${pfNewBtn(gm)}</div><div class="row">${btn('Edit position', 'pfSetup(true)')}${btn('Home', 'pfHome()')}</div>` + pfBox(gm) + pfRow(gm);
   const M = S.match, isMatch = gm.rules.type === 'match';
   if (isMatch) h += `<div class="score">${M.over ? `Match over: ${M.score.me >= M.length ? 'you win' : 'Open Sage wins'} ${M.score.me}–${M.score.bot}` : `Match to ${M.length}: you ${M.score.me} – ${M.score.bot} Open Sage${M.crawfordNext ? ' · next game is the Crawford game' : ''}`}</div>`;
   h += `<div class="row big">${btn('Home', 'goHome()')}${btn(isMatch ? (M.over ? 'New match' : 'Next game') : 'Next game', 'nextGame()', 'primary')}</div>`;
@@ -1757,8 +1872,8 @@ function erCardRec(rec) {
   for (const d of ds) if (!d.n) { const w = W[d.w] || 'other'; sk[w] = (sk[w] || 0) + 1; }
   const skt = Object.entries(sk).map(([k, v]) => `${v} ${k}`).join(', ');
   if (skt) h += `<div class="muted small">Not counted: ${esc(skt)}.</div>`;
-  const errs = cnt.filter((d) => r3(d.c) >= ERR_MIN).sort((a, b) => b.c - a.c), nb = errs.filter((d) => r3(d.c) >= BLUNDER_MIN).length;
-  h += `<div class="row" style="margin:8px 0 4px">${btn(errs.length ? `Review: your ${plural(errs.length, 'error')}${nb ? ` (${plural(nb, 'blunder')})` : ''} or every move` : 'Review every move', "openReview('current')", 'primary')}</div>`;
+  const errs = cnt.filter((d) => r3(d.c) >= ERR_MIN).sort((a, b) => b.c - a.c);
+  h += rvBtn(errs.map((d) => d.c), 'primary');
   if (errs.length) {
     const dice = (x) => { const f = String(x || '').split(':')[4] || ''; return /^[1-6]{2}$/.test(f) ? `${f[0]}-${f[1]} ` : ''; };
     h += `<table class="mini errs"><tr><th>Turn</th><th>You</th><th>Best</th><th>Cost</th></tr>`;
@@ -1767,23 +1882,49 @@ function erCardRec(rec) {
   } else h += `<div class="small good">No errors of 0.020 or more.</div>`;
   return h + '</div>';
 }
+// ---- shared/taco.js: the TACO ladder. Change it in shared/taco.js only, then: python3 tools/build.py --write
+// Closing out one checker with the cube on your side: the money table of claude/taco-reference-2026-12-20.md (kept for the tests:
+// tests/bg-play/fixtures/taco-money.md). A look into a table: no engine, no Claude, and nothing of it is sent to Claude.
+// Boards are the closing side's own view (b[1..24] + its checkers, - the other side's; b[0] the other side's bar). It reads nothing
+// of the page it is in.
+const TACO = (() => {
+  // TACO-0 to TACO-9: [first redouble, last take, first pass], each the checkers on its 6, 5, 4, 3, 2 and 1 points
+  const table = [['002202', '000212', '000122'], ['002203', '002023', '002202'], ['002132', '002221', '002122'], ['022202', '020222', '002042'], ['020322', '020223', '022202'], ['022222', '022222', '022203'], ['023222', '022232', '022223'], ['222222', '033222', '022332'], ['222223', '203322', '203232'], ['333222', '323222', '233222']];
+  const own = (b) => { let n = 0; for (let p = 1; p <= 25; p++) n += Math.max(0, b[p]); return n; }, left = (n) => `${n} checker${n === 1 ? '' : 's'} left`;
+  const home = (b) => { for (let p = 7; p <= 25; p++) if (b[p] > 0) return false; return true; };
+  // The number of a position, or -1 where it does not fit: cash, the closing side's cube (owner 1) at 2 or more, one checker on the bar
+  // and at most 9 more, all on that side's 1 to 3 points; the closing side all home
+  function of(b, cube, cash) {
+    if (!cash || cube.owner !== 1 || cube.value < 2 || b[0] !== 1 || !home(b)) return -1;
+    let op = 0, low = 0; for (let p = 1; p <= 24; p++) if (b[p] < 0) { op -= b[p]; if (p >= 22) low -= b[p]; }
+    const n = own(b); return op === low && low <= 9 && n >= 1 && n <= 15 ? low : -1;
+  }
+  // The folding line. o: { n (its number), board, who ('' the user, else the other side's name), open, on (the toggle's script), note (a line of its own) }
+  function html(o) {
+    const t = (x) => String(x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]), P = [6, 5, 4, 3, 2, 1], N = own(o.board), who = t(o.who || '');
+    const row = (name, sum, L, cls) => `<tr${cls ? ` class="${cls}"` : ''}><td>${name}</td><td><b>${sum}</b></td>${L.map((x) => `<td>${x || '<span class="muted">–</span>'}</td>`).join('')}</tr>`;
+    return `<details class="taco" ${o.open ? 'open' : ''} ontoggle="${o.on}"><summary><b>TACO-${o.n} ladder</b><span class="muted">${who || 'you'} ${who ? 'has' : 'have'} ${left(N)}</span></summary>
+      <table><tr><th>Step</th><th>${who ? 'Theirs' : 'Yours'}</th>${P.map((p) => `<th>${p}</th>`).join('')}</tr>${['First redouble', 'Last take', 'First pass'].map((w, i) => { const L = [...table[o.n][i]].map(Number); return row(w, L.reduce((a, x) => a + x, 0), L); }).join('')}${row(`${who || 'You'} now`, N, P.map((p) => Math.max(0, o.board[p])), 'now')}</table>
+      ${o.note ? `<div class="small" data-note>${t(o.note)}</div>` : ''}<div class="muted small">${who ? `${who}'s` : 'Your'} checkers in all, and on each point. The layout matters too, not only the number.</div></details>`;
+  }
+  return { table, of, html, home };
+})();
+// ---- end of shared/taco.js
 // ------------------------------------------------------------- Play From Position: your moves, scored at once
 const pfAct = (d) => (d.k === 'M' ? d.played : decPlayed(d));
 // The size of an error in words and in colour: green for the best, grey under 0.020, yellow to 0.079, red from 0.080
 function pfCost(c, counted) { const v = r3(c), t = v < 0.0005 ? 'best' : tierOf(c, counted); return `<b class="${tierCls(t)} pfc">${t === 'best' ? 'best' : t === 'small' ? v.toFixed(3) : `${t} ${v.toFixed(3)}`}</b>`; }
 const pfMark = (d) => (!d.res ? '<span class="run">scoring…</span>' : d.res.err ? '<span class="muted">could not be scored</span>' : pfCost(d.res.cost, d.res.counted));
 const pfWhat = (d) => (d.k === 'M' ? `Your ${d.dice[0]}-${d.dice[1]}` : pfGroup(d.k) === 'T' ? 'Your answer' : 'Your cube');
-const pfTier = (gm, t) => gm.decisions.filter((d) => d.res && !d.res.err && tierOf(d.res.cost, d.res.counted) === t);
-const pfCur = (gm) => gm.decisions.find((d) => d.dn === S.ui.pfAt) || pfLast(gm);
-// Your box: the last decision, or one opened from the line of errors. Closed: the play and what it cost; opened: the list
+// Your box: always your last decision (an earlier one opens in the review). Closed: the play and what it cost; opened: the list
 function pfBox(gm) {
-  const d = pfCur(gm); if (!d) return ''; const w = d.was && d.was[d.was.length - 1];
+  const d = pfLast(gm); if (!d) return ''; const w = d.was && d.was[d.was.length - 1];
   let h = `<details class="botbox" id="pfBox" ${S.ui.pfOpen ? 'open' : ''} ontoggle="S.ui.pfOpen=this.open"><summary>${pfWhat(d)} (turn ${d.turn}): <b>${esc(pfAct(d))}</b> · ${pfMark(d)}${w ? ` <span class="muted">· before: ${esc(w.p.replace(/^\d-\d /, ''))}</span> ${pfCost(w.c, w.n)}` : ''}</summary>`;
   const r = d.res, ok = r && !r.err;
-  if (ok) h += d.k === 'M' ? pfPlays(d) : pfCubeHtml(d) + pfLadder(d);
+  if (ok) h += d.k === 'M' ? pfPlays(d) : pfCubeHtml(d);
   if (ok) {
-    const inQ = TARGET === 'tile' && window.BQ && BQ.pfHas && BQ.pfHas(d, pfRec(gm, d)), kept = TARGET === 'pwa' && S.kept.some((e) => e.id === `p-${pfRec(gm, d)}-${d.turn}${d.k}`), c = r3(r.cost), wait = d.k === 'D' && !d.ans;
-    h += `<div class="row pfrow" style="margin-top:6px">${d === pfLast(gm) ? btn('↶ Take back', 'pfBack()', '', false, 'Play it again with the same roll') : ''}${btn('Analyze', `pfAnalyze(${d.dn})`, '', wait, 'This decision in the review page: roll out, explain')}${TARGET === 'tile' ? btn(inQ ? 'In the Blunder Quiz ✓' : 'Add to the Blunder Quiz', `pfAdd(${d.dn})`, '', !!inQ || PF.adding === d.dn) : btn(kept ? 'Kept for the tile ✓' : 'Keep for the tile', `pfKeepIt(${d.dn})`, '', kept, 'It goes with the next Send to the tile, into the Blunder Quiz')}</div>`;
+    const on = pfIn(gm, d), c = r3(r.cost), wait = d.k === 'D' && !d.ans;
+    h += `<div class="row pfrow" style="margin-top:6px">${btn('↶ Take back', 'pfBack()', '', false, 'Play it again with the same roll')}${btn('Analyze', `openReview('current', '${rvIdOf(gm, d)}')`, '', wait, 'The review, at this decision: roll out, explain')}${TARGET === 'tile' ? btn(pfAddWord(on), `pfAdd(${d.dn})`, '', on || PF.adding === d.dn) : btn(pfAddWord(on), `pfKeepIt(${d.dn})`, '', on, 'It goes with the next Send to the tile, into the Blunder Quiz')}</div>`;
     { const note = c < ERR_MIN || !r.counted ? 'The quiz shows errors of 0.020 or more: this one would not come up.' : c < BLUNDER_MIN ? 'The quiz asks it when its Focus is on "Errors too (0.020+)".' : ''; if (note) h += `<div class="muted small" id="pfNote" style="margin-top:4px">${note}</div>`; }
   }
   return h + '</details>';
@@ -1802,77 +1943,69 @@ function pfCubeHtml(d) {
   const L = r.E ? [['T', 'Take', r.E.T], ['P', 'Pass', r.E.P], ['B', 'Beaver', r.E.B]].filter((x) => Number.isFinite(x[2])) : [['R', 'No double', r.nd], ['D', 'Double', Math.min(r.dt, r.dp)]], top = Math.max(...L.map((x) => x[2]));
   return `<table class="mini"><tr><th>${r.E ? 'Your answer' : 'Your cube'}</th><th>Equity</th><th>Diff</th></tr>${L.slice().sort((a, b) => b[2] - a[2]).map(([k, n, e]) => `<tr${d.k === k ? ' class="sel"' : ''}><td>${n}${tag(k)}</td><td>${eqs(e)}</td><td>${e >= top ? '' : '−' + (top - e).toFixed(3)}</td></tr>`).join('')}</table>${cubeTable(r, r.E ? 'bot' : 'me')}<div class="muted small">${r.ply}-ply.</div>`;
 }
-// The TACO ladder beside your cube decision (closing out one checker, the cube yours): the money table of
-// claude/taco-reference-2026-12-20.md, whose White is you here. TACO-0 to TACO-9: [first redouble, last take, first pass], each
-// the checkers you have on your 6, 5, 4, 3, 2 and 1 points. A look into a table: no engine, no Claude.
-const PF_LADDER = [['002202', '000212', '000122'], ['002203', '002023', '002202'], ['002132', '002221', '002122'], ['022202', '020222', '002042'], ['020322', '020223', '022202'], ['022222', '022222', '022203'], ['023222', '022232', '022223'], ['222222', '033222', '022332'], ['222223', '203322', '203232'], ['333222', '323222', '233222']];
-// its number, or -1 where the board does not fit: cash, your cube at 2 or more, one of theirs on the bar and at most 9 more, all on
-// their 1 to 3 points; yours all home
-function pfTacoOf(d) {
-  if (!'RD'.includes(d.k) || d.rules.type === 'match' || d.cube.owner !== 'me' || d.cube.value < 2) return -1;
-  const b = d.board, c = R.counts(b); let low = 0; for (let p = 22; p <= 24; p++) low += Math.max(0, -b[p]);
-  return b[0] === 1 && c.op === low + 1 && low <= 9 && R.allHome(b) && c.me >= 1 && c.me <= 15 ? low : -1;
+// The TACO ladder during a round, a folding line under the two boxes: in a round that began from a TACO chip, in either role, to its
+// end; in any other while the board fits (TACO.of), for the side that owns the cube. Folded in each round, and as you leave it within it.
+function pfLad(gm) {
+  const f = gm.start && gm.start.src, chip = !!(f && f.k === 'taco' && !f.ed), num = (s) => TACO.of(sideBoard(gm, s), relCube(gm.cube, s), gm.rules.type === 'cash');
+  const side = chip ? (f.r ? 'bot' : 'me') : num('me') >= 0 ? 'me' : 'bot', n = chip ? f.n : num(side); if (n < 0) return '';
+  const b = sideBoard(gm, side), me = side === 'me', note = !b[0] ? `${me ? 'Open Sage\'s' : 'Your'} checker has come in from the bar: the ladder is for one that is still on it.` : !TACO.home(b) ? `Not all of ${me ? 'your' : 'Open Sage\'s'} checkers are home yet: the ladder is for a closed-out checker once they are.` : '';
+  return TACO.html({ n, board: b, who: me ? '' : 'Open Sage', open: S.ui.lad === gm.id, on: 'pfLadSet(this.open)', note });
 }
-function pfLadder(d) {
-  const n = pfTacoOf(d); if (n < 0) return ''; const N = R.counts(d.board).me, sum1 = (t) => [...t].reduce((a, x) => a + +x, 0);
-  const row = (name, t) => `<tr><td>${name}</td><td><b>${sum1(t)}</b></td>${[...t].map((x) => `<td>${+x || '<span class="muted">–</span>'}</td>`).join('')}</tr>`, mine = [6, 5, 4, 3, 2, 1].map((p) => d.board[p]);
-  return `<div class="pflad" id="pfLad"><div><b>TACO-${n}</b>, the money ladder: you have <b>${N}</b> checker${N === 1 ? '' : 's'} left.</div><table class="mini"><tr><th>Step</th><th>Yours</th>${[6, 5, 4, 3, 2, 1].map((p) => `<th>${p}</th>`).join('')}</tr>${['First redouble', 'Last take', 'First pass'].map((w, i) => row(w, PF_LADDER[n][i])).join('')}<tr class="sel"><td>You now</td><td><b>${N}</b></td>${mine.map((x) => `<td>${x || '<span class="muted">–</span>'}</td>`).join('')}</tr></table><div class="muted small">Your checkers in all, and on each point. The layout matters too, not only the number.</div></div>`;
+function pfLadSet(open) { S.ui.lad = open ? S.game.id : ''; }
+// The review of the round so far: what it will show of your errors (a double still waiting for its answer is not in it yet)
+function rvLive(gm) {
+  const L = gm.decisions.filter((d) => d.k !== 'D' || d.ans); if (!L.length && !rvSoFar(gm).length) return '';
+  return rvBtn(L.filter((d) => d.res && !d.res.err && tierOf(d.res.cost, d.res.counted) !== 'small').map((d) => d.res.cost));
 }
-const pfErrRow = (d) => `<tr onclick="pfShow(${d.dn})"><td>${d.turn}</td><td>${esc(decPlayed(d))}</td><td>${esc(d.res.best)}</td><td class="cost ${tierCls(tierOf(d.res.cost, true))}">${d.res.cost.toFixed(3)}</td></tr>`;
-const pfErrs = (L) => `<table class="mini errs"><tr><th>Turn</th><th>You</th><th>Best</th><th>Cost</th></tr>${L.map(pfErrRow).join('')}</table>`;
-// "This game: 2 errors · 1 blunder": a tap opens the one there is, or the list to pick from
-function pfTally(gm) {
-  if (!gm.decisions.length) return '';
-  const E = pfTier(gm, 'error'), B = pfTier(gm, 'blunder'), b = (L, w, cls) => `<button class="pflink ${cls}" onclick="pfList('${w}')">${plural(L.length, w)}</button>`;
-  const L = S.ui.pfL === 'error' ? E : S.ui.pfL === 'blunder' ? B : [];
-  return `<div class="small" id="pfTally">This game: ${E.length || B.length ? [E.length ? b(E, 'error', 'yel') : '', B.length ? b(B, 'blunder', 'bad') : ''].filter(Boolean).join(' · ') : '<span class="muted">no errors</span>'}</div>${L.length > 1 ? pfErrs(L) : ''}`;
-}
-function pfList(t) { const L = pfTier(S.game, t); if (L.length === 1) { S.ui.pfL = ''; return pfShow(L[0].dn); } S.ui.pfL = S.ui.pfL === t ? '' : t; renderSide(); }
-function pfShow(dn) { S.ui.pfAt = dn; S.ui.pfOpen = true; renderSide(); const el = $('pfBox'); if (el) el.scrollIntoView({ block: 'nearest' }); }
 function pfRow(gm) {
   const d = pfLast(gm), b = [btn('↶ Take back', 'pfBack()', '', !d || !d.res, 'Your last decision: play it again with the same roll')];
   if (gm.phase !== 'over') b.push(btn('Restart', 'pfRestart()', '', false, 'The same position, new dice'), pfNewBtn(gm), btn('Edit position', 'pfSetup(true)'), btn('Home', 'pfHome()'));
   return `<div class="row pfrow">${b.join('')}</div>`;
 }
-function pfOver(gm) {
-  const L = pfTier(gm, 'error').concat(pfTier(gm, 'blunder')).sort((a, b) => b.res.cost - a.res.cost), left = gm.decisions.filter((d) => !d.res).length;
-  let h = `<div class="status ${gm.result.winner === 'me' ? 'good' : ''}">${esc(resultText(gm))}</div>`;
-  h += `<div class="row big">${btn('Play it again', 'pfRestart()', 'primary')}${pfNewBtn(gm)}</div><div class="row">${btn('Edit position', 'pfSetup(true)')}${btn('Home', 'pfHome()')}</div>`;
-  h += pfTally({ decisions: gm.decisions }).replace(/<table[\s\S]*$/, '');
-  if (left) h += `<div class="small run">Scoring ${plural(left, 'decision')}…</div>`;
-  if (L.length) h += pfErrs(L);
-  return h + pfBox(gm) + pfRow(gm);
-}
-// One decision of it in the review page, as a game's review shows it (its item: reviewItems). Each has a record name of its own
-// for what is kept of it (qexp/d-<name>-<turn><kind>): the same turn can be played twice. pf: its explanations go into `pos` too.
+// Each decision of a round has a record name of its own for what is kept of it (qexp/d-<name>-<turn><kind>): a turn that was taken
+// back can be played again. Its place in the review: n<its number>:<turn>:<kind>.
 const pfRec = (gm, d) => `${gm.id}n${d.dn}`;
-function pfItem(gm, d) {
-  const M = d.k === 'M', T = pfGroup(d.k) === 'T', who = T ? 'bot' : 'me', c = d.res.cost, n = !!d.res.counted, v = d.cube.value * 2, own = !!d.cube.owner;
-  const it = { id: decKey(1, d.turn, d.k), pf: 1, who, board: d.board.slice(), dice: M ? d.dice.slice() : null, cube: relCube(d.cube, who), game: ctxOf({ rules: d.rules, score: d.score, crawford: d.score.crawford }, who),
-    played: M ? { after: d.after.slice(), name: d.played, by: 'me' } : { action: d.k === 'R' ? 'No double' : 'Double', by: who }, cost: c, err: n && r3(c) >= ERR_MIN, blunder: n && r3(c) >= BLUNDER_MIN, costTxt: c < 0.0005 ? 'best' : `−${c.toFixed(3)}`, tier: c < 0.0005 ? 'best' : tierOf(c, n) };
-  if (T || d.k === 'D') it.answer = { action: T ? decPlayed(d) : { take: 'Take', drop: 'Pass', beaver: 'Beaver' }[d.ans], by: T ? 'me' : 'bot' };
-  const did = { Take: 'took', Pass: 'passed', Beaver: 'beavered' }[it.answer && it.answer.action];
-  it.base = `Turn ${d.turn} · ${M ? `You rolled ${d.dice[0]}-${d.dice[1]}: ${d.played}` : d.k === 'R' ? `You didn't ${own ? 'redouble' : 'double'}` : T ? `Open Sage ${own ? 'redoubled' : 'doubled'} to ${v}, you ${did}` : `You ${own ? 'redoubled' : 'doubled'} to ${v}, Open Sage ${did}`}`;
-  it.label = `${it.base} · ${it.costTxt}`; return it;
+const rvIdOf = (gm, d) => decKey(kindOf(gm).own ? `n${d.dn}` : 1, d.turn, d.k);
+// What of a game can be reviewed: all of it, but a double that waits for its answer; and where a round began, as replayGames takes it
+const rvSoFar = (gm) => { const L = gm.events, z = L[L.length - 1]; return z && z.type === 'double' ? L.slice(0, -1) : L.slice(); };
+const rvStart = (gm) => { if (!gm.start) return {}; const p = pfPlan(gm.start); return { start: { board: p.board, cube: p.cube, rolled: !!p.dice } }; };
+// (a round) a no double whose roll is still in your hand is in no event yet: it is in the review all the same
+function rvHand(gm, G) {
+  const d = pfLast(gm); if (d && d.k === 'R' && !G.pos.some((p) => p.turn === d.turn && p.type === 'nodouble')) G.pos.push({ type: 'nodouble', side: 'me', turn: d.turn, board: d.board.slice(), cube: { ...d.cube } });
 }
-async function pfAnalyze(dn) {
-  const gm = S.game, d = pfOn() && gm.decisions.find((x) => x.dn === dn); if (!d || !d.res || d.res.err || (d.k === 'D' && !d.ans)) return;
-  if (rvBlock(false) || RVJOB) return toast('One moment: this device is writing an analysis', 3000);
-  if (!ENG.weights) return toast('The engine is still loading');
-  const it = pfItem(gm, d); await showReview([it], 'One decision of your position\'s game', it.id, undefined, null, { 1: pfRec(gm, d) });
+// The items of a round's review under the names of their decisions, and those names as records (recs: a name's place -> the record).
+// What is no decision of yours (Open Sage's rolls, a forced one of yours) takes the name of your last one before it, with an o: what
+// is played after a take-back always has another name, and all that stands before it keeps its own.
+function rvOwn(gm, items) {
+  const recs = {};
+  for (const it of items) {
+    const [, t, k] = it.id.split(':'), T = +t; let d = gm.decisions.find((x) => x.turn === T && x.k === k), g = d && `n${d.dn}`;
+    if (!d) { for (const x of gm.decisions) if (x.turn <= T) d = x; g = `n${d ? d.dn : 0}o`; }
+    it.id = `${g}:${t}:${k}`; it.pf = 1; recs[g] = gm.id + g;
+  }
+  return recs;
 }
-async function pfAdd(dn) {
+// Add (or Keep for the tile) on the review page, for a decision of the round on the board: st(id) -> '' (none here), 'add' or 'in'
+const pfIn = (gm, d) => (TARGET === 'tile' ? !!(window.BQ && BQ.pfHas && BQ.pfHas(d, pfRec(gm, d))) : S.kept.some((e) => e.id === `p-${pfRec(gm, d)}-${d.turn}${d.k}`));
+const pfAddWord = (on) => (TARGET === 'tile' ? (on ? 'In the Blunder Quiz ✓' : 'Add to the Blunder Quiz') : on ? 'Kept for the tile ✓' : 'Keep for the tile');
+function rvAdd(recs) {
+  const gm = S.game; if (!pfOn() || !recs) return null;
+  const of = (id) => { const [g, t, k] = String(id).split(':'); return gm.decisions.find((d) => pfRec(gm, d) === recs[g] && d.turn === +t && d.k === k && d.res && !d.res.err); };
+  const st = (id) => { const d = of(id); return !d ? '' : pfIn(gm, d) ? 'in' : 'add'; };
+  return { st, word: (id) => pfAddWord(st(id) === 'in'), go: async (id, say) => { const d = of(id); if (d) await (TARGET === 'tile' ? pfAdd : pfKeepIt)(d.dn, say); return st(id); } };
+}
+async function pfAdd(dn, say = toast) {
   const gm = S.game, d = pfOn() && gm.decisions.find((x) => x.dn === dn); if (!d || !d.res || d.res.err || PF.adding || !(window.BQ && BQ.pfAdd)) return;
   PF.adding = dn; renderSide(); const ok = await BQ.pfAdd(d, pfRec(gm, d), gm); PF.adding = 0;
-  toast(ok === true ? 'Added to the Blunder Quiz' : `Not added: ${ok || 'the database can\'t be reached now'}`, 3000); if (S.game === gm) renderSide();
+  say(ok === true ? 'Added to the Blunder Quiz' : `Not added: ${ok || 'the database can\'t be reached now'}`, 3000); if (S.game === gm) renderSide();
 }
 // (the offline app) Keep for the tile: the decision goes with the next Send to the tile, which adds it to the Blunder Quiz as pfAdd
 // does. S.kept: { id (the question's), doc (the question), at, status 'local' | 'copied', copied }; in the tile, those pasted and not
 // in the database yet (pfTakeIn). They travel behind the games, in a part of their own that an older tile does not read.
-function pfKeepIt(dn) {
+function pfKeepIt(dn, say = toast) {
   const gm = S.game, d = TARGET === 'pwa' && pfOn() && gm.decisions.find((x) => x.dn === dn); if (!d || !d.res || d.res.err || !(window.BQ && BQ.pfDoc)) return;
   const x = BQ.pfDoc(d, pfRec(gm, d), gm); if (!x || S.kept.some((e) => e.id === x.id)) return;
-  S.kept.push({ ...x, at: Date.now(), status: 'local' }); save(); prepareBundle(); renderSide(); toast('Kept: it goes to the Blunder Quiz with your next Send to the tile', 3000);
+  S.kept.push({ ...x, at: Date.now(), status: 'local' }); save(); prepareBundle(); renderSide(); say('Kept: it goes to the Blunder Quiz with your next Send to the tile', 3000);
 }
 function pfUnkeep(id) { S.kept = S.kept.filter((e) => e.id !== id); save(); BUNDLE = null; prepareBundle(); renderAll(); if (S.ui.menu) renderMenu(); }
 const keptOut = () => (TARGET === 'pwa' ? S.kept.filter((x) => x.status === 'local' || (x.status === 'copied' && Date.now() - (x.copied || 0) < 3 * 864e5)) : []);
@@ -1942,7 +2075,8 @@ function decisionsOf(G) {
 // cubeRo): the review shows that rollout above its own 4-ply list, and every mark of your decision (the label, its
 // colour, the arrows, the cube line) takes the stored cost.
 const decKey = (g, t, k) => `${g}:${t}:${k}`;
-function reviewItems(games, costs, opp = 'Open Sage') {
+// also: a no-double of yours to list though it was right (the decision your box shows, opened from there).
+function reviewItems(games, costs, opp = 'Open Sage', also = '') {
   const items = [], multi = games.length > 1, txt = (c) => (c.c < 0.0005 ? 'best' : `−${c.c.toFixed(3)}`);
   // base: the label without the cost; costTxt and tier: the cost and its band (blunder / error / small), coloured by the review
   const mark = (it, c, forced) => {
@@ -1961,7 +2095,7 @@ function reviewItems(games, costs, opp = 'Open Sage') {
         played: { after: P.after, name: P.name, by: P.side }, cost: c ? c.c : null,
         base: `${pre} · ${mine ? 'You' : opp} rolled ${P.dice[0]}-${P.dice[1]}: ${P.name}`, ...(cr && cr.ro ? { cubeRo: cr.ro } : {}) }, c, P.n === 1));
     } else if (P.type === 'nodouble' && P.side === 'me') {
-      const c = costs[decKey(G.n, P.turn, 'R')]; if (!c || !c.n || r3(c.c) < ERR_MIN) continue;
+      const c = costs[decKey(G.n, P.turn, 'R')]; if (!c || (decKey(G.n, P.turn, 'R') !== also && (!c.n || r3(c.c) < ERR_MIN))) continue;
       items.push(mark({ id: decKey(G.n, P.turn, 'R'), who: 'me', board: P.board, dice: null, cube: relCube(P.cube, 'me'), game: ctxOf(G, 'me'),
         played: { action: 'No double', by: 'me' }, cost: c.c, base: `${pre} · You didn't ${P.cube.owner ? 'redouble' : 'double'}` }, c, false));
     } else if (P.type === 'double') {
@@ -1976,21 +2110,23 @@ function reviewItems(games, costs, opp = 'Open Sage') {
 }
 const costMap = (list) => { const m = {}; for (const x of list) m[decKey(x.g, x.t, x.k)] = x; return m; };
 let RVJOB = null;
-// src: 'current' (the game just played) or a saved game's id; at: the item to open on.
+// src: 'current' (the game just played, or a round as far as it has come) or a saved game's id; at: the item to open on.
 async function openReview(src, at) {
-  if (rvBlock(false) || RVJOB) return;
+  if (rvBlock(false) || RVJOB) { if (src === 'current' && kindOf(S.game).live) toast('One moment: this device is writing an analysis', 3000); return; }
   if (!ENG.weights || !ENG.pool) return toast('The engine is still loading');
-  let games, costs, title, recs = null;      // recs: a game's number in this review -> its Progress record (for what the quiz keeps)
+  let games, items = null, costs, title, recs = null, held = false;      // recs: a game's number in this review -> its Progress record (for what the quiz keeps)
   try {
     if (src === 'current') {
-      const gm = S.game; if (!gm || gm.phase !== 'over') return;
-      if (gm.decisions.some((d) => !d.res)) { toast('Finishing your ER first…'); await Promise.all(gm.decisions.map((d) => analyzeDecision(d, 'hi'))); }
-      games = R.replayGames({ games: [{ n: 1, score: [gm.score.me, gm.score.bot], crawford: gm.crawford, events: gm.events }] }, gm.rules);
-      const RR = window.PG && PG.recOf ? PG.recOf(gm, S.match) : null, rolled = RR && RR.lvl === 'ro' ? PG.costsFor([[1, RR.id]]) : null;
-      costs = costMap(rolled || compactDecs(gm.decisions, 1)); title = `Review: ${resultText(gm)}`;
+      const gm = S.game, K = kindOf(gm); if (!gm || (gm.phase !== 'over' && !K.live)) return;
+      if (gm.decisions.some((d) => !d.res)) { toast(gm.phase === 'over' ? 'Finishing your ER first…' : 'Scoring your last decision first…'); await Promise.all(gm.decisions.map((d) => analyzeDecision(d, 'hi'))); }
+      if (!K.rec) { if (S.game !== gm) return; held = true; await pfStill(); if (S.game !== gm || rvBlock(false)) return; }      // (a round stands still from here on, and goes on where it stood when the review closes)
+      games = R.replayGames({ games: [{ n: 1, score: [gm.score.me, gm.score.bot], crawford: gm.crawford, events: rvSoFar(gm) }] }, gm.rules, rvStart(gm));
+      const RR = K.rec && window.PG && PG.recOf ? PG.recOf(gm, S.match) : null, rolled = RR && RR.lvl === 'ro' ? PG.costsFor([[1, RR.id]]) : null;
+      costs = costMap(rolled || compactDecs(gm.decisions, 1)); title = gm.phase === 'over' ? `Review: ${resultText(gm)}` : 'Review: your position\'s game so far';
       // (part C of the queue, 23 December 2026) the id its Progress record has or will have: at the end of a game the review
       // opens before the record is written, and a Medium or High sent or kept from it is that decision's all the same
-      const rid = window.PG && PG.recIdOf ? PG.recIdOf(gm, S.match) : ''; if (rid) recs = { 1: rid };
+      const rid = K.rec && window.PG && PG.recIdOf ? PG.recIdOf(gm, S.match) : ''; if (rid) recs = { 1: rid };
+      if (K.own) { rvHand(gm, games[0]); items = reviewItems(games, costs, undefined, at ? decKey(1, ...String(at).split(':').slice(1)) : ''); recs = rvOwn(gm, items); }
     } else {
       const e = S.saved.find((x) => x.id === src); if (!e) return;
       const chk = R.checkBgPlayMat(e.mat); games = chk.games; title = `Review: ${e.title}`;
@@ -2002,9 +2138,9 @@ async function openReview(src, at) {
       costs = costMap(all ? rolled : e.decs.filter((x) => !done.has(x.g)).concat(rolled));
       recs = chk.kind === 'match' ? Object.fromEntries(games.map((G) => [G.n, `${e.id}-g${G.n}`])) : { 1: e.id };
     }
-  } catch (err) { RVJOB = null; renderMenu(); toast(`This game can't be reviewed: ${err.message || err}`, 4000); return; }
-  const items = reviewItems(games, costs);
-  if (!items.length) return toast('Nothing to review in this game');
+  } catch (err) { RVJOB = null; renderMenu(); if (held) drive(); toast(`This game can't be reviewed: ${err.message || err}`, 4000); return; }
+  if (!items) items = reviewItems(games, costs);
+  if (!items.length) { if (held) drive(); return toast('Nothing to review in this game'); }
   await showReview(items, title, at, undefined, null, recs);
 }
 // ------------------------------------------------------------- "Analyze a position" (24 December 2026; the tile alone)
@@ -2438,6 +2574,8 @@ async function showReview(items, title, at, opp, qx, recs, bg, open) {
       } catch (e) { return Promise.resolve('no'); }
     } } : {}),
     // (Play From Position) an explanation made here is kept as a position in `pos` too
+    // on a decision of a review: a round from there (pfPlay, as on the setup screen); on one of the round on the board: Add, or Keep for the tile
+    ...(!qx && !bg && !pos ? { play: pfPlay, add: rvAdd(recs) } : {}),
     ...(!qx && !pos && TARGET === 'tile' && items[0] && items[0].pf ? { pfp: { put: (f, ans) => pfKeep(f, ans), get: async (id) => (CAP.db ? posAns((await posRaw(id)).d) : null) } } : {}),
     // one timing record per explanation, into this tile's database (collection `timing`: the same schema in every tile)
     // (one id a run: a Medium or High run rewrites its record as each step starts, then when it ends)
@@ -2466,7 +2604,6 @@ async function showReview(items, title, at, opp, qx, recs, bg, open) {
   if (qx && qx.onStep) { try { qx.onStep(RV_PRE[1]); } catch (e) { /* the run is gone */ } }
   hiddenTimers(f.contentWindow);
   if (HELD_ON) { try { if (f.contentWindow.fetch !== heldFetch) f.contentWindow.fetch = heldFetch; } catch (e) { /* its own fetch */ } }
-  const th = document.documentElement.getAttribute('data-theme'); if (th) d.documentElement.setAttribute('data-theme', th);
   if (!bg && !qx && window.BQ && BQ.ibFrame) BQ.ibFrame(rv);      // (opened from the list of explanations: "‹ Return to ..." over it)
   if (pos && !bg) f.contentWindow.focus();       // (its keys: the desktop analyzer's)
 }
@@ -2573,7 +2710,7 @@ function renderMenu() {
   }
   h += '</section><section>';
   h += `<h4>Play</h4><div class="tograw">${tog('autoBear', 'Auto-bearoff (no contact: take off 2, or 4 on doubles)')}${tog('autoRoll', 'Roll for me when I can\'t double (Open Sage owns the cube)')}${tog('autoForced', 'Play forced moves for me')}${tog('autoDone', 'Finish the turn without Done')}</div>`;
-  h += `<h4>Board</h4><div class="tograw">${tog('pips', 'Pip counts')}${tog('swapColour', 'Swap colours')}${tog('mirror', 'Home board on the left')}</div>${seg('speed', [['normal', 'Normal'], ['fast', 'Fast'], ['off', 'No animation']])}`;
+  h += `<h4>Board</h4><div class="tograw">${tog('pips', 'Pip counts')}${tog('swapColour', 'Swap colours')}${tog('mirror', 'Home board on the left')}</div>${seg('speed', [['normal', 'Normal'], ['fast', 'Fast'], ['off', 'No animation']])}${SCHEME.html('<h4>Colours</h4>')}`;
   if (TARGET === 'pwa') { const nU = toSend(); h += `<h4>Games for the tile</h4><div class="row">${btn(`Games for the tile (${S.saved.length})`, 'openMenu(\'saved\')')}</div>${nU ? `<div class="row" style="margin-top:6px">${sendLink(sendLabel())}</div>` : ''}`; }
   else h += `<h4>Full reviews</h4>${btn(`Full reviews (${S.saved.length})`, 'openMenu(\'saved\')')}`;
   if (TARGET === 'tile') h += `<h4>Progress</h4><div class="row ibhome">${btn('Progress', 'PG.open()')}${btn('Blunder Quiz', 'BQ.open()', '', !!(gm && gm.phase !== 'over' && (gm.onRoll !== 'me' || busy)))}${ibBtn('home')}</div>${window.BQ && BQ.pushRow ? BQ.pushRow() : ''}<h4>Positions</h4><div class="row">${btn('Analyze a position', 'openPositions()')}</div><div class="row" style="margin-top:6px">${btn('Play from position', 'closeMenu(); pfSetup()')}</div>`;
@@ -2686,7 +2823,7 @@ function watchReviews() {
   if (!CAP.db || watchReviews.on) return; watchReviews.on = true;
   try {
     CAP.db.collection('games').onSnapshot((snap) => {
-      let changed = false;
+      let changed = false; startSee('games', snap);
       for (const d of snap.docs) {
         if (S.removed.some((r) => r.id === d.id)) continue;                 // removed here (S4, item 2): not brought back
         const x = d.data() || {}, e = S.saved.find((s) => s.id === d.id);
@@ -2977,7 +3114,7 @@ function boot() {
   new ResizeObserver(() => drawBoard()).observe($('boardWrap'));
   window.addEventListener('online', () => { flushQueue(); renderAll(); });
   window.addEventListener('offline', () => renderAll());
-  renderAll();
+  renderAll(); startSee('screen');
   const lk = linkId(), first = lk && dbP ? BQ.ibLinkFirst(lk, dbP.then((x) => (CAP.db = x))) : null, then = (f) => (first ? first.then(f) : f());
   loadBook(); then(loadEngine); setupPwa();
   setInterval(holdTick, 500);                       // (S4, G1) the hold of Progress's work during a game
@@ -2992,7 +3129,7 @@ function boot() {
   window.addEventListener('hashchange', route); route();
   if (TARGET === 'pwa' && toSend()) prepareBundle();
   if (TARGET === 'tile' && window.claude && typeof window.claude.use === 'function') {
-    dbP.then((x) => { CAP.db = x; if (x) then(() => { flushQueue(); watchReviews(); if (window.PG) PG.setDb(x); if (window.BQ) BQ.setDb(x); }); }).catch(() => {});
+    dbP.then((x) => { CAP.db = x; if (x) startSee('db'); if (x) then(() => { flushQueue(); watchReviews(); if (window.PG) PG.setDb(x); if (window.BQ) BQ.setDb(x); }); }).catch(() => {});
     window.claude.use('mcp').then((x) => { CAP.mcp = x; }).catch(() => {});
     window.claude.use('downloads').then((x) => { CAP.dl = x; }).catch(() => {});
     // the room: who has the tile open right now, so the rollouts go to the fastest copy (PG)
