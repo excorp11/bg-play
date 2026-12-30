@@ -158,7 +158,7 @@
   // games to a computer, with one open, queues the game then; the results still missing are the computer's to work out.
   function gameOver(gm, M0, early) {
     const M = M0 || S.match;                         // the game's own match (a new one may have started since)
-    if (early && !(TARGET === 'tile' && window.BQ && BQ.ejCan && BQ.ejCan())) return;
+    if (early && !(TARGET === 'tile' && window.BQ && BQ.route && BQ.route('score').to === 'job')) return;
     if (TARGET === 'pwa') return keepForTile(gm, M);
     const isMatch = gm.rules.type === 'match';
     if (isMatch && !M) return;
@@ -227,7 +227,7 @@
   const ej = () => (TARGET === 'tile' && window.BQ && BQ.ejOwn ? BQ : null);
   function give() {
     const B = ej(); if (!B) return;
-    const sends = B.ejSends(); let gone = false;
+    const sends = B.route('score').sends; let gone = false;
     for (const it of TR.q.slice()) {
       if (it.job) continue;
       let L; try { L = gamesOf(it); } catch (e) { continue; }                       // (kick says why and drops it)
@@ -388,33 +388,118 @@
       decs: mine.map(decRec).filter(Boolean) };
   }
 
+// ---- shared/rolls.js: the one rollout routine. Change it in shared/rolls.js only, then: python3 tools/build.py --write
+// Which plays of a decision are rolled out, with what settings, what the engine is asked, and what comes of a cube's four parts (the
+// user's design of 28 December 2026: docs/specs/2026-12-28-best-result-kept.md). It reads nothing of the page it is in: the plays, the
+// settings and the engine's answers are arguments. A setting's n and cubeN can be made smaller (tests).
+const ROLLOUT = (() => {
+  const NEAR = 0.08, FIRST = 8, MOST = 12, PARTS = 4, ENGINE_V = '2.1.20261122.2';
+  // The ladder, the weakest first. A result on a higher rung takes the place of one on a lower rung, for the whole decision: two rungs
+  // never stand in one ranking.
+  const quick = { preset: 1, n: 1296, cubeN: 1296, label: '1-ply, truncated at 5 moves, 1296 games', cubeLabel: '1-ply, truncated at 5 moves, 1296 games' };
+  const standard = { preset: 3, n: 360, cubeN: 432, label: '3-ply/2-ply, truncated at 7 moves, 360 games (≈ XG Roller++)', cubeLabel: '3-ply/2-ply, truncated at 7 moves, 432 games (≈ XG Roller++)' };
+  const LADDER = [quick, standard], rung = (preset) => LADDER.findIndex((P) => P.preset === preset);
+  // may a Medium or High rest on this result? Standard or better, and by this engine build (eng: the build a kept result names; none: made here)
+  const takes = (preset, eng) => rung(preset) >= rung(standard.preset) && (!eng || eng === ENGINE_V);
+  // What the engine is asked. A play: every play of the decision with the same seed, so that they all meet the same dice. A cube decision:
+  // four parts, each with dice of its own, whatever the number of workers (a computer with two used to make two parts, and so other dice).
+  const play = (post, P, g) => ({ cmd: 'rollPlay', post, preset: P.preset, n: P.n, seed: 1, g });
+  const partOf = (P) => Math.round(P.cubeN / PARTS / 36) * 36 || 36, cubeGames = (P) => PARTS * partOf(P);
+  const cube = (board, P, g) => Array.from({ length: PARTS }, (_, i) => ({ cmd: 'rollCube', board, preset: P.preset, n: partOf(P), seed: 1 + i * 7919, g }));
+  // The figures as they are kept (B2 of the design: whole numbers in the store): equities and chances to a millionth, a standard error to a
+  // hundred-thousandth. An engine's answer is rounded as it comes in, so what is worked out from it now and from what was kept is the same.
+  const six = (x) => Math.round(x * 1e6) / 1e6, five = (x) => Math.round(x * 1e5) / 1e5;
+  const got = (o) => ({ e: six(o.e), se: five(o.se || 0), p: (o.p || []).map(six) });
+  // A cube decision from its parts, as the engine gives one at a ply: the doubler's equities and chances, with the standard errors. A take
+  // worth less than nothing to the doubler is beavered where beavers are played (money, the cube not the other side's): equity_dt is then
+  // the beavered value.
+  function cubeOf(out, g) {
+    const mean = (f) => out.reduce((a, o) => a + f(o), 0) / out.length, se = (k) => Math.sqrt(out.reduce((a, o) => a + o[k] * o[k], 0)) / out.length;
+    const nd = six(mean((o) => o.nd)), dt = six(mean((o) => o.dt)), beaver = !g.a1 && !!g.bea && g.co !== 2 && dt < 0;
+    return { equity_nd: nd, equity_dt: beaver ? 2 * dt : dt, equity_dp: 1, is_beaver: beaver, probs: [0, 1, 2, 3, 4].map((i) => six(mean((o) => o.p[i]))), nd_se: five(se('nd_se')), dt_se: five(se('dt_se')) };
+  }
+  // The ranking: each play at its deepest level, its cost taken against the best play's value at that same level, the deeper level first.
+  // at(play, level): its value there, or null; top: the deepest level (4: plies only, 5: a rollout as well). Rows { p, lv, own, err, e }.
+  function order(plays, at, top) {
+    const L = Array.from({ length: top }, (_, i) => top - i), rows = plays.map((p) => { const lv = L.find((k) => at(p, k) != null) || 1; return { p, lv, own: at(p, lv) }; });
+    const deep = Math.max(...rows.map((x) => x.lv)), lead = rows.filter((x) => x.lv === deep).sort((a, b) => b.own - a.own)[0];
+    for (const x of rows) {          // (the best play need not have a value at every level: then the deepest one both have)
+      const k = at(lead.p, x.lv) != null ? x.lv : L.find((j) => at(lead.p, j) != null && at(x.p, j) != null);
+      x.err = at(lead.p, k) - at(x.p, k); x.e = lead.own - x.err;
+    }
+    return rows.sort((a, b) => b.lv - a.lv || a.err - b.err);
+  }
+  // Which plays. Both rules read a ranking, the best first, err: what each play costs. First round: from the ranking WITHOUT any rollout
+  // (so that a decision partly rolled out before leads to the same plays): the best one, those that have to be in (must: the play asked
+  // about, the play compared with it), and every other within NEAR; FIRST at most, but one that has to be in is never dropped for that.
+  function first(rows, must) {
+    const need = rows.filter((x, i) => !i || must(x)), near = rows.filter((x) => !need.includes(x) && x.err <= NEAR).slice(0, Math.max(0, FIRST - need.length));
+    return rows.filter((x) => need.includes(x) || near.includes(x));
+  }
+  // Second round: from the ranking with the first round's results: one not rolled out (rolled: is it?) that now lands within NEAR of the
+  // rolled-out best; MOST in all, n of them the first round's.
+  const second = (rows, rolled, n) => rows.filter((x) => !rolled(x) && x.err <= NEAR).slice(0, Math.max(0, MOST - n));
+  // ---- what is kept of a decision (the collection `rolls`; progress.js), small: '<play>|equity|error|its five chances; ...', the best first (a
+  // play another set of rolls added names it at the end); a cube 'no double|double/take|double/pass|beaver|error|error|the doubler's chances'
+  const kindOf = (preset) => (preset === quick.preset ? 'quick' : 'standard'), presetOf = (kind) => (kind === 'quick' ? quick.preset : standard.preset), millions = (L) => L.map((x) => Math.round(x * 1e6)).join(' ');
+  const packPlays = (rows, set) => rows.slice().sort((a, b) => b.e - a.e).map((r) => [r.n, Math.round(r.e * 1e6), Math.round((r.se || 0) * 1e5), millions(r.p || []), ...(r.s && r.s !== set ? [r.s] : [])].join('|')).join('; ');
+  const nums = (t) => (t ? String(t).split(' ').map((x) => +x / 1e6) : []);
+  const unpackPlays = (t, set) => String(t || '').split('; ').filter(Boolean).map((x) => { const [n, e, se, p, s] = x.split('|'); return { n, e: +e / 1e6, se: +se / 1e5, p: nums(p), s: s || set }; });
+  const packCube = (L) => [Math.round(L.equity_nd * 1e6), Math.round(L.equity_dt * 1e6), Math.round(L.equity_dp * 1e6), L.is_beaver ? 1 : 0, Math.round((L.nd_se || 0) * 1e5), Math.round((L.dt_se || 0) * 1e5), millions(L.probs || [])].join('|');
+  const unpackCube = (t) => { const [nd, dt, dp, bv, a, b, p] = String(t).split('|'); return { equity_nd: +nd / 1e6, equity_dt: +dt / 1e6, equity_dp: +dp / 1e6, is_beaver: bv === '1', probs: nums(p), nd_se: +a / 1e5, dt_se: +b / 1e5 }; };
+  // May set b's results stand in the place of a's for a decision? 'new': all of them (a better kind; the same kind by a newer engine build);
+  // 'add': the plays a lacks; '': no (Quick never touches Standard)
+  const older = (a, b) => { const x = String(a || '0').split('.').map(Number), y = String(b || '0').split('.').map(Number); for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); return false; };
+  const over = (a, b) => (!a ? 'new' : rung(presetOf(b.kind)) !== rung(presetOf(a.kind)) ? (rung(presetOf(b.kind)) > rung(presetOf(a.kind)) ? 'new' : '') : older(a.engine, b.engine) ? 'new' : a.engine === b.engine ? 'add' : '');
+  // The engine builds before 2.1.20261122.2 rolled two things out wrongly in a match (FIXED names the first that does not): every cube decision
+  // (its result was in match-winning chances, read as equities), and whatever stands at such a score: a gammon with the cube as it stands
+  // wins the match for a side and a single game does not (the wrong dice luck was taken off); a cube decision, with the cube turned as well.
+  // a1, a2: the points each side needs; v: the cube
+  const FIXED = '2.1.20261122.2', luck = (a1, a2, v, cube) => a1 > 0 && a2 > 0 && (cube ? [v, 2 * v] : [v]).some((w) => [a1, a2].some((a) => w < a && a <= 2 * w));
+  return { quick, standard, got, kindOf, presetOf, packPlays, unpackPlays, packCube, unpackCube, over, older, FIXED, luck, takes, play, cube, cubeGames, cubeOf, order, first, second, ENGINE_V };
+})();
+// ---- end of shared/rolls.js
   // ------------------------------------------------------------- rollout level (the user's request, 2026-11-28)
   // Your decisions only. Once a game has its 4-ply record, the decisions where a rollout can change the cost (your play
-  // wasn't the 4-ply best, or another play came within 0.08; every counted cube decision) are rolled out: your play, the
-  // best and every play within 0.08 at truncated3 (360 games each, about XG Roller++; one seed for all, so the plays meet
-  // the same dice), a cube decision in 4 parts of 108 games. Turns 1-2 keep the XG book (XG's own rollouts), races and
-  // bear-offs 4-ply. When a game is done, its record takes the rolled-out costs (the 4-ply cost stays as c4, not shown) and
+  // wasn't the 4-ply best, or another play came within 0.08; every counted cube decision) are rolled out by the one routine
+  // (ROLLOUT above; 29 December 2026: the plays of its two rounds, 12 at most, where it was one round of 6). Turns 1-2 keep the
+  // XG book (XG's own rollouts), races and bear-offs 4-ply. When a game is done, every result is kept in rolls/<its record's id>
+  // (RL below), then its record takes the rolled-out costs (the 4-ply cost stays as c4, not shown) and
   // lvl 'ro'; until then Progress shows its 4-ply figures. Newest games first, while the tile is open (with it open on more
   // than one device, on the fastest: see DV); a game cut short carries on from its last decision (kept in the browser).
-  const RO = { busy: false, cur: null, left: 0, jobs: 0, n: +window.BGP_RO_N || 360, cubeN: +window.BGP_RO_CUBEN || 432, preset: 3, cache: {} };   // (tests set fewer games)
-  const RO_KEY = 'bgplay-ro', WIDE = 0.08, RO_MAX = 6, NOCONTACT = new Set(['race', 'bearoff']);
+  const RO = { busy: false, cur: null, left: 0, jobs: 0, n: +window.BGP_RO_N || 360, cubeN: +window.BGP_RO_CUBEN || 432, cache: {} };   // (tests set fewer games)
+  const roP = () => ({ ...ROLLOUT.standard, n: RO.n, cubeN: RO.cubeN });
+  const RO_KEY = 'bgplay-ro', WIDE = 0.08, NOCONTACT = new Set(['race', 'bearoff']);
   try { RO.cache = JSON.parse(localStorage.getItem(RO_KEY) || '{}') || {}; } catch (e) { RO.cache = {}; }
   const roSave = () => { try { localStorage.setItem(RO_KEY, JSON.stringify(RO.cache)); } catch (e) { saveWarn(e); } };   // redone next time; one warning a visit (S4)
   const roWants = (d) => !!(d.n && d.t > 2 && !NOCONTACT.has(d.pt) && (d.k !== 'M' || d.c >= 0.0005 || (d.g != null && d.g < WIDE)));
   const roPending = (r) => !!(r && r.v === V && r.lvl !== 'ro' && r.ev && Array.isArray(r.decs));
   const roList = () => [...TR.docs.values()].filter(roPending).sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+  // (29 December 2026) What the engine's builds before ROLLOUT.FIXED rolled out wrongly in a match is rolled out again, once, by itself: every
+  // cube decision, and the plays at the scores the fault shows at, also where a full review's cost stands (its rollout had the same fault;
+  // a cube decision away from those scores keeps the review's cost, and gets its own back into cd and eq). After the games that wait, and
+  // never by a phone. Of a record: the decisions to do. The record's ro names the engine build from then on.
+  function rdOf(r) {
+    if (!r || r.v !== V || r.type !== 'match' || r.lvl !== 'ro' || !r.ev || !Array.isArray(r.decs) || !ROLLOUT.older((r.ro && r.ro.eng) || '0', ROLLOUT.FIXED)) return [];
+    return r.decs.filter((d) => {
+      const f = String(d.x || '').replace(/^XGID=/, '').split(':'), len = +f[8] || 0, cube = d.k !== 'M', bad = ROLLOUT.luck(len - (+f[5] || 0), len - (+f[6] || 0), 2 ** (+f[1] || 0), cube);
+      return d.t > 2 && !NOCONTACT.has(d.pt) && (cube ? !!d.ro || (d.cd != null && bad) : bad && (!!d.ro || d.cd != null));
+    });
+  }
+  const rdList = () => (DV.mob || gameActive() ? [] : [...TR.docs.values()].filter((r) => rdOf(r).length).sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0)));
+  const roTodo = () => { const L = roList(); return L.length ? L : rdList(); };
   async function roKick() {
     if (TARGET !== 'tile' || RO.busy || TR.busy || qHere() || !TR.loaded || ENG.state !== 'ready' || !ENG.pool || RO.off || window.BGP_NO_ROLLOUT || holdWork()) return;
     dvPeers();                                           // (2026-12-01, evening) the records' word is fresh, as the room's
     if (!dvMine()) return;                               // another copy of the tile does them (see DV below)
-    let list = roList(); if (!list.length) return;
+    let list = roTodo(); if (!list.length) return;
     RO.busy = true; RO.yield = false; RO.left = list.length; RO.passAt = Date.now(); dvExtra(); dvTook(); paint(); dsWant();
     try {
       while (list.length && ENG.state === 'ready' && ENG.pool && !qHere() && !RO.yield) {
         // (2026-12-02: a phone back from 21 minutes in the background began rolling out a game the computer had finished
         // meanwhile, on what it knew from before) the record is read again first: a copy whose listener is late (hidden, or
         // just awake) may hold a game another copy has rolled out since, or one that is gone
-        if (!(await roFresh(list[0]))) { list = roList(); RO.left = list.length; paint(); continue; }
+        if (!(await roFresh(list[0]))) { list = roTodo(); RO.left = list.length; paint(); continue; }
         RO.cur = { id: list[0].id, done: 0, n: 0 }; RO.gameAt = Date.now(); paint(); dsWant();   // the record shows the game soon (the claim)
         // (2026-12-01, evening) what the pass does, for the record's ro: the pool's jobs and their own ms, the threads, on
         // screen or not (a pass in a window hidden for long seemed 5 times slower while the short speed test was not)
@@ -427,7 +512,7 @@
         // (2026-12-02: the last pass alone was overwritten by the next game before it could be read) the last three, in words
         DS.roH = (DS.roH || []).concat(`${DS.ro.n}d ${DS.ro.s}s ${DS.ro.v} ${iso().slice(11, 16)}`).slice(-3);
         DS.roN++; DS.roLast = iso(); DS.roSecs = Math.round((Date.now() - RO.gameAt) / 1000); dsWant();   // for the status record
-        list = roList(); RO.left = list.length; paint();
+        list = roTodo(); RO.left = list.length; paint();
       }
     } finally { RO.busy = false; RO.cur = null; RO.yield = false; RO.last = Date.now(); paint(); dsWant(); }
   }
@@ -438,7 +523,7 @@
     try {
       const d = await TR.db.doc('progress/' + r.id).get(), x = d && d.exists !== false && typeof d.data === 'function' ? d.data() : null;
       if (!x) { if (d && d.exists === false) { TR.docs.delete(r.id); if (window.BQ) BQ.refresh(); return false; } return true; }
-      if (x.v === V && !roPending(x)) { TR.docs.set(r.id, x); if (window.BQ) BQ.refresh(); return false; }
+      if (x.v === V && !roPending(x) && !rdOf(x).length) { TR.docs.set(r.id, x); if (window.BQ) BQ.refresh(); return false; }
       return true;
     } catch (e) { return true; }
   }
@@ -453,15 +538,18 @@
   // unknown): the count is kept for every job, and the beat and the other callers send it as before.
   const PR_EVERY = +window.BGP_PR_EVERY || 5000;
   const roJob = (pr) => pr.then((x) => { RO.jobs++; RO.jobAt = Date.now(); if (RO.jobAt - (RO.prAt || 0) >= PR_EVERY) { RO.prAt = RO.jobAt; RO.prSends = (RO.prSends || 0) + 1; dvPresence(); } return x; });
+  // your decisions of a record, as analyzeDecision takes them
+  function roMine(r) {
+    const ev = typeof r.ev.events === 'string' ? JSON.parse(r.ev.events) : r.ev.events;
+    return decisionsOf(R.replayGames({ games: [{ n: r.ev.n || 1, score: r.ev.score, crawford: !!r.ev.crawford, events: ev }] }, r.rules, { botNoDoubles: true })[0]);
+  }
   async function roRecord(r) {
-    const want = r.decs.filter(roWants), done = RO.cache[r.id] || (RO.cache[r.id] = {}), now = () => new Date().toISOString();
+    const again = r.lvl === 'ro', want = again ? rdOf(r) : r.decs.filter(roWants), done = RO.cache[r.id] || (RO.cache[r.id] = {}), now = () => new Date().toISOString();
     let mine = [];
     if (want.length) {
-      try {
-        const ev = typeof r.ev.events === 'string' ? JSON.parse(r.ev.events) : r.ev.events;
-        mine = decisionsOf(R.replayGames({ games: [{ n: r.ev.n || 1, score: r.ev.score, crawford: !!r.ev.crawford, events: ev }] }, r.rules, { botNoDoubles: true })[0]);
-      } catch (e) { delete RO.cache[r.id]; roSave(); return { ...r, lvl: 'ro', ro: { at: now(), n: 0, err: String(e.message || e).slice(0, 120) } }; }
+      try { mine = roMine(r); } catch (e) { delete RO.cache[r.id]; roSave(); return { ...r, lvl: 'ro', ro: { ...(again ? r.ro : {}), at: now(), n: 0, eng: ROLLOUT.ENGINE_V, err: String(e.message || e).slice(0, 120) } }; }
     }
+    const had = want.length ? (await rlRead(r.id, true)) || {} : {};          // (a High can have rolled a decision out before this game's turn came)
     RO.cur.n = want.length; RO.cur.done = want.filter((x) => done[x.t + ':' + x.k]).length; paint();
     // A decision has 2-6 rollouts, so a copy with more workers (a computer, see dvExtra) works on a few at once: about
     // one decision per 3 rollouts it may run. The engine stopping (a review opened) or another copy taking over (RO.yield)
@@ -475,41 +563,180 @@
       if (d) { try { res = d.k === 'M' ? await roPlay(d) : await roCube(d); } catch (e) { if (stopped(e)) { halt = true; return; } res = 'keep'; } }
       if (!res) { if (!ENG.pool || ENG.state !== 'ready') { halt = true; return; } res = 'keep'; }
       let o = null;
-      if (res !== 'keep') { d.res = res; o = decRec(d); }
-      done[key] = o ? { ...o, n: 1, ...(old.w ? { w: old.w } : {}), c4: old.c, ro: 1 } : { ...old };   // a decision that can't be rolled out keeps 4-ply
+      if (res !== 'keep') { d.res = d.k === 'M' ? rlMore(d, res, rlOf(had, old.t + d.k)) : res; o = decRec(d); }
+      done[key] = o ? { ...o, n: 1, ...(old.w ? { w: old.w } : {}), c4: old.c4 != null ? old.c4 : old.c, ro: 1, all: res.all } : { ...old };   // a decision that can't be rolled out keeps 4-ply (all: the whole result, for `rolls`)
       roSave(); RO.cur.done++; paint();
     };
     await Promise.all(Array.from({ length: Math.min(lanes, todo.length) }, async () => { while (todo.length && !halt && !RO.yield) await one(todo.shift()); }));
     if (halt || RO.yield || want.some((x) => !done[x.t + ':' + x.k])) return null;
-    if ((TR.docs.get(r.id) || {}).rv) { delete RO.cache[r.id]; roSave(); return null; }     // the review's costs came meanwhile: they stay
-    const decs = r.decs.map((x) => done[x.t + ':' + x.k] || x);
-    delete RO.cache[r.id]; roSave();
-    return { ...r, decs, you: sumsRec(decs), lvl: 'ro', ro: { at: now(), n: want.length, games: RO.n, cube: RO.cubeN } };
+    const adds = [], ofK = (x) => done[x.t + ':' + x.k], lean = ({ all, ...x }) => x;
+    for (const x of want) { const o = ofK(x); if (o && o.all) adds.push({ key: x.t + x.k, ...(x.k === 'M' ? { rows: ROLLOUT.unpackPlays(o.all) } : { L: ROLLOUT.unpackCube(o.all) }) }); }
+    const now1 = TR.docs.get(r.id) || r, rv = !!now1.rv; let moved = 0; const said = [];
+    // the results first, so that whoever finds the record rolled out finds them (n: how many decisions; all: every one of the record's)
+    const keep = (decs) => rlAdd(r.id, adds, rlMeta('standard', 'tracking'), (D) => { const L = decs.filter((x) => x.ro); return L.every((x) => D[x.t + x.k]) ? { all: 1, n: L.length } : { n: L.filter((x) => D[x.t + x.k]).length }; });
+    if (!again) {
+      if (rv) { delete RO.cache[r.id]; roSave(); return null; }     // the review's costs came meanwhile: they stay
+      const decs = r.decs.map((x) => (ofK(x) ? lean(ofK(x)) : x)); await keep(decs);
+      delete RO.cache[r.id]; roSave();
+      return { ...r, decs, you: sumsRec(decs), lvl: 'ro', ro: { at: now(), n: want.length, games: RO.n, cube: RO.cubeN, eng: ROLLOUT.ENGINE_V } };
+    }
+    const decs = now1.decs.map((x) => {
+      const o0 = want.some((w) => w.t === x.t && w.k === x.k) && ofK(x), o = o0 && lean(o0); if (!o || !o0.all) return x;
+      const f = String(x.x).replace(/^XGID=/, '').split(':'), len = +f[8] || 0, own = x.cd != null && x.k !== 'M' && !ROLLOUT.luck(len - (+f[5] || 0), len - (+f[6] || 0), 2 ** (+f[1] || 0), true);
+      if (own) return { ...x, cd: o.c, ...(x.eq || o.eq ? { eq: o.eq || x.eq } : {}) };          // the review's cost stays
+      if (Math.abs(o.c - x.c) >= 0.010) { moved++; said.push(`${x.t}${x.k} ${x.c.toFixed(3)}>${o.c.toFixed(3)}`); }
+      return { ...o, n: x.n, ...(x.w ? { w: x.w } : {}), c4: x.c4 != null ? x.c4 : o.c4 };
+    });
+    await keep(decs); delete RO.cache[r.id]; roSave(); rdSay(want.length, moved, said);
+    return { ...now1, decs, you: sumsRec(decs), ro: { ...(now1.ro || {}), eng: ROLLOUT.ENGINE_V, redo: { at: now(), n: want.length, moved } } };
   }
-  // A checker play: the 4-ply ranking again (the record keeps only the costs), then the plays that matter rolled out.
+  // what was done again, in a few words for the device's status record (kept in the browser: it is read some time later)
+  const RD_KEY = 'bgplay-redo';
+  function rdSay(n, moved, said) {
+    let x = { g: 0, n: 0, m: 0, l: [] }; try { x = JSON.parse(localStorage.getItem(RD_KEY) || 'null') || x; } catch (e) { /* from nothing */ }
+    x = { g: x.g + 1, n: x.n + n, m: x.m + moved, l: x.l.concat(said).slice(-12) }; try { localStorage.setItem(RD_KEY, JSON.stringify(x)); } catch (e) { /* storage off */ } RO.redo = x; dsWant();
+  }
+  const rdStr = () => { let x = RO.redo; if (x === undefined) { try { x = JSON.parse(localStorage.getItem(RD_KEY) || 'null'); } catch (e) { x = null; } RO.redo = x; } return x ? `${x.g}g ${x.n}d, ${x.m} moved 0.010 or more${x.l.length ? ': ' + x.l.join(', ') : ''}`.slice(0, 260) : null; };
+  // A checker play: the 4-ply ranking again (the record keeps only the costs), then the plays of the two rounds rolled out, the play
+  // made always in. all: the whole result, packed.
   async function roPlay(d) {
     const rk = await moveRank(d, 'ro');
     if (!rk || rk.plays.length < 2) return null;
-    const top = rk.top, best = top[0], at3 = rk.plays.filter((p) => p.e[3] != null).sort((a, b) => b.e[3] - a.e[3]), pick = [];
-    const add = (p) => { if (p && !pick.includes(p)) pick.push(p); };
-    add(best); add(rk.plays.find((p) => R.same(p.b, d.after)));
-    for (const p of top) if (best.e[rk.depth] - p.e[rk.depth] <= WIDE && pick.length < RO_MAX) add(p);
-    for (const p of at3) if (at3[0].e[3] - p.e[3] <= WIDE && pick.length < RO_MAX) add(p);
-    const out = await Promise.all(pick.map((p) => roJob(job({ cmd: 'rollPlay', post: p.b, preset: RO.preset, n: RO.n, seed: 1, g: d.g }, 'ro'))));
-    const rows = pick.map((p, i) => ({ b: p.b, e: out[i].e, se: out[i].se, name: R.notation(d.board, p.b, d.dice[0], d.dice[1]) })).sort((a, b) => b.e - a.e);
-    const played = rows.find((x) => R.same(x.b, d.after));
-    return { cost: Math.max(0, rows[0].e - played.e), counted: true, best: rows[0].name, bestB: rows[0].b, src: 'rollout', cands: rows, playedE: played.e, n: rk.plays.length, ply: 'ro' };
+    const P = roP(), ro = new Map(), at = (p, k) => (k === 5 ? (ro.has(p) ? ro.get(p).e : null) : p.e[k] == null ? null : p.e[k]);
+    const roll = async (L) => { const out = await Promise.all(L.map((x) => roJob(job(ROLLOUT.play(x.p.b, P, d.g), 'ro')))); L.forEach((x, i) => ro.set(x.p, ROLLOUT.got(out[i]))); };
+    const one = ROLLOUT.first(ROLLOUT.order(rk.plays, at, 4), (x) => R.same(x.p.b, d.after)); await roll(one);
+    await roll(ROLLOUT.second(ROLLOUT.order(rk.plays, at, 5), (x) => ro.has(x.p), one.length));
+    return playRes(d, [...ro].map(([p, x]) => ({ b: p.b, name: R.notation(d.board, p.b, d.dice[0], d.dice[1]), ...x })), rk.plays.length);
+  }
+  // a play's result from its rolled-out plays [{ b, name, e, se, p }]; null when yours is not among them
+  function playRes(d, L, n) {
+    const rows = L.slice().sort((a, b) => b.e - a.e), played = rows.find((x) => x.b && R.same(x.b, d.after)); if (!played) return null;
+    return { cost: Math.max(0, rows[0].e - played.e), counted: true, best: rows[0].name, bestB: rows[0].b, src: 'rollout', cands: rows, playedE: played.e, n, ply: 'ro', all: ROLLOUT.packPlays(rows.map((x) => ({ n: x.name, e: x.e, se: x.se, p: x.p }))) };
   }
   // A cube decision (the doubler's board, as at 4-ply): no double and double/take rolled out; double/pass is +1.
   async function roCube(d) {
-    const parts = 4, per = Math.max(36, Math.round(RO.cubeN / parts / 36) * 36);
-    const out = await Promise.all(Array.from({ length: parts }, (_, i) => roJob(job({ cmd: 'rollCube', board: d.board, preset: RO.preset, n: per, seed: 1 + i * 7919, g: d.g }, 'ro'))));
-    const mean = (k) => out.reduce((a, o) => a + o[k], 0) / out.length, nd = mean('nd'), dt = mean('dt');
-    const probs = [0, 1, 2, 3, 4].map((i) => out.reduce((a, o) => a + o.p[i], 0) / out.length);
-    const beav = !d.g.a1 && !!d.g.bea && d.g.co !== 2 && dt < 0;          // as the analyzer: a beaver doubles the take's value
-    const res = cubeRes(d, { equity_nd: nd, equity_dt: beav ? 2 * dt : dt, equity_dp: 1, is_beaver: beav, probs }, 'ro');
-    res.counted = true; res.why = '';                       // counted at 4-ply, so it stays counted
+    return roCubeRes(d, ROLLOUT.cubeOf(await Promise.all(ROLLOUT.cube(d.board, roP(), d.g).map((m) => roJob(job(m, 'ro')))), d.g));
+  }
+  function roCubeRes(d, L) {
+    const res = cubeRes(d, L, 'ro');
+    res.counted = true; res.why = ''; res.all = ROLLOUT.packCube(L);                       // counted at 4-ply, so it stays counted
     return res;
+  }
+  // ------------------------------------------------------------- the rollouts kept (29 December 2026: docs/specs/2026-12-28-best-result-kept.md)
+  // Every result of a rollout of a game's decision, in a document of its own, rolls/<the record's id> { v 1, id, at, all, n, sets
+  // { <a>: { kind, games, cube, parts, cut, ply, seed, engine, dev, name, by, at } }, d { <turn and kind>: { s, p } or { s, c } } }: written by the
+  // tracking above ('a') before the record says 'ro', and by whatever rolls a decision out later: a Medium or High, "Roll out" by hand.
+  // Nothing listens to it and nothing reads it at the start. A decision's key: 41M, 12R, 12D, 17T, 17P, 17B, with 'o' in front for the
+  // opponent's. This is the one door to it: rlRead, rlGive, rlAdd (PG.rolls).
+  // A write is a change of the decisions it is about and no more, so two devices that add to one document lose nothing. One that fails is
+  // kept in this browser (RL.out) and sent again when the database answers; what this copy knows (RL.m) has it at once.
+  const RL_KEY = 'bgplay-rolls', RL_WAIT = +window.BGP_RL_WAIT || 5000, RL = { m: new Map(), p: new Map(), out: {}, line: Promise.resolve(), n: { get: 0, put: 0 } };
+  try { RL.out = JSON.parse(localStorage.getItem(RL_KEY) || '{}') || {}; } catch (e) { RL.out = {}; }
+  const rlSave = () => { try { localStorage.setItem(RL_KEY, JSON.stringify(RL.out)); } catch (e) { saveWarn(e); } };
+  const rlNo = (e) => !!e && (e.code === 'invalid_argument' || e.code === 'not_found'), rlLater = (f, ms) => (window.BGP_later ? BGP_later(f, ms) : setTimeout(f, ms));
+  // a document with a change put into it (a decision's entry is replaced whole)
+  function rlMerge(D, id, x) { const o = D || { v: 1, id }; return { ...o, ...x, sets: { ...o.sets, ...x.sets }, d: { ...o.d, ...x.d } }; }
+  const rlPlain = (x) => JSON.parse(JSON.stringify(x));
+  async function rlGet(id) {          // { ok, d }: the store's own word
+    RL.n.get++; const a = await TR.db.doc('rolls/' + id).get(), x = a && a.exists !== false && typeof a.data === 'function' ? a.data() : null;
+    return { ok: !(a && a.metadata && a.metadata.fromCache === true), d: x && x.v === 1 ? rlPlain(x) : null };
+  }
+  // A record's document: kept for the visit; fresh: read again. No answer in RL_WAIT, no database, none there: null, and all goes on without
+  async function rlRead(id, fresh) {
+    if (!id || TARGET !== 'tile' || (!fresh && RL.m.has(id))) return RL.m.get(id) || null;
+    if (!TR.db) return RL.out[id] ? rlMerge(null, id, RL.out[id]) : RL.m.get(id) || null;
+    if (fresh || !RL.p.has(id)) {
+      const p = rlGet(id).then((a) => { if (a.d || a.ok) RL.m.set(id, RL.out[id] ? rlMerge(a.d, id, RL.out[id]) : a.d); }, () => {}).then(() => { if (RL.p.get(id) === p) RL.p.delete(id); });
+      RL.p.set(id, p);
+    }
+    let w = 0; await Promise.race([RL.p.get(id), new Promise((r) => { w = rlLater(r, RL_WAIT); })]); (window.BGP_later ? BGP_later.clear : clearTimeout)(w); return RL.m.get(id) || null;
+  }
+  async function rlStore(id, x) {
+    if (!TR.db) throw new Error('no database');
+    const D = TR.db.doc('rolls/' + id); RL.n.put++;
+    for (let n = 0; ; n++) {
+      if (typeof D.update === 'function') try { await D.update(x); return; } catch (e) { if (!rlNo(e) || n >= 5) throw e; }
+      // none yet: made by one device alone (the lease); another then finds it there
+      const holder = `${DS.id}:rolls`; let got = null, lease = typeof D.acquire === 'function';
+      if (lease) try { got = await D.acquire({ holder, ttlMs: 10000 }); } catch (e) { if (!e || e.code !== 'capability_removed') throw e; lease = false; }
+      if (lease && !(got && got.acquired)) { if (n >= 5) throw new Error('another device was at it'); await new Promise((r) => rlLater(r, 1500)); continue; }
+      const a = await rlGet(id); if (!a.ok) throw Object.assign(new Error('the database did not answer'), { code: 'unavailable' });
+      if (a.d && typeof D.update === 'function') continue;
+      await D.set(rlPlain(rlMerge(a.d, id, x))); if (lease) Promise.resolve().then(() => D.acquire({ holder, ttlMs: 1000 })).catch(() => {}); return;
+    }
+  }
+  function rlPut(id, x0) {
+    const x = rlPlain(x0); RL.m.set(id, rlMerge(RL.m.get(id), id, x));
+    return (RL.line = RL.line.then(() => rlStore(id, x)).then(() => true, () => { RL.out[id] = RL.out[id] ? rlMerge(RL.out[id], id, x) : x; rlSave(); return false; }));
+  }
+  function rlFlush() {
+    for (const id of Object.keys(RL.out)) RL.line = RL.line.then(async () => { const x = RL.out[id]; if (!x || !TR.db) return; const { v, id: i, ...c } = x; await rlStore(id, c); if (RL.out[id] === x) { delete RL.out[id]; rlSave(); } }).catch(() => {});
+  }
+  const RL_CUT = { quick: { cut: 5, ply: '1' }, standard: { cut: 7, ply: '3, then 2 after two half-rolls' } };
+  const rlMeta = (kind, by, o = {}) => { const P = kind === 'quick' ? ROLLOUT.quick : roP(); return { kind, games: P.n, cube: ROLLOUT.cubeGames(P), parts: 4, ...RL_CUT[kind], seed: 1, engine: ROLLOUT.ENGINE_V, dev: DS.id, name: String(o.name || DV.name || ''), by, at: new Date().toISOString() }; };
+  // a decision's kept set: { kind, engine, by, name, at, games, rows [{ n, e, se, p, s }] } or { ..., L }
+  function rlOf(D, key) {
+    const x = D && D.d && D.d[key], m = x && D.sets && D.sets[x.s]; if (!m) return null;
+    return { kind: m.kind, engine: m.engine, by: m.by, name: m.name, at: m.at, games: x.c ? m.cube : m.games, ...(x.c ? { L: ROLLOUT.unpackCube(x.c) } : { rows: ROLLOUT.unpackPlays(x.p, x.s) }) };
+  }
+  // Sets given to a document by the ladder (ROLLOUT.over); list: [{ key, rows } or { key, L }], fin(d): what else is written once the
+  // decisions are known. -> the keys that were taken
+  async function rlAdd(id, list, meta, fin) {
+    if (!list.length && !fin) return [];
+    const D = (await rlRead(id, true)) || {}, sets = D.sets || {}, sid = meta.by === 'tracking' && !sets.a ? 'a' : 'b' + Math.random().toString(36).slice(2, 6).padEnd(4, '0'), out = {};
+    for (const { key, rows, L } of list) {
+      const x = (D.d || {})[key], how = ROLLOUT.over(x && sets[x.s], meta); if (!how) continue;
+      if (how === 'new') { out[key] = L ? { s: sid, c: ROLLOUT.packCube(L) } : { s: sid, p: ROLLOUT.packPlays(rows) }; continue; }
+      if (L || !x.p) continue; const have = ROLLOUT.unpackPlays(x.p, x.s), more = rows.filter((r) => !have.some((h) => h.n === r.n));
+      if (more.length) out[key] = { s: x.s, p: ROLLOUT.packPlays([...have, ...more.map((r) => ({ ...r, s: sid }))], x.s) };
+    }
+    const keys = Object.keys(out), f = fin ? fin({ ...D.d, ...out }) : {}; if (!keys.length && !Object.keys(f).some((k) => D[k] !== f[k])) return [];
+    await rlPut(id, { at: meta.at, ...f, sets: keys.length ? { [sid]: meta } : {}, d: out }); return keys;
+  }
+  // The board after a play, from its name as BG Play writes it (his 34 kept names agreed with the page's); null: not found by it
+  function rlAfter(board, dice, name) {
+    const flat = (s) => String(s).toLowerCase().replace(/\*/g, '').split(/\s+/).flatMap((t) => { const m = /^(.*?)\((\d)\)$/.exec(t); return m ? Array(+m[2]).fill(m[1]) : [t]; }).sort().join(' ');
+    let near = null; for (const e of R.legalPlays(board, dice[0], dice[1]).plays.values()) { const n = R.notation(board, e.board, dice[0], dice[1]); if (n === name) return e.board; if (!near && flat(n) === flat(name)) near = e.board; }
+    return near;
+  }
+  // tracking's result with the plays another rollout of this decision had beside its own (the same kind, the same engine build)
+  function rlMore(d, res, k) {
+    if (!k || !k.rows || k.kind !== 'standard' || k.engine !== ROLLOUT.ENGINE_V || k.rows.every((x) => res.cands.some((c) => c.name === x.n))) return res;
+    const L = k.rows.filter((x) => !res.cands.some((c) => c.name === x.n)).map((x) => ({ name: x.n, b: rlAfter(d.board, d.dice, x.n), e: x.e, se: x.se, p: x.p })).filter((x) => x.b);
+    return playRes(d, res.cands.concat(L), res.n) || res;
+  }
+  // ---- for the review page, the quiz and the jobs. it: a review's item (its board, dice and side); view 'cube': the cube before a roll
+  const rlKey = (it, view) => { const m = /:(\d+):([MRDTPB])$/.exec(it.id) || /-(\d+)([MRDTPB])$/.exec(it.id);          // (a review's '1:41:M', the quiz's 'quiz:p-<record>-41M')
+    return m ? (it.who === 'bot' && 'MR'.includes(m[2]) ? 'o' : '') + m[1] + (view === 'cube' ? 'R' : m[2]) : ''; };
+  const rlHas = (rec) => !!rec && TARGET === 'tile' && !/^pf/.test(rec);          // (a round of Play From Position has no record: its rollouts are kept in `pos`)
+  // what is kept of a decision, in the shape the review page has for what was rolled out (rvRoNow), plays with the board after them
+  async function rlGive(rec, it, view, fresh) {
+    if (!rlHas(rec)) return null; const k = rlOf(await rlRead(rec, fresh), rlKey(it, view)); if (!k) return null;
+    const P = k.kind === 'quick' ? ROLLOUT.quick : ROLLOUT.standard, eng = k.engine === ROLLOUT.ENGINE_V ? {} : { eng: k.engine }, o = { kind: k.kind, engine: k.engine, by: k.by, name: k.name, at: k.at, games: k.games };
+    if (k.L) { const L = k.L; return { ...o, ro: { label: `${P.cubeLabel.replace(/\d+ games/, `${k.games} games`)} · ±${Math.max(L.nd_se, L.dt_se).toFixed(3)}`, preset: P.preset, ...eng, L: [L.equity_nd, L.equity_dt, L.equity_dp, L.is_beaver ? 1 : 0, ...L.probs, L.nd_se, L.dt_se].join(' ') } }; }
+    return { ...o, ro: { label: P.label.replace(/\d+ games/, `${k.games} games`), preset: P.preset, ...eng }, rows: k.rows.map((r) => ({ n: r.n, b: rlAfter(it.board, it.dice, r.n), roe: r.e, rose: r.se, rop: r.p.join(' '), rops: P.preset, ...eng })) };
+  }
+  // ... and one rolled out since: s: { by, name, ro, rows } in that shape. -> true when the document took it; the record follows
+  async function rlTake(rec, it, view, s) {
+    if (!rlHas(rec) || !s || !s.ro || !(s.ro.L || (s.rows || []).length)) return false;
+    const key = rlKey(it, view); if (!key || s.ro.eng) return false; const kind = ROLLOUT.kindOf(s.ro.preset), num = (t) => String(t || '').split(' ').filter(Boolean).map(Number); let one;
+    if (s.ro.L) { const [nd, dt, dp, bv, a, b, c, d, e, x, y] = num(s.ro.L); one = { key, L: { equity_nd: nd, equity_dt: dt, equity_dp: dp, is_beaver: !!bv, probs: [a, b, c, d, e], nd_se: x, dt_se: y } }; }
+    else one = { key, rows: s.rows.filter((r) => r.rops === s.ro.preset && !r.eng).map((r) => { const b = r.b || rlAfter(it.board, it.dice, r.n); return { n: b ? R.notation(it.board, b, it.dice[0], it.dice[1]) : r.n, e: r.roe, se: r.rose, p: num(r.rop) }; }) };
+    if (one.rows && !one.rows.length) return false;
+    const took = await rlAdd(rec, [one], rlMeta(kind, s.by === 'hand' ? 'hand' : 'explanation', { name: s.name })); if (took.length) await rlFollow(rec, key);
+    return took.length > 0;
+  }
+  // The record after its decision's kept set: another cost or best play than it has (a second round on an old game that found a better play)
+  // goes into it, as a review's costs do (adopt), never where those stand. Not for the book's turns nor where no contact is left.
+  async function rlFollow(id, key) {
+    const m = /^(\d+)([MRDTPB])$/.exec(key), k = m && rlOf(RL.m.get(id), key); if (!k || k.kind !== 'standard' || k.engine !== ROLLOUT.ENGINE_V) return;
+    if (!TR.out.some((x) => x.id === id)) await recNow(id); const r = TR.docs.get(id), i = r && r.lvl === 'ro' && r.ev ? r.decs.findIndex((x) => x.t === +m[1] && x.k === m[2]) : -1, old = i >= 0 ? r.decs[i] : null;
+    if (!old || !old.n || old.cd != null || old.t <= 2 || NOCONTACT.has(old.pt)) return;
+    let d; try { d = roMine(r).find((x) => x.turn === old.t && x.k === old.k); } catch (e) { return; } if (!d) return;
+    d.res = k.L ? roCubeRes(d, k.L) : playRes(d, k.rows.map((x) => ({ name: x.n, b: rlAfter(d.board, d.dice, x.n), e: x.e, se: x.se, p: x.p })), 2); const o = d.res && decRec(d);
+    if (!o || (o.c === old.c && o.b === old.b)) return;
+    const decs = r.decs.slice(); decs[i] = { ...o, n: 1, ...(old.w ? { w: old.w } : {}), c4: old.c4 != null ? old.c4 : old.c, ro: 1 };
+    await store({ ...r, decs, you: sumsRec(decs) });
   }
   // A record's totals from its decisions (as sums, from the stored costs).
   function sumsRec(decs) {
@@ -579,8 +806,9 @@
   // (S4 build 2, B2) A decision's cost for the review, with what the record keeps of its rollout (ro): for a decision
   // rolled out here, its rolled-out cost and best play and, for an error (0.020 or more), the rollout's top plays with
   // their costs (top) or the cube's equities (eq), and the games of the record's rollout when it says; for one whose cost
-  // came from a full review (cd kept), that cost and best play. The record keeps no SE. A decision at 4-ply or from the
-  // book has none. The review shows it above its own 4-ply list (review.js rvRoBlock).
+  // came from a full review (cd kept), that cost and best play. A decision at 4-ply or from the
+  // book has none. The review shows it above its own 4-ply list (review.js rvRoBlock) for a game tracked before the results were kept
+  // (29 December 2026: RL above): with them there, the page's own list is the one table.
   function roOf(r, d) {
     if (d.cd == null && !d.ro) return null;
     const x = { src: d.cd != null ? 'rv' : 'ro', k: d.k, c: d.c, b: d.b, p: d.p };       // (K26) a full review's cost keeps the record's list too
@@ -937,7 +1165,8 @@
   function dvLeader() { return dvPick(dvCands(false)); }
   // May this copy roll out? On its own (no room, no database), or when it is the fastest ready copy (once the room has
   // had time to answer, or with no room the status records: 2026-12-01, evening).
-  const dvMine = () => sole() && (!DV.room && !DS.db ? DV.solo : !DV.wait && dvKnows() && !!(dvLeader() || {}).me);
+  // (29 December 2026: the router says it, from what every copy knows)
+  const dvMine = () => sole() && !!(window.BQ && BQ.route) && BQ.route('rollouts', { alone: !DV.room && !DS.db, solo: DV.solo, knows: !DV.wait && dvKnows(), lead: dvLeader }).to === 'here';
   // The copy that rolls out instead of this one, if another does.
   function dvOther() { if (!dvKnows()) return null; const L = dvLeader(); return L && !L.me ? L : null; }
   // The room's connection going off and on (for the status record: the last 6 changes; a reconnect within 3 s is not kept).
@@ -1146,6 +1375,7 @@
       // connection last changed, the last game's rollout as measured, the clock's lag, the other modules' extras
       ok: dvOk() ? 1 : 0, want: dsWantIds(), connAt: rc.length ? iso(rc[rc.length - 1].t) : null, ro: DS.ro || null, roH: (DS.roH || []).join(', ') || null, lag: dsLag(), pl: dsPl(),
       rs: rsStr(), rk: rsWorth(), lk: SOLE.lk, sw: swStr() };                         // (2026-12-02: the lock held, or a fallback; second windows)
+    const rd = rdStr(); if (rd) r.rd = rd;                                            // (29 December 2026) the match rollouts done again
     if (Object.keys(DS.x).length) r.x = { ...DS.x };
     while (JSON.stringify(r).length > 1500 && r.ev.length > 3) r.ev.shift();          // kept small: the oldest events go first
     return r;
@@ -1389,7 +1619,7 @@
     persist();
   }
   async function flush() {
-    if (!TR.db || !TR.out.length) return;
+    rlFlush(); if (!TR.db || !TR.out.length) return;
     for (const rec of TR.out.slice()) {
       try { await put(rec); TR.out = TR.out.filter((r) => r.id !== rec.id); persist(); TR.err = ''; } catch (e) { TR.err = 'Saving progress: ' + (e.code || e.message || e); break; }
     }
@@ -1930,7 +2160,7 @@
     let rz = 0; window.addEventListener('resize', () => { if (!isOpen()) return; cancelAnimationFrame(rz); rz = requestAnimationFrame(hookChart); });   // turning the phone: the chart takes the new width
   }
   window.PG = { init, setDb, kick, gameOver, keepMatch, enqueueFile, scan, open, close, setView, metric, vals: (o) => { TR.view.vals = !!o; }, review, endState, isTracked: tracked, posType, decRec, fitsOf, READ, TYPES, KINDS, COL, METRICS,
-    recOf, recIdOf, costsFor, erOf, adopt, setRoom, note, held, reloadIdle, setApp: (a) => { DS.app = a ? 1 : 0; dsWant(); swWrite(); }, dvRename, dvSave, dvKey, dvEdit: (v) => { DS.edit = v; },
+    recOf, recIdOf, costsFor, erOf, adopt, ROLLOUT, rolls: { read: rlRead, give: rlGive, take: rlTake, key: rlKey, has: rlHas, _: RL, _add: rlAdd, _follow: rlFollow }, _rdOf: rdOf, setRoom, note, held, reloadIdle, setApp: (a) => { DS.app = a ? 1 : 0; dsWant(); swWrite(); }, dvRename, dvSave, dvKey, dvEdit: (v) => { DS.edit = v; },
     dev: () => ({ id: DS.id, name: DV.name, sc: DV.per ? Math.round(dvScore() * 10) / 10 : 0, mob: DV.mob, second: second() }),
     WIN_N, recs: all, quiet: dvQuiet,      // (U5, step 10: the morning quiz cuts Progress's window and waits for a quiet copy)
     rank: dvRank, LEAD_X, sole, second, soleState: () => SOLE.st, soleTake: (why) => soleTake(why === 'quiet' ? 'quiet' : 'user'), soleWhy: () => SOLE.why, _sole: SOLE, devs: dvDevs, need: dvNeed, engOk, roMs, recNow, recHas: (id) => TR.docs.has(id), scoreJob, look: paint, setX: dsSetX, setBusy: (on) => { DS.busy = !!on; }, poll: dvPoll,   // (2026-12-01, evening: for the Blunder Quiz)

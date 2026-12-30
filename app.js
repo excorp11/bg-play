@@ -793,7 +793,7 @@ function pfOdRead(a, o) {                  // Claude's answer -> a start; throws
 }
 async function pfAsk(o0) {
   const words = pfOdText(o0.words, PF_OD_MAX), o = { words, you: pfOdText(o0.you, 20) || 'Blue', opp: pfOdText(o0.opp, 20) || 'White', last: o0.last || null }; if (!words) return { no: 'Write what you want first.' };
-  let sample = null; try { sample = window.claude && (await window.claude.use('sample')); } catch (e) { sample = null; }
+  let sample = null; try { sample = window.claude && claudeIn(await window.claude.use('sample')); } catch (e) { sample = null; }
   if (!sample || !sample.json) return { no: 'Claude can\'t be reached from here.' };
   let fault = '';
   for (let i = 0; i < 2; i++) {
@@ -2075,17 +2075,28 @@ function decisionsOf(G) {
 // cubeRo): the review shows that rollout above its own 4-ply list, and every mark of your decision (the label, its
 // colour, the arrows, the cube line) takes the stored cost.
 const decKey = (g, t, k) => `${g}:${t}:${k}`;
+// base: the label without the cost; costTxt and tier: the cost and its band (blunder / error / small), coloured by the review
+function rvMark(it, c, forced) {
+  const txt = c ? (c.c < 0.0005 ? 'best' : `−${c.c.toFixed(3)}`) : '';
+  it.err = !!(c && c.n && r3(c.c) >= ERR_MIN); it.blunder = !!(c && c.n && r3(c.c) >= BLUNDER_MIN);
+  it.costTxt = forced ? '(forced)' : c ? txt : null; it.tier = c && !forced ? (c.c < 0.0005 ? 'best' : tierOf(c.c, !!c.n)) : null;   // the best move green (the user's rule, 2026-11-27)
+  it.label = it.base + (forced ? ' (forced)' : c ? ` · ${txt}` : '');
+  if (c && c.ro && !forced) it.ro = c.ro;
+  return it;
+}
+// (29 December 2026) the rollouts kept with the games of a review, for its page (review-computer.js rvRolls…; progress.js PG.rolls): give
+// what is kept of a decision, take what was rolled out there. An item takes its record's cost anew when that has followed a rollout
+function rvRollsDoor(recs, items) {
+  const of = (a) => { const it = items.find((x) => x.id === a.item), g = String(a.item).split(':')[0]; return it && recs[g] && PG.rolls.has(recs[g]) ? { it, g, rec: recs[g] } : null; };
+  const again = ({ it, g, rec }) => { const L = PG.costsFor([[g, rec]], true), at = (k) => L.find((x) => decKey(x.g, x.t, x.k) === k), c = at(it.id), t = it.id.split(':')[1]; if (c && c.ro) { rvMark(it, c, false); it.cost = c.c; } const cr = it.dice && it.who === 'me' ? at(decKey(g, t, 'R')) : null; if (cr && cr.ro) it.cubeRo = cr.ro; };
+  return {
+    give: async (a) => { const x = of(a); if (!x) return null; const k = await PG.rolls.give(x.rec, x.it, a.view, a.fresh); if (k) again(x); return k; },
+    take: async (a) => { const x = of(a); if (!x) return false; const ok = await PG.rolls.take(x.rec, x.it, a.view, JSON.parse(JSON.stringify(a.set))); if (ok) again(x); return ok; },
+  };
+}
 // also: a no-double of yours to list though it was right (the decision your box shows, opened from there).
 function reviewItems(games, costs, opp = 'Open Sage', also = '') {
-  const items = [], multi = games.length > 1, txt = (c) => (c.c < 0.0005 ? 'best' : `−${c.c.toFixed(3)}`);
-  // base: the label without the cost; costTxt and tier: the cost and its band (blunder / error / small), coloured by the review
-  const mark = (it, c, forced) => {
-    it.err = !!(c && c.n && r3(c.c) >= ERR_MIN); it.blunder = !!(c && c.n && r3(c.c) >= BLUNDER_MIN);
-    it.costTxt = forced ? '(forced)' : c ? txt(c) : null; it.tier = c && !forced ? (c.c < 0.0005 ? 'best' : tierOf(c.c, !!c.n)) : null;   // the best move green (the user's rule, 2026-11-27)
-    it.label = it.base + (forced ? ' (forced)' : c ? ` · ${txt(c)}` : '');
-    if (c && c.ro && !forced) it.ro = c.ro;
-    return it;
-  };
+  const items = [], multi = games.length > 1, mark = rvMark;
   for (const G of games) for (const P of G.pos) {
     const pre = multi ? `Game ${G.n}, turn ${P.turn}` : `Turn ${P.turn}`;
     if (P.type === 'roll') {
@@ -2187,7 +2198,7 @@ function posMix(was, n) {
   if (!n.rows) { if (was.ro && !n.ro) { n.ro = was.ro; return 'was'; } return ''; }
   const has = new Map(n.rows.map((r) => [r.n, r])), miss = (was.rows || []).filter((r) => r.roe != null && (has.get(r.n) || {}).roe == null); if (!miss.length) return '';
   const lead0 = n.rows[0], at = (r) => (r && r.lv < 5 ? r.own : null), was0 = new Map(n.rows.map((r) => [r.n, at(r)]));
-  for (const r of miss) { const t = has.get(r.n); if (t) Object.assign(t, { roe: r.roe, rose: r.rose, rop: r.rop, rops: r.rops }); else n.rows.push({ ...r }); }
+  for (const r of miss) { const t = has.get(r.n); if (t) Object.assign(t, { roe: r.roe, rose: r.rose, rop: r.rop, rops: r.rops, ...(r.eng ? { eng: r.eng } : {}) }); else n.rows.push({ ...r }); }
   if (!n.ro) n.ro = was.ro || null; n.book = null;
   const R5 = n.rows.filter((r) => r.roe != null).sort((a, b) => b.roe - a.roe), top = R5[0], ref = lead0.lv < 5 ? was0.get(top.n) : null;
   for (const r of n.rows) { delete r.bi; if (r.roe != null) Object.assign(r, { lv: 5, own: r.roe, err: top.roe - r.roe, p: r.rop }); else if (ref != null) r.err = ref - r.own; r.e = top.roe - r.err; }
@@ -2317,7 +2328,7 @@ function claudeBridge(page, veto) {
 // ---- end of shared/claude.js
 // (bg-anywhere, 12 December 2026) "Claude works here" kept current: nothing from use('sample'), or a refused call, withdraws this
 // copy's offer to write for other devices for a while (quiz.js pxVeto)
-const rvClaude = () => claudeBridge('tile', (w) => { try { if (window.BQ && BQ.pxVeto) BQ.pxVeto(w); } catch (e) { /* none */ } });
+const rvClaude = () => { const b = claudeBridge('tile', (w) => { try { if (window.BQ && BQ.pxVeto) BQ.pxVeto(w); } catch (e) { /* none */ } }); return b && { use: async (name) => claudeIn(await b.use(name)) }; };
 // qx (the Blunder Quiz's Explain, 2026-11-28): the same page, hidden, for one quiz position: Go deeper's analysis or the
 // Copy data for Max effort text, reported through qx's callbacks (review.js rvQx). The game's engine stops meanwhile, as
 // for a review, and comes back with closeReview().
@@ -2542,7 +2553,7 @@ async function showReview(items, title, at, opp, qx, recs, bg, open) {
     qx: qx || null, ...(window.BQ && BQ.drHold ? { hold: BQ.drHold } : {}), testRO: window.BGP_TEST_RO || 0,
     // (the inbox) list: "3 / 12" opens the list of positions (BG Play's own review pages, the offline app's too); ib: the marks
     // of its decisions and the "Explanations" button (quiz.js ibHook; the tile alone)
-    ...(!qx && !bg && !pos ? { list: true, open: (open && open.how) || '', mode: (open && open.mode) || '' } : {}),
+    ...(!qx && !bg && !pos ? { list: true, open: (open && open.how) || '', sel: (open && open.sel) || null, mode: (open && open.mode) || '' } : {}),
     ...(!qx && !bg && !pos && TARGET === 'tile' && window.BQ && BQ.ibHook ? { ib: BQ.ibHook(recs, items) } : {}),
     // A Medium or High finished on the review page is kept for the Blunder Quiz (quiz.js keepFromReview; the user's
     // request, 2026-11-29). recs maps a game's number in this review to its Progress record, which names the quiz's question.
@@ -2567,6 +2578,7 @@ async function showReview(items, title, at, opp, qx, recs, bg, open) {
     ...(!qx && !bg && TARGET === 'tile' && window.BQ && BQ.h1Goes ? { goes: BQ.h1Goes, ...(bgAny() && BQ.jobStore ? { jobs: BQ.jobStore() } : {}) } : {}),
     // (27 December 2026) "Roll out" by hand on a device that holds its work: on a computer that is open (quiz.js ejRoll)
     ...(!qx && !bg && TARGET === 'tile' && window.BQ && BQ.ejRoll ? { roll: (r0, on) => { try { return BQ.ejRoll(JSON.parse(JSON.stringify(r0 || {})), on); } catch (e) { return null; } } } : {}),
+    ...(!qx && !bg && recs && TARGET === 'tile' && window.PG && PG.rolls ? { rolls: rvRollsDoor(recs, items) } : {}),
     ...(!qx && recs && window.BQ && BQ.h1Review ? { h1: (r0, on) => {
       try {
         const r = JSON.parse(JSON.stringify(r0 || {})), it = items.find((x) => x.id === r.item);
@@ -2674,6 +2686,33 @@ function closeMenu() {
   if (S.ui.menu === 'scoring' && RVJOB && !RVJOB.cancel) { RVJOB.cancel = true; driveToken++; restartPool(); }   // closing stops the scoring
   S.ui.menu = null; $('ovMenu').classList.remove('open'); clearHash();
 }
+// (29 December 2026) Full screen, for all of BG Play: its whole document, so games, a review (a frame inside it), the quiz and
+// positions. Only by the menu's button, never by itself; where the page may not (inside the Claude app) one line says so.
+let fsErr = '';
+const fsRow = () => (document.fullscreenEnabled ? `<div class="row">${btn(document.fullscreenElement ? 'Exit full screen' : 'Full screen', 'toggleFull()')}</div>${fsErr ? `<p class="muted small">Last try was refused: ${esc(fsErr)}</p>` : ''}` : '<p class="muted small">This view doesn\'t allow full screen.</p>');
+async function toggleFull() {
+  if (document.fullscreenElement) { closeMenu(); try { await document.exitFullscreen(); } catch (e) { /* out already */ } return; }
+  let p; try { p = document.documentElement.requestFullscreen(); } catch (e) { p = Promise.reject(e); }   // asked first, inside the tap
+  closeMenu();
+  const slow = setTimeout(() => { if (!document.fullscreenElement) toast('Full screen didn\'t start: this view may not allow it', 4000); }, 2500);
+  try { await p; fsErr = ''; toast('Full screen. To leave: Menu, or swipe back (Esc on a computer)', 3500); } catch (e) { fsErr = (e && e.message) || String(e); toast(`Full screen was refused: ${fsErr}`, 5000); }
+  clearTimeout(slow);
+}
+document.addEventListener('fullscreenchange', () => { if (S.ui.menu === 'main') renderMenu(); });          // (Esc, or a swipe: the label follows)
+// A question the Claude app asks is drawn outside this page and can't be seen in full screen: BG Play leaves full screen before
+// whatever may bring one. claude: until Claude has answered once on this device (the review page's own mark); task: until a
+// scheduled task has been started from here once; no name: every time (a download). The review page's calls come through here
+// too (rvClaude): a frame doesn't know that the page around it is in full screen.
+const FS_OK = { claude: 'bgpa-sample-ok', task: 'bgplay-task-ok' };
+const fsKnown = (k) => { try { return !!FS_OK[k] && localStorage.getItem(FS_OK[k]) === '1'; } catch (e) { return false; } };
+async function fsAsk(k, go) {
+  if (document.fullscreenElement && !fsKnown(k)) try { await document.exitFullscreen(); } catch (e) { /* out already */ }
+  const r = await go();
+  if (FS_OK[k] && !fsKnown(k)) try { localStorage.setItem(FS_OK[k], '1'); } catch (e) { /* no storage */ }
+  return r;
+}
+// Claude as BG Play's own code and its review page ask it (f: what use('sample') gave, or null)
+const claudeIn = (f) => f && Object.assign((i, o) => fsAsk('claude', () => f(i, o)), { ...(f.json ? { json: (i, o) => fsAsk('claude', () => f.json(i, o)) } : {}), ...(f.limits ? { limits: () => f.limits() } : {}) });
 function setOpt(k, v) { S.set[k] = v; save(); renderMenu(); renderAll(); if (k === 'swapColour') document.body.classList.toggle('swapc', !!v); }
 function seg(k, opts) { return `<div class="seg">${opts.map(([v, l]) => `<button class="${S.set[k] === v ? 'on' : ''}" onclick='setOpt(${JSON.stringify(k)}, ${JSON.stringify(v)})'>${l}</button>`).join('')}</div>`; }
 function tog(k, label) { return `<label class="tog"><input type="checkbox" ${S.set[k] ? 'checked' : ''} onchange='setOpt(${JSON.stringify(k)}, this.checked)'> ${label}</label>`; }
@@ -2710,7 +2749,7 @@ function renderMenu() {
   }
   h += '</section><section>';
   h += `<h4>Play</h4><div class="tograw">${tog('autoBear', 'Auto-bearoff (no contact: take off 2, or 4 on doubles)')}${tog('autoRoll', 'Roll for me when I can\'t double (Open Sage owns the cube)')}${tog('autoForced', 'Play forced moves for me')}${tog('autoDone', 'Finish the turn without Done')}</div>`;
-  h += `<h4>Board</h4><div class="tograw">${tog('pips', 'Pip counts')}${tog('swapColour', 'Swap colours')}${tog('mirror', 'Home board on the left')}</div>${seg('speed', [['normal', 'Normal'], ['fast', 'Fast'], ['off', 'No animation']])}${SCHEME.html('<h4>Colours</h4>')}`;
+  h += `<h4>Board</h4><div class="tograw">${tog('pips', 'Pip counts')}${tog('swapColour', 'Swap colours')}${tog('mirror', 'Home board on the left')}</div>${seg('speed', [['normal', 'Normal'], ['fast', 'Fast'], ['off', 'No animation']])}${SCHEME.html('<h4>Colours</h4>')}<h4>Screen</h4>${fsRow()}`;
   if (TARGET === 'pwa') { const nU = toSend(); h += `<h4>Games for the tile</h4><div class="row">${btn(`Games for the tile (${S.saved.length})`, 'openMenu(\'saved\')')}</div>${nU ? `<div class="row" style="margin-top:6px">${sendLink(sendLabel())}</div>` : ''}`; }
   else h += `<h4>Full reviews</h4>${btn(`Full reviews (${S.saved.length})`, 'openMenu(\'saved\')')}`;
   if (TARGET === 'tile') h += `<h4>Progress</h4><div class="row ibhome">${btn('Progress', 'PG.open()')}${btn('Blunder Quiz', 'BQ.open()', '', !!(gm && gm.phase !== 'over' && (gm.onRoll !== 'me' || busy)))}${ibBtn('home')}</div>${window.BQ && BQ.pushRow ? BQ.pushRow() : ''}<h4>Positions</h4><div class="row">${btn('Analyze a position', 'openPositions()')}</div><div class="row" style="margin-top:6px">${btn('Play from position', 'closeMenu(); pfSetup()')}</div>`;
@@ -2802,7 +2841,7 @@ async function sendOne(e, note = '') {
 }
 // note null: the paste's summary is showing, so no toasts (it shows each game's state)
 // a scheduled task of the user's started now; text: what it is told
-const fireTrigger = (trigger_id, text) => (CAP.mcp ? CAP.mcp.callTool('Claude Code Remote', 'fire_trigger', { trigger_id, ...(text ? { text } : {}) }) : Promise.reject(new Error('no connector here')));
+const fireTrigger = (trigger_id, text) => (CAP.mcp ? fsAsk('task', () => CAP.mcp.callTool('Claude Code Remote', 'fire_trigger', { trigger_id, ...(text ? { text } : {}) })) : Promise.reject(new Error('no connector here')));
 async function fireTask(e, note = '') {
   const say = (t, ms) => { if (note !== null) toast(t + (note || ''), ms); };
   if (!CAP.mcp || !TRIGGER_ID) { say('Saved. The analysis starts with the next run of the scheduled task.'); return; }
@@ -2940,7 +2979,7 @@ async function downloadMat(id) {
   const name = `bgplay-${e.kind}-${new Date(e.created || Date.now()).toISOString().slice(0, 10)}-${e.id.slice(-4)}.mat`;
   if (TARGET === 'tile') {
     if (!CAP.dl) { copyText(e.mat); toast('Downloads aren\'t available here: the game file was copied instead'); return; }
-    try { await CAP.dl.save({ filename: name, data: e.mat }); } catch (err) { toast('Download declined or blocked'); }
+    try { await fsAsk('', () => CAP.dl.save({ filename: name, data: e.mat })); } catch (err) { toast('Download declined or blocked'); }
     return;
   }
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([e.mat], { type: 'text/plain' })); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);

@@ -250,6 +250,12 @@ char* te_rollout_cube(const int* b26,int preset,int n_trials,int seed,int cv,int
         Board b=to_board(b26); CubeInfo ci=make_ci(cv,co,jac,bea,a1,a2,cr);
         auto r=make_rollout(preset,n_trials,(unsigned)seed);
         auto res=r->cubeful_cube_decision(b,ci,[](int d,int t){ te_js_progress(d,t); });
+        // (29 December 2026, build .2) at a match score the library gives match-winning chances here, not equities as te_cube does and as
+        // cubeful_rollout_position does for a play: turned into equities per cube, as the Python package does it; the errors with the same slope
+        if(!ci.is_money()){
+            auto eq=[&](double m){ return (double)mwc2eq((float)m,ci.match.away1,ci.match.away2,ci.cube_value,ci.match.is_crawford); };
+            const double k=eq(1.0)-eq(0.0); res.nd_equity=eq(res.nd_equity); res.dt_equity=eq(res.dt_equity); res.nd_se*=k; res.dt_se*=k;
+        }
         std::ostringstream s; s.imbue(std::locale::classic()); s<<std::setprecision(7)<<"{\"nd\":"<<res.nd_equity<<",\"nd_se\":"<<res.nd_se<<",\"dt\":"<<res.dt_equity<<",\"dt_se\":"<<res.dt_se<<",\"p\":"; arr(s,res.cubeless.mean_probs); s<<"}";
         return dup_str(s.str());
     }catch(const std::exception& ex){ last_error=ex.what(); return nullptr; }

@@ -654,7 +654,6 @@ function toast(t, ms = 1800) { const el = $('toast'); el.textContent = t; el.cla
 // in every other tile (only the review page's build, BG Play's mkreview.py, fills them in from the request), and then
 // nothing below changes: no prompt, no step, no timing line.
 const SCREEN = { jobs: (RVX && ((RVX.qx && RVX.qx.jobs) || RVX.jobs)) || null, off: (RVX && RVX.qx && RVX.qx.off) || null };
-const roSecs = (k, s) => (SCREEN.jobs && SCREEN.jobs.secs ? SCREEN.jobs.secs(k, s) : s);
 // A job's key for the kept work: the worker's fingerprint, then the message without its transport id as stable JSON
 function screenKey(msg) {
   const st = (v, top) => (Array.isArray(v) ? '[' + v.map((y) => st(y)).join(',') + ']' : v && typeof v === 'object'
@@ -957,7 +956,9 @@ function rankDone(my, t0, wait) { if (POS) POS.fin = posFinish(my); if (RANK && 
 // to 3-ply in the background, one job at a time (the selected play first, then by its last value), updating the list as
 // it goes. Never in the way: it waits while an explanation is open or anything else has the engine, stops for a
 // rollout, a new Analyze or the setup screen (bgHalt lets its one job finish instead of restarting the engine), and the
-// selected row stays on its play. BG Play's review page and hidden quiz pages run it too.
+// selected row stays on its play. BG Play's review page and hidden quiz pages run it too. (29 December 2026) After a rollout
+// it goes on (bgOn): a rollout used to end it, and Claude was told other levels for the plays it had not reached than after a
+// Medium or High that rolls out by itself.
 // (Hand-off chat 4, the user's decision of 18 December 2026: "pass the 3-ply results") Every prompt built from the ranking
 // waits for the pass to end (bgWait: Explain, and so Medium, High, Ask and the deep pass, which build on its prompt; BG
 // Play's hidden quiz pages in rvQx), so Claude is told the same rows each time. At most BG_CAP ms: then the pass is
@@ -969,7 +970,8 @@ const bgSleep = (ms) => new Promise((res) => setTimeout(res, ms));
 async function bgHalt() { if (BG.run) BG.run.stop = true; if (BG.job && BG.pool === pool) await Promise.race([BG.job, bgSleep(5000)]); }
 // the engine busy with anything but the background pass's one job (that job is let finish, not restarted for)
 const bgOnly = () => !!(BG.job && pool && BG.pool === pool && !pool.queue.length && pool.idle.length >= pool.workers.length - 1);
-const bgFree = () => engineState === 'ready' && pool && !pool.busy() && (!S.explain || BG.want) && S.mode === 'results' && !(S.res && S.res.rollout);
+const bgRolls = () => !!(S.res && S.res.rollout && !S.res.rollout.done);          // (a rollout under way)
+const bgFree = () => engineState === 'ready' && pool && !pool.busy() && (!S.explain || BG.want) && S.mode === 'results' && !bgRolls();
 async function bgDeepen(my, board, g) {
   const R = RANK && RANK.gen === my ? RANK : null, st = { n: 0, ms: 0, end: '' }, run = { my, stop: false };
   if (R) R.bg = st;
@@ -977,7 +979,7 @@ async function bgDeepen(my, board, g) {
   BG.run = run;
   try {
     for (;;) {
-      if (run.stop || my !== gen || !S.res || S.res.run !== my || S.res.rollout) break;
+      if (run.stop || my !== gen || !S.res || S.res.run !== my || bgRolls()) break;
       const todo = S.res.plays.filter((p) => p.e3 == null);
       if (!todo.length) { st.end = 'done'; break; }
       if (!bgFree()) { await bgSleep(300); continue; }
@@ -996,6 +998,7 @@ async function bgDeepen(my, board, g) {
   } finally { if (BG.run === run) BG.run = null; if (R && RANK === R) rankLog('done'); }
 }
 const bgLive = () => !!(BG.run && !BG.run.stop);
+function bgOn(r) { if (r && S.res === r && r.kind === 'checker' && r.done && !r.book && !r.frozen && !bgRolls() && r.plays.some((p) => p.e3 == null)) { r.run = gen; bgDeepen(gen, S.pos.board, S.pos.g); } }
 // Waits for the pass to end, BG_CAP ms at most; then halts it (the job running is let finish and its result dropped).
 // null when there was no pass to wait for (a cube decision, the book, nothing left below 3-ply, the pass already over).
 async function bgWait() {
@@ -1092,20 +1095,14 @@ function ranked() {
   const r = S.res; if (!r || r.kind !== 'checker' || !r.plays.length) return [];
   if (r.frozen) return r.plays;                       // (positions) a kept ranking, as it was shown
   if (r.book && !r.plays.some((p) => p.ro)) return bookRanked(r);
-  const lvOf = (p) => (p.ro ? 5 : p.e4 != null ? 4 : p.e3 != null ? 3 : p.e2 != null ? 2 : 1);
-  const val = (p, lv) => (lv === 5 ? p.ro.e : p['e' + lv]);
-  const rows = r.plays.map((p) => { const lv = lvOf(p); return { ...p, ref: p, lv, own: val(p, lv), probs: lv === 5 ? p.ro.p : p['p' + lv] || p.p1 }; });
-  const top = Math.max(...rows.map((x) => x.lv));
-  const lead = rows.filter((x) => x.lv === top).sort((a, b) => b.own - a.own)[0];
-  rows.forEach((x) => {
-    let ref = val(lead.ref, x.lv);
-    if (ref == null) { // the leader has no value at this depth (rollout rows): compare at the deepest shared depth
-      const lv = [4, 3, 2, 1].find((k) => lead.ref['e' + k] != null && x.ref['e' + k] != null); ref = lead.ref['e' + lv]; x.err = ref - x.ref['e' + lv];
-    } else x.err = ref - x.own;
-    x.e = lead.own - x.err;
-  });
-  return rows.sort((a, b) => b.lv - a.lv || a.err - b.err);
+  return rankRows(r.plays, 5);
 }
+// the engine's levels alone (top 4), or a rollout above them (5): shared/rolls.js, ROLLOUT.order
+const rankRows = (plays, top) => ROLLOUT.order(plays, (p, k) => (k === 5 ? (p.ro ? p.ro.e : null) : p['e' + k]), top)
+  .map(({ p, lv, own, err, e }) => ({ ...p, ref: p, lv, own, probs: lv === 5 ? p.ro.p : p['p' + lv] || p.p1, err, e }));
+// The ranking as it is without any rollout, whatever has been rolled out: the book's or a stored third-roll list, else the engine's levels.
+// What a Medium or High rolls out goes by it, and what it says of the order before the rollout.
+function rankedBare() { const r = S.res; return !r || r.kind !== 'checker' || !r.plays.length ? [] : r.book ? bookRanked(r) : rankRows(r.plays, 4); }
 // (K34) the selected row stays on its play when the ranking changes under it (a rollout, the background pass of K40)
 function selKeep(name) { if (!name) return; const i = ranked().findIndex((p) => p.name === name); if (i >= 0) S.sel = i; }
 function pickPreview() { if (S.rvItem && RV.follow) rvSync(); const r = ranked()[S.sel]; S.preview = r ? { after: r.b, name: r.name } : null; }
@@ -1162,50 +1159,144 @@ function cubeLevel() {
 }
 
 // ------------------------------------------------------------- rollouts (on the phone)
-const RO_PRESETS = { quick: { preset: 1, n: 1296, label: '1-ply, truncated at 5 moves, 1296 games', cubeN: 1296 },
-  standard: { preset: 3, n: 360, label: '3-ply/2-ply, truncated at 7 moves, 360 games (≈ XG Roller++)', cubeN: 432 } };
+// ---- shared/rolls.js: the one rollout routine. Change it in shared/rolls.js only, then: python3 tools/build.py --write
+// Which plays of a decision are rolled out, with what settings, what the engine is asked, and what comes of a cube's four parts (the
+// user's design of 28 December 2026: docs/specs/2026-12-28-best-result-kept.md). It reads nothing of the page it is in: the plays, the
+// settings and the engine's answers are arguments. A setting's n and cubeN can be made smaller (tests).
+const ROLLOUT = (() => {
+  const NEAR = 0.08, FIRST = 8, MOST = 12, PARTS = 4, ENGINE_V = '2.1.20261122.2';
+  // The ladder, the weakest first. A result on a higher rung takes the place of one on a lower rung, for the whole decision: two rungs
+  // never stand in one ranking.
+  const quick = { preset: 1, n: 1296, cubeN: 1296, label: '1-ply, truncated at 5 moves, 1296 games', cubeLabel: '1-ply, truncated at 5 moves, 1296 games' };
+  const standard = { preset: 3, n: 360, cubeN: 432, label: '3-ply/2-ply, truncated at 7 moves, 360 games (≈ XG Roller++)', cubeLabel: '3-ply/2-ply, truncated at 7 moves, 432 games (≈ XG Roller++)' };
+  const LADDER = [quick, standard], rung = (preset) => LADDER.findIndex((P) => P.preset === preset);
+  // may a Medium or High rest on this result? Standard or better, and by this engine build (eng: the build a kept result names; none: made here)
+  const takes = (preset, eng) => rung(preset) >= rung(standard.preset) && (!eng || eng === ENGINE_V);
+  // What the engine is asked. A play: every play of the decision with the same seed, so that they all meet the same dice. A cube decision:
+  // four parts, each with dice of its own, whatever the number of workers (a computer with two used to make two parts, and so other dice).
+  const play = (post, P, g) => ({ cmd: 'rollPlay', post, preset: P.preset, n: P.n, seed: 1, g });
+  const partOf = (P) => Math.round(P.cubeN / PARTS / 36) * 36 || 36, cubeGames = (P) => PARTS * partOf(P);
+  const cube = (board, P, g) => Array.from({ length: PARTS }, (_, i) => ({ cmd: 'rollCube', board, preset: P.preset, n: partOf(P), seed: 1 + i * 7919, g }));
+  // The figures as they are kept (B2 of the design: whole numbers in the store): equities and chances to a millionth, a standard error to a
+  // hundred-thousandth. An engine's answer is rounded as it comes in, so what is worked out from it now and from what was kept is the same.
+  const six = (x) => Math.round(x * 1e6) / 1e6, five = (x) => Math.round(x * 1e5) / 1e5;
+  const got = (o) => ({ e: six(o.e), se: five(o.se || 0), p: (o.p || []).map(six) });
+  // A cube decision from its parts, as the engine gives one at a ply: the doubler's equities and chances, with the standard errors. A take
+  // worth less than nothing to the doubler is beavered where beavers are played (money, the cube not the other side's): equity_dt is then
+  // the beavered value.
+  function cubeOf(out, g) {
+    const mean = (f) => out.reduce((a, o) => a + f(o), 0) / out.length, se = (k) => Math.sqrt(out.reduce((a, o) => a + o[k] * o[k], 0)) / out.length;
+    const nd = six(mean((o) => o.nd)), dt = six(mean((o) => o.dt)), beaver = !g.a1 && !!g.bea && g.co !== 2 && dt < 0;
+    return { equity_nd: nd, equity_dt: beaver ? 2 * dt : dt, equity_dp: 1, is_beaver: beaver, probs: [0, 1, 2, 3, 4].map((i) => six(mean((o) => o.p[i]))), nd_se: five(se('nd_se')), dt_se: five(se('dt_se')) };
+  }
+  // The ranking: each play at its deepest level, its cost taken against the best play's value at that same level, the deeper level first.
+  // at(play, level): its value there, or null; top: the deepest level (4: plies only, 5: a rollout as well). Rows { p, lv, own, err, e }.
+  function order(plays, at, top) {
+    const L = Array.from({ length: top }, (_, i) => top - i), rows = plays.map((p) => { const lv = L.find((k) => at(p, k) != null) || 1; return { p, lv, own: at(p, lv) }; });
+    const deep = Math.max(...rows.map((x) => x.lv)), lead = rows.filter((x) => x.lv === deep).sort((a, b) => b.own - a.own)[0];
+    for (const x of rows) {          // (the best play need not have a value at every level: then the deepest one both have)
+      const k = at(lead.p, x.lv) != null ? x.lv : L.find((j) => at(lead.p, j) != null && at(x.p, j) != null);
+      x.err = at(lead.p, k) - at(x.p, k); x.e = lead.own - x.err;
+    }
+    return rows.sort((a, b) => b.lv - a.lv || a.err - b.err);
+  }
+  // Which plays. Both rules read a ranking, the best first, err: what each play costs. First round: from the ranking WITHOUT any rollout
+  // (so that a decision partly rolled out before leads to the same plays): the best one, those that have to be in (must: the play asked
+  // about, the play compared with it), and every other within NEAR; FIRST at most, but one that has to be in is never dropped for that.
+  function first(rows, must) {
+    const need = rows.filter((x, i) => !i || must(x)), near = rows.filter((x) => !need.includes(x) && x.err <= NEAR).slice(0, Math.max(0, FIRST - need.length));
+    return rows.filter((x) => need.includes(x) || near.includes(x));
+  }
+  // Second round: from the ranking with the first round's results: one not rolled out (rolled: is it?) that now lands within NEAR of the
+  // rolled-out best; MOST in all, n of them the first round's.
+  const second = (rows, rolled, n) => rows.filter((x) => !rolled(x) && x.err <= NEAR).slice(0, Math.max(0, MOST - n));
+  // ---- what is kept of a decision (the collection `rolls`; progress.js), small: '<play>|equity|error|its five chances; ...', the best first (a
+  // play another set of rolls added names it at the end); a cube 'no double|double/take|double/pass|beaver|error|error|the doubler's chances'
+  const kindOf = (preset) => (preset === quick.preset ? 'quick' : 'standard'), presetOf = (kind) => (kind === 'quick' ? quick.preset : standard.preset), millions = (L) => L.map((x) => Math.round(x * 1e6)).join(' ');
+  const packPlays = (rows, set) => rows.slice().sort((a, b) => b.e - a.e).map((r) => [r.n, Math.round(r.e * 1e6), Math.round((r.se || 0) * 1e5), millions(r.p || []), ...(r.s && r.s !== set ? [r.s] : [])].join('|')).join('; ');
+  const nums = (t) => (t ? String(t).split(' ').map((x) => +x / 1e6) : []);
+  const unpackPlays = (t, set) => String(t || '').split('; ').filter(Boolean).map((x) => { const [n, e, se, p, s] = x.split('|'); return { n, e: +e / 1e6, se: +se / 1e5, p: nums(p), s: s || set }; });
+  const packCube = (L) => [Math.round(L.equity_nd * 1e6), Math.round(L.equity_dt * 1e6), Math.round(L.equity_dp * 1e6), L.is_beaver ? 1 : 0, Math.round((L.nd_se || 0) * 1e5), Math.round((L.dt_se || 0) * 1e5), millions(L.probs || [])].join('|');
+  const unpackCube = (t) => { const [nd, dt, dp, bv, a, b, p] = String(t).split('|'); return { equity_nd: +nd / 1e6, equity_dt: +dt / 1e6, equity_dp: +dp / 1e6, is_beaver: bv === '1', probs: nums(p), nd_se: +a / 1e5, dt_se: +b / 1e5 }; };
+  // May set b's results stand in the place of a's for a decision? 'new': all of them (a better kind; the same kind by a newer engine build);
+  // 'add': the plays a lacks; '': no (Quick never touches Standard)
+  const older = (a, b) => { const x = String(a || '0').split('.').map(Number), y = String(b || '0').split('.').map(Number); for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); return false; };
+  const over = (a, b) => (!a ? 'new' : rung(presetOf(b.kind)) !== rung(presetOf(a.kind)) ? (rung(presetOf(b.kind)) > rung(presetOf(a.kind)) ? 'new' : '') : older(a.engine, b.engine) ? 'new' : a.engine === b.engine ? 'add' : '');
+  // The engine builds before 2.1.20261122.2 rolled two things out wrongly in a match (FIXED names the first that does not): every cube decision
+  // (its result was in match-winning chances, read as equities), and whatever stands at such a score: a gammon with the cube as it stands
+  // wins the match for a side and a single game does not (the wrong dice luck was taken off); a cube decision, with the cube turned as well.
+  // a1, a2: the points each side needs; v: the cube
+  const FIXED = '2.1.20261122.2', luck = (a1, a2, v, cube) => a1 > 0 && a2 > 0 && (cube ? [v, 2 * v] : [v]).some((w) => [a1, a2].some((a) => w < a && a <= 2 * w));
+  return { quick, standard, got, kindOf, presetOf, packPlays, unpackPlays, packCube, unpackCube, over, older, FIXED, luck, takes, play, cube, cubeGames, cubeOf, order, first, second, ENGINE_V };
+})();
+// ---- end of shared/rolls.js
+const RO_PRESETS = { quick: ROLLOUT.quick, standard: ROLLOUT.standard };
+// What BG Play's review page does otherwise with "Roll out" (its own script sets these; on this page all stay null): ready() before one,
+// false: none; away(): a computer that takes it, { job } in place of this engine; names(away): the plays, where a phone or a rollout
+// found again named them; kept(by, name): after one ('hand'; name: the computer that made it) and after a Medium's or High's ('explanation'); have(r):
+// before a Medium's or High's, what is kept of the decision is put in; bar(r): the panel's lines while a computer has it.
+const RO_HOST = { ready: null, away: null, names: null, kept: null, have: null, bar: null };
 // (23 December 2026) A rollout always uses the same dice (its seed), so a second one at the same setting gives the same
 // figures: what has been rolled out says "Rolled out" (p: the selected play; a cube decision needs none), never "Roll out
 // again". A play that was not among those rolled out, or another setting (More: Quick or Standard), can still be rolled out.
-const roDone = (r, p) => { const n = RO_PRESETS[S.roPreset].preset; return r.kind === 'checker' ? !!(p && p.ro && p.roPreset === n) : !!(r.rollout && r.rollout.done && r.rollout.preset === n); };
+// (29 December 2026) the ladder: where a decision is rolled out at Standard by this engine build, Quick is no longer offered for it, and one more
+// play is rolled out at Standard too, whatever the menu says: two settings never stand in one ranking
+const roAt = (r) => (r.kind === 'checker' ? r.plays.some((p) => p.roPreset === ROLLOUT.standard.preset && roGood(p)) : !!(r.rollout && r.rollout.done && ROLLOUT.takes(r.rollout.preset, r.rollout.eng))) ? RO_PRESETS.standard : RO_PRESETS[S.roPreset];
+const roDone = (r, p) => { const n = roAt(r).preset, on = (preset, eng) => preset === n && (!eng || eng === ROLLOUT.ENGINE_V); return r.kind === 'checker' ? !!(p && p.ro && on(p.roPreset, p.ro.eng)) : !!(r.rollout && r.rollout.done && on(r.rollout.preset, r.rollout.eng)); };
 const roBtn = (r, p, off) => (roDone(r, p) ? `<button style="flex:1.3" disabled title="Rolled out already: the same dice would give the same figures">Rolled out</button>`
   : `<button style="flex:1.3" ${off ? 'disabled' : ''} onclick="startRollout()">Roll out</button>`);
 async function startRollout() {
-  if (POS && !(await posLive())) return;
-  await bgHalt();                                     // (K40) the background pass stops, its one job let finish
-  const r = S.res, g = S.pos.g, P = RO_PRESETS[S.roPreset], selName = r.kind === 'checker' ? (ranked()[S.sel] || {}).name : '';
+  if (RO_HOST.ready && !(await RO_HOST.ready())) return;
+  const at = gen; await bgHalt();                     // (K40) the background pass stops, its one job let finish
+  if (gen !== at) return;                             // (29 December 2026) the decision was left meanwhile: no rollout
+  const r = S.res, g = S.pos.g, P = roAt(r), cube = r.kind !== 'checker', selName = cube ? '' : (ranked()[S.sel] || {}).name;
   // (23 December 2026) `my` is read after the restart: restartPool raises gen, so with a busy pool every result was
   // dropped and the panel said "Rolling out" for ever. Anything else that raised gen meanwhile (the user left): no rollout.
-  let my = gen; const away = rvRollGo(), jobR = away ? away.job : job;
+  let my = gen; const away = RO_HOST.away ? RO_HOST.away() : null, run = away ? away.job : job;
   if (!away && (!pool || pool.busy())) { await restartPool(); if (engineState !== 'ready' || gen !== my + 1) return; my = gen; }
   const t0 = performance.now(), had = r.rollout && r.rollout.done && r.rollout.preset === P.preset ? r.rollout : null;
-  r.rollout = { done: false, prog: {}, label: P.label, preset: P.preset, had, ...(away ? { away } : {}) };      // had: the rollout this one adds a play to (Cancel goes back to it)
+  r.rollout = { done: false, prog: {}, label: cube ? P.cubeLabel : P.label, preset: P.preset, had, ...(away ? { away } : {}) };      // had: the rollout this one adds a play to (Cancel goes back to it)
   render();
   const tick = () => { if (my === gen) { const el = $('roProg'); if (el) { const v = Object.values(r.rollout.prog); const f = v.length ? v.reduce((a, b) => a + b, 0) / v.length : 0; el.style.width = (100 * f).toFixed(1) + '%'; } } };
+  const far = (i) => ([d, t]) => { r.rollout.prog[i] = d / t; tick(); }, secs = () => (performance.now() - t0) / 1000;
   try {
-    if (r.kind === 'checker') {
-      const list = ranked(), four = list.slice(0, 4); const sel = list[S.sel]; if (sel && !four.includes(sel)) four.push(sel);
-      const pick = (away && away.at ? list.filter((x) => away.at.includes(x.name)) : RV.qx && RV.qx.rollout && RV.qx.rollout.plays ? list.filter((x) => RV.qx.rollout.plays.includes(x.name)) : four).filter((x) => !roDone(r, x));      // (rolled out already at this setting: the same figures, not run again)
-      await Promise.all(pick.map((x, i) => jobR({ cmd: 'rollPlay', post: x.b, preset: P.preset, n: P.n, seed: 1, g }, ([d, t]) => { r.rollout.prog[i] = d / t; tick(); })
-        .then((res) => { if (my !== gen) return; x.ref.ro = res; x.ref.roPreset = P.preset; r.rollout.prog[i] = 1; tick(); })));
+    if (!cube) {
+      // (29 December 2026) the plays a Medium or High would roll out, by the same two rounds (until then the four best and the selected one);
+      // Quick, a first look, in one round
+      const names = RO_HOST.names ? RO_HOST.names(away) : null, pick = names ? ranked().filter((x) => names.includes(x.name)) : roFirst(rankedBare(), selName); let n = 0;
+      const round = (L) => Promise.all(L.filter((x) => !roDone(r, x)).map((x) => { const i = n++; return run(ROLLOUT.play(x.b, P, g), far(i))      // (rolled out already at this setting: the same figures, not run again)
+        .then((res) => { if (my !== gen) return; x.ref.ro = ROLLOUT.got(res); x.ref.roPreset = P.preset; r.rollout.prog[i] = 1; tick(); }); }));
+      await round(pick); if (my !== gen) return;
+      if (P === RO_PRESETS.standard) { await round(ROLLOUT.second(ranked(), (x) => roDone(r, x), pick.length)); if (my !== gen) return; roRound(r, P, [], []); }          // (what stood there at Quick, or from another engine build, goes)
+      Object.assign(r.rollout, { done: true, secs: secs() }); r.rollout.label += ` · ${r.rollout.secs.toFixed(0)} s`;
     } else {
-      const parts = (RV.qx && +RV.qx.parts) || Math.min(4, S.workers), per = Math.round(P.cubeN / parts / 36) * 36 || 36;
-      const out = await Promise.all(Array.from({ length: parts }, (_, i) => jobR({ cmd: 'rollCube', board: S.pos.board, preset: P.preset, n: per, seed: 1 + i * 7919, g }, ([d, t]) => { r.rollout.prog[i] = d / t; tick(); })));
+      const out = await Promise.all(ROLLOUT.cube(S.pos.board, P, g).map((m, i) => run(m, far(i))));
       if (my !== gen) return;
-      const mean = (k) => out.reduce((a, o) => a + o[k], 0) / out.length, se = (k) => Math.sqrt(out.reduce((a, o) => a + o[k] * o[k], 0)) / out.length;
-      const nd = mean('nd'), dt = mean('dt'), probs = [0, 1, 2, 3, 4].map((i) => out.reduce((a, o) => a + o.p[i], 0) / out.length);
-      const beav = S.pos.game.type === 'money' && S.pos.game.beaver && S.pos.cube.owner !== 2 && dt < 0;
-      r.rollout.L = { equity_nd: nd, equity_dt: beav ? 2 * dt : dt, equity_dp: 1, is_beaver: beav, probs, nd_se: se('nd_se'), dt_se: se('dt_se') };
-      r.rollout.label += ` · ±${Math.max(r.rollout.L.nd_se, r.rollout.L.dt_se).toFixed(3)}`;
+      Object.assign(r.rollout, roCube(P, out, g, secs()));
     }
-    if (my !== gen) return;
-    r.rollout.done = true; r.rollout.secs = roSecs('own', (performance.now() - t0) / 1000); r.rollout.label += ` · ${r.rollout.secs.toFixed(0)} s`;
-    selKeep(selName); pickPreview(); render(); if (POS) posKeepRank();          // (K34) the selected row stays on its play
+    selKeep(selName); pickPreview(); render();          // (K34) the selected row stays on its play
+    if (RO_HOST.kept) RO_HOST.kept('hand', away ? away.name : '');
+    bgOn(r);
   } catch (e) { if (my === gen) { r.rollout = null; toast('Rollout stopped'); render(); } }
 }
-async function cancelRollout() { const r = S.res, had = (r.rollout && r.rollout.had) || null; r.rollout = had; if (!had && r.kind === 'checker') r.plays.forEach((p) => delete p.ro); await restartPool(); render(); }
+// A cube decision's rollout, as the decision holds it (S.res.rollout), from its four parts
+function roCube(P, out, g, secs) {
+  const L = ROLLOUT.cubeOf(out, g);
+  return { done: true, prog: {}, label: `${P.cubeLabel} · ±${Math.max(L.nd_se, L.dt_se).toFixed(3)} · ${secs.toFixed(0)} s`, preset: P.preset, L, secs };
+}
+// (29 December 2026) A Medium's or High's round of rollouts put into the decision, all at once: no ranking holds half a round. What
+// stands on a lower rung of the ladder (Quick, by hand), or was made by another engine build (ro.eng: the build a kept result names),
+// goes from the decision's other plays, so that the two never stand side by side. plays, out: the round's plays and their results.
+const roFirst = (bare, asked) => { const other = bare.length > 1 && bare[0].name === asked ? bare[1].name : ''; return ROLLOUT.first(bare, (p) => p.name === asked || p.name === other); };      // (the play asked about; where that is the best one, the runner-up too)
+const roGood = (p) => !!p.ro && ROLLOUT.takes(p.roPreset, p.ro.eng);
+function roRound(r, P, plays, out) {
+  plays.forEach((p, i) => { p.ro = ROLLOUT.got(out[i]); p.roPreset = P.preset; });
+  for (const p of r.plays) if (p.ro && !roGood(p)) { delete p.ro; delete p.roPreset; }
+  if (r.rollout && r.rollout.done && !ROLLOUT.takes(r.rollout.preset, r.rollout.eng)) r.rollout = { done: true, prog: {}, label: P.label, preset: P.preset };
+}
+async function cancelRollout() { const r = S.res, had = (r.rollout && r.rollout.had) || null; r.rollout = had; if (!had && r.kind === 'checker') r.plays.forEach((p) => delete p.ro); await restartPool(); render(); bgOn(r); }
 function rolloutBar() {
-  if (S.res.rollout.away) return rvRollBar(S.res.rollout.away);
+  if (S.res.rollout.away) return RO_HOST.bar(S.res.rollout.away);
   return `<div class="row" style="align-items:center"><div style="flex:3"><div class="small muted">Rolling out on this device…</div><div class="prog"><div id="roProg"></div></div></div><button style="flex:1" onclick="cancelRollout()">Cancel</button></div>`;
 }
 
@@ -1396,8 +1487,9 @@ function isRace(b) {
   return minOpp > maxMe;
 }
 // What a kept explanation of a checker play depends on: the position, the colours' names, the play asked about, the
-// best play, the play compared with it, and whether each is rolled out. Any change makes a new explanation.
-const xKey = (sel, best, other) => `c:${gen}:${meName()}/${oppName()}:${sel.name}|${best.name}:${best.lv}|${other.name}:${other.lv}`;
+// best play, the play compared with it, and whether each is rolled out, and how (Quick or Standard). Any change makes a new explanation.
+const xLv = (p) => (p.lv === 5 ? `ro${p.ref.roPreset}` : p.lv);
+const xKey = (sel, best, other) => `c:${gen}:${meName()}/${oppName()}:${sel.name}|${best.name}:${xLv(best)}|${other.name}:${xLv(other)}`;
 function explainTarget() {
   if (S.res.kind === 'checker') {
     const list = ranked(), sel = list[S.sel], best = list[0], other = sel === best ? list[1] : sel;
@@ -1408,7 +1500,7 @@ function explainTarget() {
       title: sel === best ? `Why ${best.name} is best` : `Why ${best.name} beats ${sel.name}` };
   }
   const L = cubeLevel(), v = cubeVerdict(L, S.pos.cube, S.pos.game);
-  return { key: `q:${gen}:${meName()}/${oppName()}:${S.res.rollout && S.res.rollout.done ? 'ro' : S.res.depth}`, L, v, title: `Why: ${v.title}` };
+  return { key: `q:${gen}:${meName()}/${oppName()}:${S.res.rollout && S.res.rollout.done ? `ro${S.res.rollout.preset}` : S.res.depth}`, L, v, title: `Why: ${v.title}` };
 }
 // The plays in the explanation's table: the best play, the play compared with it, and the next play in the ranking (three at most), in ranking order.
 function tablePlays(t) {
@@ -1431,13 +1523,21 @@ function whiteRollNote(rs) {
   const misses = [...new Set(withEnd.flatMap((r) => r.white_rolls_not_ending_it || []))];
   return `If White rolled, White would bear off with ${counts.join(' or ')} of 36 rolls${misses.length ? ` (missing with ${misses.join(', ')})` : ''}. White never rolls them: White doubles before rolling and Blue passes, so the game ends with the double, not with White bearing off.`;
 }
+// The engine's part of a cube decision's facts: Blue's 21 rolls (each with Blue's best play and White's cube afterwards) and the exact
+// bear-off counts. They do not depend on the verdict, so they are worked out once and kept with the decision (S.res.c21), not on this
+// function as until 29 December 2026: another decision opened meanwhile can't mix its rolls in, and a rollout that changes the verdict
+// needs no engine job again. Always four jobs, whatever the number of workers: the rolls stand in the order they come back in, and
+// the lists Claude is sent with them.
 async function gatherCube() {
-  const g = S.pos.g, rolls = []; for (let a = 1; a <= 6; a++) for (let b = a; b <= 6; b++) rolls.push([a, b]);
-  const parts = (RV.qx && +RV.qx.parts) || Math.min(S.workers, 4), chunks = Array.from({ length: parts }, (_, i) => rolls.filter((_, j) => j % parts === i));
-  const rows = (await Promise.all(chunks.map((c) => job({ cmd: 'cubeRows', board: S.pos.board, rolls: c, g })))).flat();
-  gatherCube.rows = rows;
-  const [bb, bw] = await job({ cmd: 'bear', boards: [S.pos.board, flip(S.pos.board)] });
-  gatherCube.bear = bb || bw ? { blue_this_turn: bb, white_next_turn: bw } : null;
+  const r = S.res; if (r.c21) return r.c21;
+  const g = S.pos.g, board = S.pos.board, rolls = []; for (let a = 1; a <= 6; a++) for (let b = a; b <= 6; b++) rolls.push([a, b]);
+  const chunks = [0, 1, 2, 3].map((i) => rolls.filter((_, j) => j % 4 === i));
+  const rows = (await Promise.all(chunks.map((c) => job({ cmd: 'cubeRows', board, rolls: c, g })))).flat();
+  const [bb, bw] = await job({ cmd: 'bear', boards: [board, flip(board)] });
+  return (r.c21 = { rows, bear: bb || bw ? { blue_this_turn: bb, white_next_turn: bw } : null });
+}
+// ... and what is counted from them, by the verdict as it stands now (cubeLevel): the rolls in groups, cube access, the market, the threats
+function cubeCounts({ rows }) {
   const groups = {};
   for (const r of rows) {
     const first = r.tags.split(',')[0].trim(), w = first.split(' ')[0];
@@ -1451,7 +1551,7 @@ async function gatherCube() {
   const enders = rows.filter((r) => r.ends_game), cashes = rows.filter((r) => r.white_cashes), L0 = cubeLevel();
   const sum = (a, f) => a.reduce((x, r) => x + r.w * f(r), 0);
   const counting = sum(rows, (r) => (r.ends_game ? 1 : r.white_cashes ? 0 : r.win));
-  gatherCube.extra = {
+  const extra = {
     ...(cashes.length ? { cube_access: {
       blue_wins_without_the_cube_of_36: L0 && L0.probs ? +(L0.probs[0] * 36).toFixed(2) : null,
       blue_wins_that_count_with_the_cube_of_36: +counting.toFixed(2),
@@ -1466,9 +1566,10 @@ async function gatherCube() {
       sequences_of_1296: seq, note: 'a market loser here = a Blue roll after which at least 18 of White\'s 36 replies leave White a pass of a double next turn' },
     threats: { blue_rolls_of_36_that_hit_or_make_a_point: threat.reduce((a, r) => a + r.w, 0), rolls: threat.map((r) => `${r.roll} ${r.play} (${r.tags})`).slice(0, 10) },
   };
-  return Object.values(groups).map((x) => ({ group: x.group, rolls_of_36: x.rolls_of_36, blue_wins_after: +(x.win / x.rolls_of_36).toFixed(3),
+  const list = Object.values(groups).map((x) => ({ group: x.group, rolls_of_36: x.rolls_of_36, blue_wins_after: +(x.win / x.rolls_of_36).toFixed(3),
     blue_gammons_after: +(x.gammon / x.rolls_of_36).toFixed(3), take_share: +((x.dt - x.rolls_of_36) / 36).toFixed(3), double_share: +((x.dt - x.nd) / 36).toFixed(3),
     examples: x.rolls.slice(0, 3) })).sort((a, b) => Math.max(Math.abs(b.take_share), Math.abs(b.double_share)) - Math.max(Math.abs(a.take_share), Math.abs(a.double_share)));
+  return { groups: list, extra };
 }
 // The book's notes for Claude: the source, the reply study's rule, where other engines disagree (as the trainer shows them).
 function bookPromptText() {
@@ -1487,7 +1588,7 @@ function promptChecker(t, data) {
   const firm = t.cost < 0.01 ? `practically equal (cost ${t.cost.toFixed(3)}, under 0.010): say so in the first line, and that no rule of thumb separates them reliably`
     : t.cost < 0.02 ? `close (cost ${t.cost.toFixed(3)}): say so in the first line` : `clear (cost ${t.cost.toFixed(3)})`;
   const sw = [
-    `The decision is ${firm}.${t.changed ? ' The order changed between depths: add that a rollout could change it.' : ''}`,
+    `The decision is ${firm}.${t.changed && !t.ro ? ' The order changed between depths: add that a rollout could change it.' : ''}`,
     book ? 'The ranking is the opening book\'s: say so in the first line, and quote the book\'s rule above if one is given.' : '',
     gap > 0.002 && t.cost >= 0.02 ? `Note: White's replies at 2-ply favour ${t.other.name} overall (gap_2ply ${gap}), although the ranking puts ${t.best.name} first. The deeper evaluation sees something the reply-by-reply look doesn't: say so, and don't invent a reason the data doesn't show.` : '',
     any((f) => f.white_entering) && new Set(F.map((f) => JSON.stringify(f.white_entering || null))).size > 1 ? 'The plays leave White different entering numbers: compare them like with like (rule 1a), from white_entering.' : '',
@@ -1642,24 +1743,24 @@ function takePoint(L) {
     note: 'Cubeless chances before Blue rolls. Janowski: the taker needs (L-0.5)/(W+L) with the cube dead and (L-0.5)/(W+L+0.5) with full use of it (W, L = White\'s average win and loss in points). Real positions sit between the two: nearer the full-use figure in long, fluid games; at the dead figure in last-roll positions. Write these in the words given (the _value fields are only for checking), and let the engine\'s verdict decide near the line.',
   };
 }
-function promptCube(t, groups) {
-  const L = t.L, b = S.pos.board, [pm, po] = pips(b), k = keith(b), race = isRace(b), lead = ((po - pm) / pm * 100).toFixed(1);
+function promptCube(t, facts) {
+  const { groups, extra } = cubeCounts(facts), bear = facts.bear, L = t.L, b = S.pos.board, [pm, po] = pips(b), k = keith(b), race = isRace(b), lead = ((po - pm) / pm * 100).toFixed(1);
   const d = S.pos.cube.owner === 1 ? 'redouble' : 'double', f = firmness(), short = race && pm + po < 30;
   const blue = pratSide(b, (p) => p), white = pratSide(flip(b), (p) => 25 - p);
-  const rows = gatherCube.rows || [], leave = rows.filter((r) => r.white_shots > 0), avgShots = rows.reduce((a, r) => a + r.w * r.white_shots, 0) / 36;
+  const rows = facts.rows, leave = rows.filter((r) => r.white_shots > 0), avgShots = rows.reduce((a, r) => a + r.w * r.white_shots, 0) / 36;
   const close = f.take_or_pass_is_borderline || f.double_or_not_is_borderline;
-  const tp = race && !short ? takePoint(L) : null, access = gatherCube.extra && gatherCube.extra.cube_access, bgc = backGameData(b);
+  const tp = race && !short ? takePoint(L) : null, access = extra.cube_access, bgc = backGameData(b);
   // (step 7.3d, rule 4) double now or wait: the quick explanation gets only the count's one line (no engine: page code)
   const wdf = waitDoubleNow(), wdq = wdf ? `\n# Double now or wait (an exact count of the 1,296 sequences of Blue's roll and White's reply, computed on the phone)\n${wdf.line[0].toUpperCase()}${wdf.line.slice(1)}.\n` : '';   // short races: count rolls instead; with contact no take point (S5, item 13: "never a take point")
   const sw = [
     access ? '- Cube access comes first: after some of Blue\'s rolls White doubles Blue out (cube_access in the data); explain the verdict through it.' : '',
-    gatherCube.bear ? '- Bear-off: start from the exact counts, with the missing rolls.' : '',
+    bear ? '- Bear-off: start from the exact counts, with the missing rolls.' : '',
     race ? (short ? '- Short race (under 30 pips in total): count rolls (last roll, near-last roll, cube access); don\'t cite Keith, 8-9-12 or the 10% rule.' : '- Race: the Keith count and the 8-9-12 rule, from the data above; White\'s chances against the take point if it helps.')
       : `- Contact: one PRAT bullet (Position, Race and Threats, each with its fact, and "Blue leads in N of 3"); then market losers as counts of Blue's rolls, or cash or play on when Blue is past the take; gammons in words when they matter. Never a take point or a winning chance: they can't be seen over the board.`,
     close ? '- Borderline: give the case for each answer (1c.3) instead of arguing for one.' : '',
   ].filter(Boolean).join('\n');
   const raceTxt = race ? `Pure race.${short ? ' Under 30 pips in total: count rolls; Keith, 8-9-12 and the 10% rule don\'t apply.' : ` Keith counts: Blue ${k.blue} (+1/7 for being on roll = ${k.blue_on_roll}), White ${k.white}; Blue's count is ${Math.abs(k.margin)} ${k.margin >= 0 ? 'above' : 'below'} White's (Blue's higher count = Blue behind).`}` : 'Contact remains: no race formulas (Keith, 8-9-12) — use PRAT.';
-  return `${RULES}\n\n---\n# The position\n${gameText()}\n${boardText(b)}\nBlue is on roll and deciding whether to ${d}; White decides whether to take.\n\n# Engine cube verdict (Open Sage ${S.res.rollout && S.res.rollout.done ? 'rollout' : S.res.depth + '-ply'}; per unit of the current cube, from Blue's side)\nNo ${d} ${L.equity_nd.toFixed(3)}; ${d}/take ${(L.is_beaver ? L.equity_dt / 2 : L.equity_dt).toFixed(3)}; ${d}/pass ${L.equity_dp.toFixed(3)}${L.is_beaver ? `; ${d}/beaver ${L.equity_dt.toFixed(3)}` : ''}.\nVerdict: ${t.v.title}. Blue: ${t.v.you}${t.v.youCost}. White: ${t.v.opp}${t.v.oppCost}.\n\n# How firm the verdict is\n${JSON.stringify(f)}\n${close ? `BORDERLINE (${[f.double_or_not_is_borderline ? 'double or not' : '', f.take_or_pass_is_borderline ? 'take or pass' : ''].filter(Boolean).join('; ')}): follow 1c.3 (Borderline) in the rules.` : 'Clear-cut: explain the engine\'s answer.'}\n\n# Race\nPip counts: Blue ${pm}, White ${po}; Blue ${pm <= po ? 'leads' : 'trails'} by ${Math.abs(po - pm)} pips, ${Math.abs(lead)}% of Blue's count. ${raceTxt}\n${bgc ? `\n# Back game (the position's facts, counted from the board)\n${JSON.stringify({ back_game: bgc })}${bgRulesIf(true)}\n` : ''}${tp ? `\n# Take point (money; White's chances against what a take needs; write them in these words, never as percentages)\n${JSON.stringify(tp)}\n` : ''}${race ? '' : `\n# PRAT facts (computed on the phone; board numbering)\nPosition, Blue: ${JSON.stringify(blue)}\nPosition, White: ${JSON.stringify(white)}\nRace: Blue ${pm}, White ${po} (see above).\nThreats, Blue: ${(gatherCube.extra && gatherCube.extra.threats ? gatherCube.extra.threats.blue_rolls_of_36_that_hit_or_make_a_point : 0)} of Blue's 36 rolls hit or make a point next turn (list under Threats and market).\nThreats, White: after Blue's best play, ${leave.reduce((a, r) => a + r.w, 0)} of Blue's 36 rolls leave White a shot; White's hitting rolls average ${avgShots.toFixed(1)} of 36 across all Blue rolls.\n`}${gatherCube.bear ? `\n# Bear-off counts (exact, computed on the phone; quote these numbers, don't estimate)\n${JSON.stringify(gatherCube.bear)}\n(bears_off_this_turn_of_36: rolls that bear off every remaining checker this turn; missing_rolls: the rolls that don't (when most rolls miss, finishing_rolls lists the rolls that do and misses_with_rolls_of_36 counts the others); bears_off_within_two_turns_of_1296: sequences of two rolls, playing the first roll to give the best chance with the second. White's counts are for White's next turn, which comes after Blue's roll.)\n` : ''}${wdq}\n# Threats and market (counts of rolls, never percentages)\n${JSON.stringify(gatherCube.extra)}\n\n# Blue's 21 rolls, grouped by what Blue's best play does (2-ply cube evaluations of White's position afterwards)\ntake_share > 0: White's take loses on those rolls; double_share > 0: doubling gains for Blue on those rolls. blue_wins_after / blue_gammons_after: Blue's chances after that group of rolls.\n${JSON.stringify(groups)}\n\n# Write the explanation now\nFollow section 1c of the rules: the first line with the engine's verdict exactly as given (${t.v.title})${close ? ', marked as close' : ''}, with what the wrong actions cost; then two to four bullets, in the order of 1c.2; the last line "At the table:".\n${sw}\nCall the players by their checker colours, Blue and White; where the data says who a player is, add the name in parentheses at the first mention ("Blue (you)"), then the colour alone. Never a bare "you", "I" or "the opponent". Write rolls high die first (4-1, not 1-4). Market losers and threats are numbers of rolls (for example "9 of Blue's 36 rolls"), game chances coarse words; never percentages. Use only counts that appear in the data; never say "every roll" or "all" unless the data gives 36 of 36.`;
+  return `${RULES}\n\n---\n# The position\n${gameText()}\n${boardText(b)}\nBlue is on roll and deciding whether to ${d}; White decides whether to take.\n\n# Engine cube verdict (Open Sage ${S.res.rollout && S.res.rollout.done ? 'rollout' : S.res.depth + '-ply'}; per unit of the current cube, from Blue's side)\nNo ${d} ${L.equity_nd.toFixed(3)}; ${d}/take ${(L.is_beaver ? L.equity_dt / 2 : L.equity_dt).toFixed(3)}; ${d}/pass ${L.equity_dp.toFixed(3)}${L.is_beaver ? `; ${d}/beaver ${L.equity_dt.toFixed(3)}` : ''}.\nVerdict: ${t.v.title}. Blue: ${t.v.you}${t.v.youCost}. White: ${t.v.opp}${t.v.oppCost}.\n\n# How firm the verdict is\n${JSON.stringify(f)}\n${close ? `BORDERLINE (${[f.double_or_not_is_borderline ? 'double or not' : '', f.take_or_pass_is_borderline ? 'take or pass' : ''].filter(Boolean).join('; ')}): follow 1c.3 (Borderline) in the rules.` : 'Clear-cut: explain the engine\'s answer.'}\n\n# Race\nPip counts: Blue ${pm}, White ${po}; Blue ${pm <= po ? 'leads' : 'trails'} by ${Math.abs(po - pm)} pips, ${Math.abs(lead)}% of Blue's count. ${raceTxt}\n${bgc ? `\n# Back game (the position's facts, counted from the board)\n${JSON.stringify({ back_game: bgc })}${bgRulesIf(true)}\n` : ''}${tp ? `\n# Take point (money; White's chances against what a take needs; write them in these words, never as percentages)\n${JSON.stringify(tp)}\n` : ''}${race ? '' : `\n# PRAT facts (computed on the phone; board numbering)\nPosition, Blue: ${JSON.stringify(blue)}\nPosition, White: ${JSON.stringify(white)}\nRace: Blue ${pm}, White ${po} (see above).\nThreats, Blue: ${extra.threats.blue_rolls_of_36_that_hit_or_make_a_point} of Blue's 36 rolls hit or make a point next turn (list under Threats and market).\nThreats, White: after Blue's best play, ${leave.reduce((a, r) => a + r.w, 0)} of Blue's 36 rolls leave White a shot; White's hitting rolls average ${avgShots.toFixed(1)} of 36 across all Blue rolls.\n`}${bear ? `\n# Bear-off counts (exact, computed on the phone; quote these numbers, don't estimate)\n${JSON.stringify(bear)}\n(bears_off_this_turn_of_36: rolls that bear off every remaining checker this turn; missing_rolls: the rolls that don't (when most rolls miss, finishing_rolls lists the rolls that do and misses_with_rolls_of_36 counts the others); bears_off_within_two_turns_of_1296: sequences of two rolls, playing the first roll to give the best chance with the second. White's counts are for White's next turn, which comes after Blue's roll.)\n` : ''}${wdq}\n# Threats and market (counts of rolls, never percentages)\n${JSON.stringify(extra)}\n\n# Blue's 21 rolls, grouped by what Blue's best play does (2-ply cube evaluations of White's position afterwards)\ntake_share > 0: White's take loses on those rolls; double_share > 0: doubling gains for Blue on those rolls. blue_wins_after / blue_gammons_after: Blue's chances after that group of rolls.\n${JSON.stringify(groups)}\n\n# Write the explanation now\nFollow section 1c of the rules: the first line with the engine's verdict exactly as given (${t.v.title})${close ? ', marked as close' : ''}, with what the wrong actions cost; then two to four bullets, in the order of 1c.2; the last line "At the table:".\n${sw}\nCall the players by their checker colours, Blue and White; where the data says who a player is, add the name in parentheses at the first mention ("Blue (you)"), then the colour alone. Never a bare "you", "I" or "the opponent". Write rolls high die first (4-1, not 1-4). Market losers and threats are numbers of rolls (for example "9 of Blue's 36 rolls"), game chances coarse words; never percentages. Use only counts that appear in the data; never say "every roll" or "all" unless the data gives 36 of 36.`;
 }
 // (27 December 2026) "Claude is busy": the quick explanation is asked again by itself, twice at most, after a wait each time, and the
 // page says so. The buttons are there meanwhile; one of them pressed (or a question begun) ends the waiting: the user has moved on.
@@ -1843,7 +1944,7 @@ const METHOD_VERSION = '2026-11-29.3';
 // `time` "21:09"), where, link (a review's), secs, by (the writer as recorded: "Opus 5.5, effort high"), effort (a
 // review's), check (the verifier's record), checks / tier / old (an engine explanation's), method, rules, engine (what
 // the analysis was built on), replaced ({ kind, at, method, rules }) }. Returns the lines: [{ k, t }], k names the line.
-const TILE_RULES = '2026-12-28.1', TILE_RULES_LABEL = 'pay now or pay later by one question: a shot that buys only movement, and what a hit costs now and later; the opening replies’ costs made again from rollouts; in the opening tiles you are Blue and the other side White', TILE_RULES_AT = '2026-12-28T11:48:00Z';
+const TILE_RULES = '2026-12-29.1', TILE_RULES_LABEL = 'every cube decision with contact left is rolled out first; the 4-ply figure is named only where the rollout overturned it', TILE_RULES_AT = '2026-12-29T18:30:00Z';
 const STAMP_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const STAMP_KIND = { high: 'High', medium: 'Medium', quick: 'Quick explanation', review: 'Full game review', engine: 'Engine explanation', study: 'Reply study' };
 const STAMP_WAS = { high: 'the High', medium: 'the Medium', review: 'the full game review\'s section', engine: 'the engine explanation' };
@@ -1857,14 +1958,15 @@ function stampWhen(at, time) {         // "2 Dec 2026, 21:14" in local time; a d
 const stampDay = (at) => stampWhen(at).replace(/, \d{1,2}:\d\d$/, '');
 const stampSecs = (t) => (t < 90 ? `${Math.max(5, Math.round(t / 5) * 5)} s` : `${Math.round(t / 60)} min`);
 const stampWho = (by) => { const b = String(by || '').trim(), m = /^(.+?), effort (\w+)$/.exec(b); return m ? `${m[1]} at ${m[2]} effort` : b; };
-// What an analysis was built on, read from the deep pass's timing steps when it wasn't recorded ('' when they don't say)
+// What an analysis was built on, read from the deep pass's timing steps when it wasn't recorded ('' when they don't say); the same words
+// whether it was rolled out for it or before (29 December 2026)
 function stampEngine(steps) {
-  let n = 0, seen = false;
+  let n = 0, seen = false, m;
   for (const x of Array.isArray(steps) ? steps : []) {
     const s = String(Array.isArray(x) ? x[0] : (x && x.n) || '');
-    let m = /^engine: rollout of (\d+) plays? \((\d+) more already rolled out\)/.exec(s); if (m) { n += +m[1] + +m[2]; seen = true; continue; }
-    m = /^engine: rollout, second round, (\d+) plays?/.exec(s); if (m) { n += +m[1]; seen = true; continue; }
-    m = /^engine: no rollout needed \((\d+) plays? already rolled out\)/.exec(s); if (m) return `Open Sage, no rollout needed (${m[1]} play${m[1] === '1' ? '' : 's'} already rolled out)`;
+    if (/^engine: (rollout of the cube decision|no rollout needed \(the cube decision )/.test(s)) return 'Open Sage, a rollout of the cube decision';
+    if ((m = /^engine: rollout of (\d+) plays? \((\d+) more already rolled out\)/.exec(s))) { n += +m[1] + +m[2]; seen = true; }
+    else if ((m = /^engine: (?:rollout, second round, |no rollout needed \()(\d+) plays?/.exec(s))) { n += +m[1]; seen = true; }
   }
   return seen ? `Open Sage, rollout of ${n} play${n === 1 ? '' : 's'}` : '';
 }
@@ -2248,11 +2350,12 @@ function deepTools(log, writer) {
     if (writer) tools.push(reasonsTool(T, log, writer));          // the writer only, a checker play only
     if (S.explain && S.explain.scorecard) tools.push(scorecardTool(T, g));      // (step 7.3a) only where rule 9(c) fires
   } else {
+    const rows = (S.res.c21 || {}).rows || [];                       // (this decision's own, also when another is opened before a call)
     if (S.explain && S.explain.toogood && !S.explain.toogood.error) tools.push(cubeVariantsTool(T, g));      // (step 7.3c) only where rule 7 fires
     tools.push(T('blue_roll', 'For one of Blue\'s 21 rolls in this cube decision: Blue\'s best play, what it does, White\'s cube action afterwards (2-ply), White\'s replies that would leave a pass, bear-off details.',
       { roll: { type: 'string', description: 'for example 6-5 or 3-3' } }, async ({ roll }) => {
         const m = String(roll).match(/([1-6])\D*([1-6])/); if (!m) throw new Error('roll like 6-5');
-        const k = `${Math.max(+m[1], +m[2])}-${Math.min(+m[1], +m[2])}`, r = (gatherCube.rows || []).find((x) => x.roll === k);
+        const k = `${Math.max(+m[1], +m[2])}-${Math.min(+m[1], +m[2])}`, r = rows.find((x) => x.roll === k);
         if (!r) throw new Error('roll not found'); return r; }));
   }
   tools.push(evalX);
@@ -2260,7 +2363,8 @@ function deepTools(log, writer) {
 }
 // The project's deep pass, on the phone (START-HERE "How a position answer runs", step 4, and "Close plays"):
 // checker plays: a truncated3 rollout of the best play, the play in question and every play within 0.08, then the
-// Why section at 3-ply between the best and the play in question; cube decisions: the 4-ply verdict (or the rollout).
+// Why section at 3-ply between the best and the play in question; cube decisions: a truncated3 rollout while contact is left
+// (29 December 2026), 4-ply in a race or a bear-off.
 const ALLROLLS = (() => { const r = []; for (let a = 1; a <= 6; a++) for (let b = a; b <= 6; b++) r.push([a, b]); return r; })();
 // One play's 21 White replies, each chosen and valued at 3-ply (the worker's replyRows with pick 3: the reply screen is
 // there). One roll is one job, so each worker takes the next roll as it comes free, and the doubles go first, since
@@ -3365,7 +3469,8 @@ async function cubeVariantsExec(input, g) {
   const cs = await Promise.all([S.pos.board, ...ap.map((a) => a.b)].map((b) => job({ cmd: 'cube', board: b, ply: CUBE_VARIANTS_PLY, g })));
   const row = (c) => ({ verdict: cubeVerdict(c, S.pos.cube, S.pos.game).title, no_double: r3(c.equity_nd), double_take: r3(c.is_beaver ? c.equity_dt / 2 : c.equity_dt), double_pass: r3(c.equity_dp) });
   const out = { ply: CUBE_VARIANTS_PLY, unchanged: row(cs[0]), doubler_weakened: [], receiver_strengthened: [],
-    figures: `Blue's equities per unit of the cube, ${CUBE_VARIANTS_PLY}-ply, Blue on roll before rolling. The two lists are separate answers: never combine a doubler change and a receiver change.` };
+    // (29 December 2026) a decision rolled out: the unchanged position's 4-ply value is only what the variants are held against
+    figures: `Blue's equities per unit of the cube, ${CUBE_VARIANTS_PLY}-ply, Blue on roll before rolling. The two lists are separate answers: never combine a doubler change and a receiver change.${S.res.rollout && S.res.rollout.done ? ` The unchanged position is valued at ${CUBE_VARIANTS_PLY}-ply only to compare the variants with it: the decision's own verdict and costs are the rollout's, in the data.` : ''}` };
   vs.forEach((v, i) => out[sides[i] === 'doubler' ? 'doubler_weakened' : 'receiver_strengthened'].push({ label: varUnswap(ap[i].label), changed: varChanged(S.pos.board, ap[i].b), ...row(cs[i + 1]) }));
   return out;
 }
@@ -3600,11 +3705,35 @@ function wdGridIn(text, f) {
   if (f) { const block = '```rollgrid\n' + JSON.stringify(f.grid) + '\n```'; t = WD_MARK.test(t) ? t.replace(WD_MARK, () => block) : `${t}\n\n${block}`; }
   return t.replace(new RegExp(WD_MARK.source, 'gm'), '').replace(/\n{3,}/g, '\n\n').replace(/\s+$/, '');
 }
+// (29 December 2026) A cube decision is rolled out before anything else is worked out for it, as a checker play's close plays are: the
+// verdict, the table, the rules' facts below and the text then rest on the same rollout, and so do the panel and what BG Play keeps.
+// Not where no contact is left (a race, a bear-off: the user's decision, 4-ply is right there), nor where there is nothing to decide.
+// Its own jobs on the pool, never startRollout, which restarts a busy engine. '' once it is rolled out (now, or before); else why not.
+async function deepCube(r, g, step) {
+  const P = ROLLOUT.standard, { board, cube, game } = S.pos, mark = (n) => { if (step.mark) step.mark(n); };
+  if (cube.owner === 2 || (game.type === 'match' && game.crawford)) return 'no cube to turn';
+  if (isRace(board)) return 'no contact left';
+  if (r.rollout && r.rollout.done && ROLLOUT.takes(r.rollout.preset, r.rollout.eng)) { mark('engine: no rollout needed (the cube decision already rolled out)'); return ''; }
+  mark('engine: rollout of the cube decision');
+  const t0 = performance.now(), jobs = ROLLOUT.cube(board, P, g), far = jobs.map(() => 0), show = () => step(`Deep pass: rolling out the cube decision… ${Math.round(100 * far.reduce((a, b) => a + b, 0) / far.length)}%`);
+  show();
+  const out = await Promise.all(jobs.map((m, i) => job(m, ([d, n]) => { far[i] = d / n; show(); })));
+  r.rollout = roCube(P, out, g, (performance.now() - t0) / 1000);
+  if (S.res === r && RO_HOST.kept) RO_HOST.kept('explanation');
+  if (S.res === r && !S.explain && S.mode === 'results') render();            // (the explanation was left meanwhile: the panel shows the rollout)
+  return '';
+}
 async function deepEnginePass(x, step) {
   const r = S.res, g = S.pos.g;
+  // the ranking (a cube's 4-ply) first, where the explanation was opened before its end: what is rolled out, and what Claude is told, goes
+  // by it. null, here and below: another decision has been opened meanwhile, and nothing of it may come into this one's facts
+  while (!r.done && !r.error && S.res === r) await bgSleep(50);
+  if (bgLive()) await bgWait();
+  if (S.res === r && RO_HOST.have) await RO_HOST.have(r);
+  if (S.res !== r) return null;
   if (r.kind !== 'checker') {
-    const ro = r.rollout && r.rollout.done;
-    x.deepCase = { hidden: false }; x.deepEngine = ro ? 'Open Sage, a rollout of the cube decision' : 'Open Sage at 4-ply (no rollout)';
+    const no = await deepCube(r, g, step); if (S.res !== r) return null;
+    x.deepCase = { hidden: false }; x.deepEngine = no ? `Open Sage at 4-ply (${no})` : 'Open Sage, a rollout of the cube decision';
     // (step 7.3c, rule 7) too good, and what would make it a take: after the cube data
     x.toogood = null; let tgBlock = ''; const joKeep = {};
     try {
@@ -3632,50 +3761,45 @@ async function deepEnginePass(x, step) {
     const csBlock = `\n\n${csText(joKeep.jo || null)}\n\n${CUBESIDES_RULES}`;
     x.cubesides = joKeep.jo ? { jacoby_off: joKeep.jo.verdict } : null;      // (in the timing record only where the line is given)
     x.deepEngine += joKeep.jo && !x.toogood ? '; both sides of the cube (the Jacoby-off verdict)' : '';
-    return `# Deep pass (the project's deep pass for a cube decision, on the phone)\nThe cube verdict above is Open Sage's ${ro ? 'rollout' : '4-ply'} evaluation, the same depth as the project's deep pass; the Cube section (Blue's 21 rolls grouped, with market losers) is in the data above.${csBlock}${tgBlock}${wdBlock}`;
+    const v4 = cubeVerdict(r.levels[r.depth], S.pos.cube, S.pos.game).title, turned = !no && v4 !== cubeVerdict(cubeLevel(), S.pos.cube, S.pos.game).title;
+    const how = no ? `4-ply evaluation (${no}: not rolled out)` : `rollout of the cube decision at truncated3 (3-ply early, 2-ply late, truncated at 7 moves, ${ROLLOUT.cubeGames(ROLLOUT.standard)} games; standard error ${Math.max(r.rollout.L.nd_se || 0, r.rollout.L.dt_se || 0).toFixed(3)})`;
+    return `# Deep pass (the project's deep pass for a cube decision, on the phone)\nThe cube verdict above is Open Sage's ${how}; the Cube section (Blue's 21 rolls grouped, with market losers) is in the data above.${turned ? `\nThe rollout overturned the 4-ply verdict, which was ${v4}.` : ''}${csBlock}${tgBlock}${wdBlock}`;
   }
-  const P = RO_PRESETS.standard, before = ranked(), t0 = performance.now();
-  const errBefore = Object.fromEntries(before.map((p) => [p.name, p.err]));
+  // (29 December 2026) What is rolled out goes by the ranking without any rollout (rankedBare), and what Claude is told is the same whether
+  // a play was rolled out now or before: "Roll out" by hand at Standard is taken as it is, and only what is missing is rolled out; one
+  // at Quick is a lower rung, rolled out again at Standard (roRound: no Quick value stays beside it).
+  const P = ROLLOUT.standard, bare = rankedBare(), plural = (n) => `${n} play${n === 1 ? '' : 's'}`;
   const opening = r.book ? r.book.turn < 3 : isOpening(S.pos.board);
-  let roLine;
-  if (opening || before.length < 2) roLine = opening ? (r.book ? `Opening move (turn ${r.book.turn}): ranked from the ${r.book.src} (${r.book.srcNote}), never rolled out, as the project does; plays the book doesn't list are costed by the engine against the book's best play and never below its worst listed play.` : 'Opening move (turn 1 or 2) the book has no page for: not rolled out; the ranking is the engine\'s.') : 'Only one legal play.';
-  else {
-    const own = !!(r.rollout && r.rollout.done), had1 = before.some((p) => p.ref.ro && p.ref.roPreset === 1) && !before.some((p) => p.ref.ro && p.ref.roPreset === 3);
-    const P2 = own && had1 ? RO_PRESETS.quick : P;
-    const names = new Set([before[0].name, x.t.sel.name, x.t.other.name, ...(own ? [] : before.filter((p) => before[0].e - p.e <= 0.08).map((p) => p.name))]);
-    const pick = before.filter((p) => names.has(p.name)).slice(0, 8), need = pick.filter((p) => !(p.ref.ro && (own || p.ref.roPreset === 3)));
-    const plural = (n) => `${n} play${n === 1 ? '' : 's'}`;
-    if (need.length) {
-      const prog = {}, show = () => { const v = Object.values(prog), f = v.length ? v.reduce((a, b) => a + b, 0) / v.length : 1; step(`Deep pass: rolling out ${plural(need.length)}${pick.length > need.length ? ` (${pick.length - need.length} already rolled out)` : ''}… ${Math.round(100 * f)}%`); };
-      if (step.mark) step.mark(`engine: rollout of ${plural(need.length)} (${pick.length - need.length} more already rolled out)`);
-      need.forEach((_, i) => { prog[i] = 0; }); show();
-      await Promise.all(need.map((p, i) => job({ cmd: 'rollPlay', post: p.b, preset: P2.preset, n: P2.n, seed: 1, g }, ([d, t]) => { prog[i] = d / t; show(); })
-        .then((res) => { p.ref.ro = res; p.ref.roPreset = P2.preset; prog[i] = 1; })));
-    } else if (step.mark) step.mark(`engine: no rollout needed (${plural(pick.length)} already rolled out)`);
-    // close.py's second round: a play left out that now lands within 0.08 of the rolled-out best is added (12 plays at
-    // most). Not after the player's own rollout, which is not widened.
-    const mid = ranked(), top = mid[0], more = own ? [] : mid.filter((p) => p.lv !== 5 && top.e - p.e <= 0.08).slice(0, Math.max(0, 12 - pick.length));
+  if (!opening && bare.length > 1) {
+    const roll = async (L, say) => {
+      const far = L.map(() => 0), show = () => step(`${say}… ${Math.round(100 * far.reduce((a, b) => a + b, 0) / L.length)}%`);
+      show(); const out = await Promise.all(L.map((p, i) => job(ROLLOUT.play(p.b, P, g), ([d, n]) => { far[i] = d / n; show(); })));
+      roRound(r, P, L.map((p) => p.ref), out);
+    };
+    // the play asked about and, where that is the best one, the runner-up: by the bare ranking too, as an explanation opened before any rollout has them
+    const pick = roFirst(bare, x.t.sel.name), need = pick.filter((p) => !roGood(p.ref)), had = pick.length - need.length;
+    if (step.mark) step.mark(need.length ? `engine: rollout of ${plural(need.length)} (${had} more already rolled out)` : `engine: no rollout needed (${plural(had)} already rolled out)`);
+    if (need.length) await roll(need, `Deep pass: rolling out ${plural(need.length)}${had ? ` (${had} already rolled out)` : ''}`); else roRound(r, P, [], []);
+    if (S.res !== r) return null;
+    // close.py's second round: a play left out that now lands within 0.08 of the rolled-out best
+    const more = ROLLOUT.second(ranked(), (p) => roGood(p.ref), pick.length);
     if (more.length) {
-      const prog2 = {}; more.forEach((_, i) => { prog2[i] = 0; });
-      const show2 = () => { const v = Object.values(prog2); step(`Deep pass: second round, rolling out ${more.length} more play${more.length > 1 ? 's' : ''}… ${Math.round(100 * v.reduce((a, b) => a + b, 0) / v.length)}%`); };
       if (step.mark) step.mark(`engine: rollout, second round, ${plural(more.length)}`);
-      show2();
-      await Promise.all(more.map((p, i) => job({ cmd: 'rollPlay', post: p.b, preset: P.preset, n: P.n, seed: 1, g }, ([d, t]) => { prog2[i] = d / t; show2(); })
-        .then((res) => { p.ref.ro = res; p.ref.roPreset = 3; prog2[i] = 1; })));
-      pick.push(...more);
+      await roll(more, `Deep pass: second round, rolling out ${more.length} more play${more.length > 1 ? 's' : ''}`);
+      if (S.res !== r) return null;
     }
-    const list = pick.map((p) => p.name).join('; '), was = pick.length - more.length - need.length;
-    roLine = own ? `The player had already rolled this position out (${P2.label}), and that rollout is the ranking: the analysis rests on ${plural(pick.length)} (${list}); ${need.length ? `${plural(need.length)} of them had no rollout and ${need.length === 1 ? 'was' : 'were'} rolled out now at the same setting` : 'nothing was rolled out again'}. Plays outside that rollout keep their 4-ply values.`
-      : `Close-plays rollout at truncated3 (3-ply early, 2-ply late, truncated at 7 moves, 360 games per play): ${pick.length} plays (${list})${was ? `, ${was} of them already rolled out` : ''}${more.length ? ', in two rounds' : ''}, ${roSecs('close', (performance.now() - t0) / 1000).toFixed(0)} s.`;
-    x.deepEngine = own ? 'Open Sage, the player\'s rollout' : need.length || more.length ? `Open Sage, rollout of ${pick.length} play${pick.length === 1 ? '' : 's'}` : `Open Sage, no rollout needed (${pick.length} play${pick.length === 1 ? '' : 's'} already rolled out)`;
+    if ((need.length || more.length) && RO_HOST.kept) RO_HOST.kept('explanation');
   }
-  if (opening || before.length < 2) x.deepEngine = opening ? `${r.book ? r.book.src : 'Open Sage'}, no rollout (an opening move)` : 'Open Sage, one legal play';
-  const after = ranked(), best = after[0];
+  const after = ranked(), best = after[0], ros = after.filter((p) => p.lv === 5);
+  const roLine = opening ? (r.book ? `Opening move (turn ${r.book.turn}): ranked from the ${r.book.src} (${r.book.srcNote}), never rolled out, as the project does; plays the book doesn't list are costed by the engine against the book's best play and never below its worst listed play.` : 'Opening move (turn 1 or 2) the book has no page for: not rolled out; the ranking is the engine\'s.')
+    : bare.length < 2 ? 'Only one legal play.' : `Close-plays rollout at truncated3 (3-ply early, 2-ply late, truncated at 7 moves, ${P.n} games per play): ${plural(ros.length)} (${ros.map((p) => p.name).join('; ')}).`;
+  x.deepEngine = opening ? `${r.book ? r.book.src : 'Open Sage'}, no rollout (an opening move)` : bare.length < 2 ? 'Open Sage, one legal play' : `Open Sage, rollout of ${plural(ros.length)}`;
   const cmp = x.t.sel.name !== best.name ? after.find((p) => p.name === x.t.sel.name) : after[1];
   const lines = after.slice(0, 8).map((p, i) => `${i + 1}. ${p.name} | equity ${p.e.toFixed(3)} | cost ${p.err.toFixed(3)} | ${lvTxt(p)}${p.unlisted ? ' (not in the book)' : ''}`);
-  const changes = after.filter((p) => p.lv === 5 && errBefore[p.name] != null && Math.abs(errBefore[p.name] - p.err) >= 0.005).map((p) => `${p.name}: cost ${errBefore[p.name].toFixed(3)} ${before[0].book ? 'in the stored 3-ply list' : 'at 4-ply'} -> ${p.err.toFixed(3)} rolled out`);
-  if (before[0].name !== best.name) changes.unshift(`the best play changed from ${before[0].name} to ${best.name}`);
-  if (opening) changes.length = 0;
+  // the one place where Claude is given a rolled-out play's figure from before the rollout: where it put another play first (rules, 3: Confidence)
+  const first = bare[0], stored = !!first.book, was = (p) => bare.find((q) => q.name === p.name).err, gap = (e) => (e < 0.0005 ? 'level with' : `${e.toFixed(3)} ahead of`);
+  const turned = opening || first.name === best.name ? '' : `The rollout overturned the ${stored ? 'stored 3-ply' : '4-ply'} order: ${stored ? 'in the stored 3-ply list' : 'at 4-ply'} the best play was ${first.name}, ${gap(was(best))} ${best.name}${
+    cmp && cmp.name !== first.name && was(cmp) < was(best) ? `; ${cmp.name}, the play compared, was ${gap(was(best) - was(cmp))} it as well` : ''}.`;
   const ties = after.filter((p) => p !== best && p.lv === 5 && p.err < 0.01).map((p) => p.name);
   let why = null, facts = [];
   // White's replies are chosen at 3-ply among the screened replies (the 8 best at 1-ply, within 0.16 of the best;
@@ -3872,8 +3996,7 @@ async function deepEnginePass(x, step) {
   return `# Deep pass (the project's deep pass for a checker play, computed on the phone with the same engine)
 ${roLine}
 Ranking (cost = equity behind the best; rolled-out plays are compared with rolled-out plays):
-${lines.join('\n')}
-${opening ? '' : `Changes from the ${before[0].book ? 'stored 3-ply' : '4-ply'} ranking: ${changes.length ? changes.join('; ') : 'none of the costs moved by 0.005 or more'}.`}${bookPromptText()}${ties.length ? `\nWithin 0.01 of the best after the rollout: ${ties.join('; ')} (too close to separate at truncated3; a full rollout could).` : ''}
+${lines.join('\n')}${turned ? `\n${turned}` : ''}${opening ? '\n' : ''}${bookPromptText()}${ties.length ? `\nWithin 0.01 of the best after the rollout: ${ties.join('; ')} (too close to separate at truncated3; a full rollout could).` : ''}
 ${why ? `\n# Why section at 3-ply: ${best.name} (best) against ${cmp.name}
 White's best reply to each of its 21 rolls after each play (each reply chosen at 3-ply among White's leading replies: the 8 best at 1-ply, within 0.16 of the best, or the 16 within 0.32 where the 3-ply values move those far apart; the project's toolkit chooses the same way), grouped by what it does after ${best.name} | after ${cmp.name}; 'share' adds up to the 3-ply gap (${why.gap_3ply}); negative favours ${best.name}; favours = the play the group favours; part_of_gap = the share divided by the whole gap (above 1 when other groups pull the other way). White's replies use the board's numbering. Every group is listed, the five largest with example rolls.
 ${JSON.stringify(why)}${same ? `\n\n${caseText(best.name, cmp.name)}` : back ? `\n\n${cancelText(best.name, cmp.name, back)}` : ''}` : ''}
@@ -3888,16 +4011,17 @@ const DEEP_WINS = "Where the quick explanation's data (before the deeper pass) a
 const withQuickHead = (prompt) => String(prompt).replace('\n\n---\n# The position\n', () => `\n\n---\n${QUICK_DATA_HEAD}\n\n# The position\n`);
 // (step 7.3d, item 14, the full version) a checker play's deep calls (the writer, the fact verifier and the revision) keep
 // only the quick prompt's rules, the position (the board, the pips, the roll) and the definitions of the facts' fields (the
-// Fields line, the back-game block after it where there is one, and the jokers line); its ranking, focus play, facts and
-// 2-ply reply counts are left out, as the deep pass carries its own. The play the player asked about is named, without a
-// figure. Cube decisions keep the quick prompt whole, with QUICK_DATA_HEAD and DEEP_WINS.
+// Fields line and the jokers line); its ranking, focus play, facts and 2-ply reply counts are left out, as the deep pass
+// carries its own, and (29 December 2026) so is the quick facts' back-game block: the deep data brings it with its own facts,
+// and the quick explanation's plays can be others where a rollout was made first. The play the player asked about is named,
+// without a figure. Cube decisions keep the quick prompt whole (made again when a rollout changed what it says: runDeeper),
+// with QUICK_DATA_HEAD and DEEP_WINS.
 function deepBase(x) {
   const s = String(x.prompt || '');
   if (!S.res || S.res.kind !== 'checker') return s;
   const i = s.indexOf('\n\n---\n# The position\n'), j = i < 0 ? -1 : s.indexOf('\n\n# ', i + 6), f = j < 0 ? -1 : s.indexOf('\nFields: ', j);
   if (f < 0) return s;
   let e = s.indexOf('\n', f + 1); if (e < 0) e = s.length;
-  const bgb = nameSwap(bgRulesIf(true)); if (s.startsWith(bgb, e)) e += bgb.length;
   const jk = s.indexOf('\n(white_jokers:', e), je = jk < 0 ? -1 : s.indexOf('\n', jk + 1);
   const sel = x.t && x.t.sel ? x.t.sel.name : '';
   return `${s.slice(0, j)}${sel ? `\n\n# The play in question\nThe player asked about ${sel}.` : ''}\n\n# The facts' fields (how to read the facts in the deep pass below)${s.slice(f, e)}${jk < 0 ? '' : s.slice(jk, je < 0 ? s.length : je)}`;
@@ -3938,7 +4062,7 @@ ${cube ? `- The summary, first, in two lines at most: the cube verdict for both 
 - Then one bullet on why <the play in question> is tempting, when it is not the best play, its label naming the attraction: its real attraction in one or two sentences. State the reason by its own mechanism (a 6 played from the bar point is not a 6 landing on it); when the player has given the reason, use the player's words. The sentence that follows must answer that reason, not another one.
 - Then one table of the top 3-5 plays, as a markdown table (a header row, a separator row of dashes, one row per play, cells split by |; keep cells short): cost, and facts a player can see over the board (rolls that hit, blots, points made or given up, anchors, pips when they matter). No win or gammon percentage columns.`}
 - ${q ? 'Answer the player\'s question directly, and test their reasoning against the groups: say which parts hold and which don\'t, with the rolls that show it.' : 'Explain the whole decision: this answer stands on its own.'}
-- The ground rules in section 1a above still apply (Blue and White; rolls as counts and game chances in coarse words; only numbers from the data, the deep pass or a tool result; shots are not hits; entering rolls like with like), and so do exact bear-off counts and borderline decisions argued both ways. The format above replaces the quick explanation's layout and length: the summary, the bullets, then ${tables}; no headers (the bold labels that open the bullets are not headers); ${words}. End with a line starting "At the table:" (a count or a habit that would have caught this; if the count alone favours the play in question, also name what the count misses), then a line starting "Confidence:" (the engine level, ${cube ? '' : 'what the rollout changed (or that it changed nothing), '}and whether the gap is clear of the rollout's error or too close to call).
+- The ground rules in section 1a above still apply (Blue and White; rolls as counts and game chances in coarse words; only numbers from the data, the deep pass or a tool result; shots are not hits; entering rolls like with like), and so do exact bear-off counts and borderline decisions argued both ways. The format above replaces the quick explanation's layout and length: the summary, the bullets, then ${tables}; no headers (the bold labels that open the bullets are not headers); ${words}. End with a line starting "At the table:" (a count or a habit that would have caught this; if the count alone favours the play in question, also name what the count misses), then a line starting "Confidence:" (the engine level${cube ? ', the rollout or 4-ply as the deep pass says' : ''}, and what it can't separate: whether the gap is clear of the rollout's error or too close to call; not what the rollout changed, but where the deep pass says that it overturned the 4-ply ${cube ? 'verdict' : 'order'}, one sentence that says so).
 - Tools are available for anything the tables don't cover (say what you tested).`;
   return `${S.res.kind === 'checker' ? bgOnce(deepBase(x), data) : withQuickHead(bgOnce(x.prompt, data))}\n\n` + nameSwap(tpl).replace(T, () => x.text).replace(P, () => prior).replace(Q, () => q);
 }
@@ -3966,7 +4090,7 @@ function maxEffortText(q) {
     if (x && x.t && x.t.sel) L.push(`The play I asked about: ${x.t.sel.name}${x.t.sel === x.t.best ? ` (the best play), compared with ${x.t.other.name}` : `, which costs ${x.t.cost.toFixed(3)} against ${x.t.best.name}`}.`);
   } else {
     const Lv = cubeLevel(), v = cubeVerdict(Lv, S.pos.cube, S.pos.game), f = firmness();
-    L.push(`Cube verdict (Open Sage ${r.rollout && r.rollout.done ? `rollout: ${r.rollout.label}` : `${r.depth}-ply`}): ${v.title}`);
+    L.push(`Cube verdict (Open Sage ${r.rollout && r.rollout.done ? `rollout: ${r.rollout.label.replace(/ · \d+ s$/, '')}` : `${r.depth}-ply`}): ${v.title}`);          // (how long it took is no news to Claude)
     v.rows.forEach(([n, e]) => L.push(`  ${n}: ${eqs(e)}`));
     L.push(`  Blue: ${v.you}${v.youCost}; White: ${v.opp}${v.oppCost}`, `  Chances${prb(Lv.probs).slice(2)}`,
       `Verdict at each depth: ${f.by_depth.map((d) => `${d.level} ${d.verdict}${d.standard_error ? ` (±${d.standard_error})` : ''}`).join('; ')}.`,
@@ -4005,6 +4129,25 @@ async function copyMaxEffort() {
 const maxBtn = (label) => `<button onclick="${label.endsWith('…') ? 'deepAsk()' : 'copyMaxEffort()'}" style="min-height:30px" title="Copies the position, the engine's results so far and a prompt, for a new chat in the Backgammon Analysis project at Max effort">${label}</button>`;
 function flawAsk() { const x = S.explain; if (!x) return; x.flaw = true; deepAsk(); }
 function deepAsk() { const x = S.explain; if (!x) return; x.asking = true; render(); setTimeout(() => { const el = $('deepQ'); if (el) el.focus(); }, 50); }
+// The explanation after its deep pass: the rollout can have changed what it is about (its best play, a cube's verdict). Its key, its
+// title, the plays compared and the line under it follow; a quick text about another best play, or another verdict, is withdrawn, and
+// says why. (29 December 2026) A cube decision's prompt is kept whole by the deep calls, so it is made again from the rollout: from the
+// decision's own rolls (gatherCube has them: no engine job).
+async function xFollow(x) {
+  const checker = S.res.kind === 'checker', how = S.res.rollout && S.res.rollout.done ? 'rollout' : '4-ply evaluation';
+  if (checker) S.sel = Math.max(0, ranked().findIndex((p) => p.name === x.t.sel.name));         // (K34) the selected row stays on the play explained (the rollout re-ranked)
+  const was = x.t, t = explainTarget(), about = (y) => (checker ? y.best.name : y.v.title), old = about(was), now = about(t);
+  if (t.key === was.key) return;
+  delete xcache[was.key]; x.t = t;
+  if (old !== now && x.text && !x.qerr) {
+    x.stale = checker ? `The rollout changed the best play from ${old} to ${now} after the quick explanation was written, so it was withdrawn. The analysis below uses the rolled-out ranking.`
+      : `The ${how} changed the verdict from ${old} to ${now} after the quick explanation was written, so it was withdrawn. The analysis below uses the ${how}.`;
+    x.text = ''; x.by = '';
+  }
+  if (!checker) x.prompt = nameSwap(promptCube(t, await gatherCube()));
+  xcache[t.key] = { text: x.text, stale: x.stale || '', check: x.check, prompt: x.prompt, deep: x.deep, by: x.by, secs: x.secs, at: x.at, qerr: x.qerr || '' };
+  if (t.title !== was.title && S.explain === x) render();
+}
 async function runDeeper(retryOf, level) {
   const x = S.explain; if (POS && x && await posSend(x, retryOf, level)) return;      // (positions) sent to a computer
   if (x && x.lazy && !(await posReady(x, true))) { x.h1Local = false; return; }
@@ -4012,7 +4155,7 @@ async function runDeeper(retryOf, level) {
   const q = retryOf ? retryOf.q : String(($('deepQ') && $('deepQ').value) || x.qDraft || '').trim();
   if (x.h1Asking) return;
   const h1Local = !!x.h1Local; x.h1Local = false;
-  if (!retryOf && !q && !h1Local && await rvH1(x, level)) return;      // (step 8, H1-B) sent to a computer
+  if (!h1Local && await rvH1(x, level, false, q, retryOf)) return;      // (step 8, H1-B) sent to a computer (a typed question and Try again too: 29 December 2026)
   if (retryOf) x.deep.splice(x.deep.indexOf(retryOf), 1);
   const d = { q, level: levelOf(retryOf ? retryOf.level : level), text: '', state: 'run', step: 'Deep pass on this device…', check: null, t0: Date.now() };
   const fresh = !x.deepData, T = [], tid = timingId();
@@ -4036,19 +4179,10 @@ async function runDeeper(retryOf, level) {
     step.mark = mark; step.calls = timingCalls[tid] = []; if (fresh) mark('engine: start of the deep pass');
     // A follow-up reuses the first deeper round's engine work (the rollout and the 3-ply Why are already done).
     const data = x.deepData || await deepEnginePass(x, step); x.deepData = data;
+    if (!data && live()) throw new Error('the position was analysed again meanwhile: try again');
     if (fresh && (x.payNow || x.payNowBurst || x.nextTurn || x.stepsOff || x.scorecard || x.tempo || x.blitz || x.ace || x.gammon || x.gammons || x.hitrole || x.cash || x.cubesides || x.prospect || x.toogood || x.waitdouble)) timingPayNow[tid] = { ...(x.waitdouble ? { waitdouble: x.waitdouble } : {}),  ...(x.payNow ? { paynow: x.payNow } : {}), ...(x.payNowBurst ? { paynow_burst: x.payNowBurst } : {}), ...(x.nextTurn ? { nextturn: x.nextTurn } : {}), ...(x.stepsOff ? { off: x.stepsOff } : {}), ...(x.scorecard ? { scorecard: { y: x.scorecard.y, shown: x.scorecard.shown, tally: x.scorecard.tally, secs: x.scorecard.secs } } : {}), ...(x.tempo ? { tempo: x.tempo } : {}), ...(x.blitz ? { blitz: x.blitz } : {}), ...(x.ace ? { ace: x.ace } : {}), ...(x.gammon ? { gammon: x.gammon } : {}), ...(x.gammons ? { gammons: x.gammons } : {}), ...(x.hitrole ? { hitrole: x.hitrole } : {}), ...(x.cash ? { cash: x.cash } : {}), ...(x.cubesides ? { cubesides: x.cubesides } : {}), ...(x.prospect ? { prospect: x.prospect } : {}), ...(x.toogood ? { toogood: x.toogood } : {}) };
     if (!live()) return;
-    if (S.res.kind === 'checker') {
-      const list = ranked(), sel = list.find((p) => p.name === x.t.sel.name) || list[0], best = list[0], other = sel === best ? list[1] || best : sel, key = xKey(sel, best, other);
-      S.sel = Math.max(0, list.indexOf(sel));              // (K34) the selected row stays on the play explained (the rollout re-ranked)
-      if (key !== x.t.key) {
-        delete xcache[x.t.key];
-        if (best.name !== x.t.best.name && !x.qerr) { x.stale = `The rollout changed the best play from ${x.t.best.name} to ${best.name} after the quick explanation was written, so it was withdrawn. The analysis below uses the rolled-out ranking.`; x.text = ''; x.by = ''; }
-        x.t = { ...x.t, key, title: sel === best ? `Why ${best.name} is best` : `Why ${best.name} beats ${sel.name}` };
-        if (best.lv === 5 && other.lv === 5) { x.t.ro = { best: best.name, cost: best.e - other.e }; x.t.close = false; }     // (K39) the rollout's verdict
-        xcache[key] = { text: x.text, stale: x.stale || '', check: x.check, prompt: x.prompt, deep: x.deep, by: x.by, secs: x.secs, at: x.at, qerr: x.qerr || '' };
-      }
-    }
+    await xFollow(x);
     d.case = S.res.kind === 'checker' ? { hidden: !!(x.deepCase && x.deepCase.hidden), best: (x.deepCase && x.deepCase.best) || '', other: (x.deepCase && x.deepCase.other) || '' } : null; d.declared = null;
     if (!q && !d.renew) {            // BG Play: the rolled-out ranking may now agree with an analysis the database keeps at this level or above: it is shown, nothing is written (not for New Medium or New High: 2026-12-02)
       const k = await rvKept(explainTarget(), d.level);
@@ -5033,7 +5167,7 @@ function render() {
   $('board').classList.toggle('flipv', !!S.flipView);
   document.body.classList.toggle('results', S.mode === 'results'); document.body.classList.toggle('explain', !!S.explain); document.body.classList.toggle('check', S.mode === 'check');
   if (S.mode === 'setup') sideSetup(); else if (S.mode === 'check') sideCheck(); else if (S.explain) rvSide(); else sideResults();
-  rvFit(); rvRollSee();
+  rvFit(); rvRollsSee(); rvRollSee();
   drawBoard();
 }
 const svg = $('board');
@@ -5079,8 +5213,9 @@ const TACO = (() => {
 // cost (your decision's cost in the game as Progress or the game counted it: rolled out where it was, or null), err (your
 // error of 0.020 or more), blunder (0.080 or more), label, base (the label without the cost), costTxt and tier (blunder /
 // error / small: the cost's colour), ro? and cubeRo? (S4 build 2: the rollout the cost was counted from, rvRoBlock)}.
-const RV = { items: (RVX && RVX.items) || [], idx: 0, mode: 'all', view: 'move', follow: true, cache: new Map(), timer: 0, started: false,
+const RV = { items: (RVX && RVX.items) || [], idx: 0, mode: 'all', view: 'move', follow: true, cache: new Map(), kro: new Map(), timer: 0, started: false,
   canExplain: !!(RVX && RVX.explain), bot: (RVX && RVX.botName) || 'Open Sage', qx: (RVX && RVX.qx) || null };
+if (RV.qx && RV.qx.view === 'cube') RV.view = 'cube';          // (a job about the cube before the roll)
 if (RVX && RVX.testRO) { RO_PRESETS.standard.n = RVX.testRO; RO_PRESETS.standard.cubeN = 4 * RVX.testRO; }   // tests: short rollouts
 // Three ways through the game (the user's choice, 2026-11-26): all moves, your errors (0.020 or more), your blunders only
 // (0.080 or more).
@@ -5091,7 +5226,7 @@ function rvBoot() {
   const X = RVX || {}, errs = RV.items.filter((x) => x.err);
   RV.mode = X.mode === 'all' || !errs.length ? 'all' : X.mode === 'blunders' && errs.some((x) => x.blunder) ? 'blunders' : 'errors';
   if (X.at && RV.items.some((x) => x.id === X.at) && !rvList().some((x) => x.id === X.at)) RV.mode = 'all';       // (the inbox: a decision that was no error)
-  if (X.at && X.open) RV.want = { id: X.at, how: X.open };
+  if (X.at && X.open) { RV.want = { id: X.at, how: X.open, sel: X.sel || null }; if (X.sel && X.sel.view === 'cube') RV.view = 'cube'; }
   if (rvIb()) { rvMarks(); RVX.ib.page = { at: rvAt, go: rvGoTo, push: rvPush, look: rvLook, close: rvClose, back: rvBack, sleep: rvSleep, wake: rvWake }; }
   const list = rvList(), i = X.at ? list.findIndex((x) => x.id === X.at) : 0;
   RV.idx = Math.max(0, i);
@@ -5131,7 +5266,7 @@ function rvLoad() {
   if (c) {
     gen++; S.mode = 'results'; S.explain = null; S.pos = c.pos; S.res = c.res; S.sel = 0; pickPreview(); render();
     // (hand-off chat 4) a checker play left before the background pass ended gets it again, so Explain's rows are the same
-    if (c.res.kind === 'checker' && !c.res.book && c.res.plays.length > 1 && c.res.plays.some((p) => p.e3 == null)) { c.res.run = gen; bgDeepen(gen, c.pos.board, c.pos.g); }
+    bgOn(c.res);
     rvWanted(it); return;
   }
   analyze(); rvWanted(it);
@@ -5200,7 +5335,7 @@ function rvPlGo(i) { closeOv(); if (i !== RV.idx) rvGo(i - RV.idx); }
 // up what they lack, down to its size beside an explanation; what is still missing scrolls (.rvtight).
 function rvFit() {
   const w = $('boardWrap'), s = $('side'); if (!w || !s) return;
-  rvTacoPut(s);
+  rvTacoPut(s); rvRollsLinePut(s);
   w.style.height = ''; s.classList.remove('rvtight');
   if (S.mode !== 'results' || S.explain) return;
   rvOneScroll(s);
@@ -5269,26 +5404,29 @@ function rvPush() {
 }
 // What is on screen, for BG Play: the item, whether its explanation shows (kept: the time of the analysis shown; fail: a job that
 // failed shows its reason), and whether this page is writing one that leaving would lose
-// the decision on screen, for BG Play to work ahead on (RVX.ib.page.look): what rvH1Ask would say of the game's own decision; null: not one
+// the decision on screen, for BG Play to work ahead on (RVX.ib.page.look): what rvWhat would say of the game's own decision; null: not one
 function rvLook() {
   const it = S.rvItem; if (!it || rvCubeView()) return null;
-  const M = !!it.dice, ro = S.res && S.res.done ? rvH1Ro() : null; if (ro === undefined || (M && !(it.played && it.played.after))) return null;
-  return M ? { item: it.id, kind: 'checker', playedB: it.played.after, ro } : { item: it.id, kind: 'cube', ro, parts: Math.min(S.workers, 4) };
+  const M = !!it.dice, ro = S.res && S.res.done ? rvRoJob() : null; if (M && !(it.played && it.played.after)) return null;
+  return M ? { item: it.id, kind: 'checker', playedB: it.played.after, ro } : { item: it.id, kind: 'cube', ro };
 }
 function rvAt() {
   const it = S.rvItem, x = S.explain, k = x ? rvShown(x) : null;
-  return { id: it && !rvCubeView() ? it.id : '', mode: RV.mode, explain: !!x, kept: k ? String((k.kept ? k.kept.at : k.at) || '') : '', fail: !!(x && x.deep.some((d) => d.h1 && d.h1.ph === 'fail')),
+  const w = S.res && S.res.done && !S.res.error ? rvWhat() : null;          // (view, cmp: the cube before the roll, another play selected; ans, bad: the jobs whose answers, or failures, show)
+  return { id: it ? it.id : '', view: rvCubeView() ? 'cube' : '', cmp: (w && w.cmp) || '', ans: x ? x.deep.filter((d) => d.q && d.h1id).map((d) => d.h1id) : [], bad: x ? x.deep.filter((d) => d.h1 && d.h1.ph === 'fail').map((d) => d.h1.rq || '') : [],
+    mode: RV.mode, explain: !!x, kept: k ? String((k.kept ? k.kept.at : k.at) || '') : '', fail: !!(x && x.deep.some((d) => d.h1 && !d.q && d.h1.ph === 'fail')),
     run: !!(x && (x.h1Asking || x.deep.some((d) => d.state === 'run' && !d.h1) || (x.state === 'run' && x.prompt))), ro: !!(S.res && S.res.rollout && !S.res.rollout.done && !S.res.rollout.away) };
 }
 // A decision of this game opened from BG Play's list: gone to, its explanation showing. false: this review does not have it.
 // keep: what is on screen now is what rvBack gives back (25 December 2026).
-function rvGoTo(id, how, keep) {
+// sel (29 December 2026): { cmp, cmpB, view, ask }: another play of its list, the cube before the roll, a question's answer
+function rvGoTo(id, how, keep, sel) {
   if (!RV.items.some((x) => x.id === id)) return false;
   if (keep) RV.was = { S: { ...S }, idx: RV.idx, mode: RV.mode, view: RV.view, follow: RV.follow, y: rvScrolls() };
-  closeOv(); const cur = S.rvItem; RV.want = { id, how: String(how || 'kept') };
-  if (cur && cur.id === id && RV.view === 'move') { rvWanted(cur); return true; }
+  closeOv(); const cur = S.rvItem; RV.want = { id, how: String(how || 'kept'), sel: sel ? JSON.parse(JSON.stringify(sel)) : null }; const view = sel && sel.view === 'cube' ? 'cube' : 'move';
+  if (cur && cur.id === id && RV.view === view) { if (S.explain && !rvSelOn(RV.want.sel)) S.explain = null; rvWanted(cur); return true; }
   rvStash(); if (!rvList().some((x) => x.id === id)) RV.mode = 'all';
-  RV.view = 'move'; RV.idx = rvList().findIndex((x) => x.id === id); rvPreview();
+  RV.view = view; RV.idx = rvList().findIndex((x) => x.id === id); rvPreview();
   return true;
 }
 // ---- (25 December 2026) Return: the decision this page was at before rvGoTo, with its explanation, the row selected and the
@@ -5314,23 +5452,26 @@ function rvOn() {
     if (x) RV.want = { id: S.rvItem.id, how: 'kept' }; S.explain = null; return rvLoad();
   }
   if (x && facts) { S.explain = null; if (x.asked) RV.asked = true; openExplain(); return; }      // (its facts were being gathered)
-  if (r.kind === 'checker' && !r.book && !r.rollout && r.plays.length > 1 && r.plays.some((p) => p.e3 == null)) { r.run = gen; bgDeepen(gen, S.pos.board, S.pos.g); }
+  bgOn(r);
 }
 // The explanation asked for with the position (RV.want): the kept analysis shows at once, while the engine is still at work on
 // the position; then Explain opens as by its button, with nothing asked of Claude (rvOpened), the text where it was being read.
 const rvOpened = (x) => !!(x && x.asked);
+// the row of the play asked for (the game's when none is), and whether it is the one explained now
+const rvSelRow = (sel) => { const b = sel && Array.isArray(sel.cmpB) ? sel.cmpB : sel && sel.cmp ? null : S.rvPlayed, L = ranked(); const i = b ? L.findIndex((p) => sameB(p.b, b)) : -1; return i >= 0 || !sel || !sel.cmp ? i : L.findIndex((p) => p.name === sel.cmp); };
+const rvSelOn = (sel) => { try { return S.res.kind !== 'checker' || !S.explain.t || !S.explain.t.sel || rvSelRow(sel) === ranked().findIndex((p) => p.name === S.explain.t.sel.name); } catch (e) { return true; } };
 async function rvWanted(it) {
   const w = RV.want; if (!w || w.id !== it.id) return; RV.want = null;
-  const my = {}; RV.wanting = my; const live = () => RV.wanting === my && S.rvItem === it && RV.view === 'move', wait = () => new Promise((r) => setTimeout(r, 60));
-  const ask = { item: it.id, kind: it.dice ? 'checker' : 'cube', ...(it.played && it.played.after ? { playedB: it.played.after.slice() } : {}) };
+  const my = {}; RV.wanting = my; const sel = w.sel || null, live = () => RV.wanting === my && S.rvItem === it && RV.view === (sel && sel.view === 'cube' ? 'cube' : 'move'), wait = () => new Promise((r) => setTimeout(r, 60));
+  const ask = { item: it.id, kind: it.dice && !(sel && sel.view) ? 'checker' : 'cube', ...(it.played && it.played.after ? { playedB: it.played.after.slice() } : {}), ...(sel ? { cmp: sel.cmp || '', cmpB: sel.cmpB || null, view: sel.view || '' } : {}) };
   let k = null; try { k = JSON.parse(JSON.stringify(await RVX.kept(ask) || null)); } catch (e) { k = null; }
   if (k && k.md) k.rank = k.kind === 'review' ? 2 : RV_RANK[k.level] || 2; else k = null;
   const settled = () => S.res && !S.res.waiting && (S.res.error || S.res.done);
   const t0 = Date.now(); while (live() && !(S.res && !S.res.waiting && (S.res.done || S.res.run === gen)) && Date.now() - t0 < 60000) await wait();
   if (!live()) return;
   if (S.explain && S.res.done) {                                   // Explain is open on it already: the newest analysis in it
-    if (k) { S.explain.deep.splice(0, S.explain.deep.length, ...S.explain.deep.filter((d) => !(d.kept || d.tag === 'kept'))); rvKeptShow(S.explain, k); }
-    else rvH1Open(S.explain);
+    if (k) { S.explain.deep.splice(0, S.explain.deep.length, ...S.explain.deep.filter((d) => !rvIsKept(d))); rvKeptShow(S.explain, k); }
+    await rvH1Open(S.explain); rvAnsTo(sel);
     return;
   }
   const early = { early: true, asked: true, t: { key: '', cost: 0, title: k && k.kind === 'review' ? 'Full game review' : k ? XLEVELS[k.level === 'medium' ? 'medium' : 'high'].name : 'Explanation' }, text: '', deep: k ? [rvKeptEntry(k)] : [], check: null, prompt: '', state: 'run', step: 'The engine is working on the position…', err: '' };
@@ -5339,16 +5480,18 @@ async function rvWanted(it) {
   if (live() && !S.res.error && bgLive()) await bgWait();           // (as Explain itself waits, at most BG_CAP)
   if (!live() || S.explain !== early || S.res.error) return;
   if (S.res.kind === 'checker' ? ranked().length < 2 : S.pos.cube.owner === 2) { S.explain = null; render(); return; }
-  RV.follow = true; pickPreview();
+  { const i = S.res.kind === 'checker' && sel && sel.cmp ? rvSelRow(sel) : -1; if (i >= 0) { RV.follow = false; S.sel = i; } else RV.follow = true; } pickPreview();
   const hit = xcache[explainTarget().key], top = $('xtext') ? $('xtext').scrollTop : 0;
-  if (hit && k) { hit.deep.splice(0, hit.deep.length, ...hit.deep.filter((d) => !(d.kept || d.tag === 'kept')), rvKeptEntry(k)); }
-  RV.asked = true; RV.xtop = { id: it.id, y: top };
-  openExplain();
+  if (hit && k) { hit.deep.splice(0, hit.deep.length, ...hit.deep.filter((d) => !rvIsKept(d)), rvKeptEntry(k)); }
+  RV.asked = true; RV.xtop = { id: it.id, y: top }; const o = openExplain();
+  if (sel && sel.ask) { const x = S.explain; if (hit) rvH1Open(x); Promise.resolve(o).then(() => { if (S.explain === x) rvAnsTo(sel); }); }
 }
+// a question's answer opened from the list: its text at the top of the panel
+const rvAnsTo = (sel) => { if (sel && sel.ask) setTimeout(() => { const e = $(`rvA-${sel.ask}`); if (e) e.scrollIntoView({ block: 'start' }); }, 80); };
 // The text keeps its place while the page under it is drawn again (a kept analysis is read from the first moment on); while
 // the engine is at work (early) the panel is not drawn again at all.
 function rvSide() {
-  const x = S.explain, el = $('xtext');
+  const x = S.explain, el = $('xtext'); rvRoSee(x);
   if (x.early) { if (el && RV.drawn === x) return; RV.drawn = x; return sideExplain(); }
   if (RV.asked && !x.early) { x.asked = true; RV.asked = false; }
   const id = S.rvItem ? S.rvItem.id : '', y = el && RV.xid === id && rvShown(x) ? Math.max(el.scrollTop, RV.xtop && RV.xtop.id === id && !RV.xtop.used ? RV.xtop.y : 0) : 0;
@@ -5378,14 +5521,16 @@ function rvCubePlayed(L) {
 // keeps (it.ro; a roll's no-double before it, it.cubeRo; BG Play's reviewItems): {src: 'ro' (rolled out by the tile) or
 // 'rv' (a full review's cost), k, c (the stored cost), b (the best play or action), p (yours), top? (an error's top 5
 // rolled-out plays [{m, c}], best first), eq? (an error's cube equities {nd, dt, dp, bv}, the doubler's), games?, cube? (the
-// games of the record's rollout)}. The record keeps no SE. It is shown above this page's own 4-ply list; every mark of your
-// decision takes its cost (the label, the arrows and rings, the cube line), and your play's row in the 4-ply list keeps
-// its 4-ply figure without a colour. Explain is written from this page's own analysis, as before.
-const rvRo = () => { const it = S.rvItem; return !it ? null : rvCubeView() ? it.cubeRo || null : it.ro || null; };
+// games of the record's rollout)}. (29 December 2026) Where every result was kept with the game, it stands in this page's own list, the
+// one table, and nothing here applies (S.res.kro: rvRollsPut). For a game tracked before that: it is shown above this page's own 4-ply
+// list; every mark of your decision takes its cost (the label, the arrows and rings, the cube line), and your play's row in the 4-ply
+// list keeps its 4-ply figure without a colour. Explain is written from this page's own analysis.
+const rvRo0 = () => { const it = S.rvItem; return !it ? null : rvCubeView() ? it.cubeRo || null : it.ro || null; };
+const rvRo = () => (S.res && S.res.kro ? null : rvRo0());
 const rvBand = (c) => (c < 0.0005 ? 'best' : errBand(c));
 const rvMine = (p) => !!(p && p.b && S.rvPlayed && rvRo() && sameB(p.b, S.rvPlayed));
 function rvRoBlock() {
-  const r = rvRo(), it = S.rvItem; if (!r || !it) return '';
+  const r = rvRo(), it = S.rvItem; if (!r || !it || rvRollsHave()) return '';
   const ct = (c) => `<span class="ecost ${rvBand(c)}">${c < 0.0005 ? 'best' : '−' + c.toFixed(3)}</span>`, you = ' <span class="mdl played">you</span>';
   const move = r.k === 'M', below = move ? '' : 'Below: this page\'s own 4-ply analysis.';      // (a play: the list's own heading says it, rvOneScroll)
   const n = move ? r.games : r.cube, head = `Rollout when tracked${n ? ` (${n} games${move ? ' a play' : ''}, about XG Roller++)` : ''}`;
@@ -5457,37 +5602,44 @@ function rvHint() { try { if (!localStorage.getItem('bgplay-rv-swipe') && RV.ite
 // ------------------------------------------------------------- kept for the Blunder Quiz (the user's request, 2026-11-29)
 // "When I do a medium or high explain on the review page … it should be saved to the quiz to avoid wasting that effort."
 // A Medium or High that finishes here (not the quiz's own hidden run) is handed to BG Play (RVX.keep), which keeps it
-// for the Blunder Quiz's Explain when the position is one of the quiz's, and for this review otherwise. Only the standard analysis of the game's own
-// decision is handed over: not an answer to a typed question, not another play picked from the list, not the cube view
-// of a roll. BG Play answers 'kept' when it stored it; 'kept here' for a decision that is no question of the quiz (23 December 2026).
+// for the Blunder Quiz's Explain when the position is one of the quiz's, and for this review otherwise. BG Play answers 'kept'
+// when it stored it for the quiz; 'kept here' for a decision that is no question of the quiz (23 December 2026), and, since the 29th, for
+// everything else that is asked here, each in a place of its own beside the decision: another play picked from the list, the cube
+// view of a roll, and the answer to a typed question.
+const rvIsKept = (e) => !e.q && !!(e.kept || e.tag === 'kept');          // (the kept analysis; an answer, kept too, is not it)
+// The decision and the play on screen, as BG Play is asked about them; null: nothing that is asked about. playedB: the game's play, whatever
+// row is selected; cmp and cmpB: the selected one when it is another
+function rvWhat(t0) {
+  const it = S.rvItem, cv = rvCubeView(), r = S.res; if (!it || !r || RV.qx || (!cv && (r.kind === 'checker') !== !!it.dice)) return null;
+  let t = t0; if (!t) try { t = explainTarget(); } catch (e) { return null; }          // (one legal play: nothing to compare)
+  if (r.kind !== 'checker') return { item: it.id, kind: 'cube', ...(cv ? { view: 'cube' } : {}), you: /^(Double|Redouble)$/.test(t.v.you) ? 'Double' : 'No double', opp: String(t.v.opp || '') };
+  if (!S.rvPlayed || !t.sel || !t.best) return null;
+  return { item: it.id, kind: 'checker', playedB: S.rvPlayed.slice(), bestB: t.best.b.slice(), ...(sameB(t.sel.b, S.rvPlayed) ? {} : { cmp: t.sel.name, cmpB: t.sel.b.slice() }) };
+}
 function rvKeep(d, q) {
   if (POS) return posKeep(d, q);
   if (RVX && RVX.pfp && !RV.qx && d && d.state === 'done' && d.text) { try { const e = posEntry(d, q); pfPut(q ? {} : { deep: e }, q ? e : null); } catch (e) { /* never in the way of the answer */ } }
   try {
     const it = S.rvItem, x = S.explain;
-    if (!RVX || typeof RVX.keep !== 'function' || RV.qx || q || !it || !x || !d || d.state !== 'done' || !d.text) return;
-    if (rvCubeView() || (S.res.kind === 'checker') !== !!it.dice) return;
-    const t = explainTarget(), out = { item: it.id, kind: S.res.kind, title: t.title };
-    if (S.res.kind === 'checker') {
-      if (!S.rvPlayed || !t.sel || !sameB(t.sel.b, S.rvPlayed)) return;
-      out.playedB = S.rvPlayed.slice(); out.bestB = t.best.b.slice(); out.best = t.best.name; out.played = t.sel.name;
-    } else { out.you = /^(Double|Redouble)$/.test(t.v.you) ? 'Double' : 'No double'; out.opp = String(t.v.opp || ''); }
+    if (!RVX || typeof RVX.keep !== 'function' || RV.qx || !it || !x || !d || d.state !== 'done' || !d.text) return;
+    const t = explainTarget(), w = rvWhat(t); if (!w) return; const out = { ...w, title: t.title, ...(q ? { ask: String(q), at: d.at || '' } : {}) };
+    if (S.res.kind === 'checker') { out.best = t.best.name; out.played = t.sel.name; } if (S.res.kind === 'checker' ? t.best.lv === 5 : !!(S.res.rollout && S.res.rollout.done)) out.rolled = true;
     out.userName = rvFlip() ? oppName() : meName();          // the user's colour as the text names it
     const ck = rvCheckCopy(d.check);
     // (2026-12-02) the copy kept with a New Medium or High leaves out the analysis it replaces (its text is not kept)
-    let copy = ''; const all = x.deep; try { if (d.renew) x.deep = all.filter((e) => e === d || !(e.kept || e.tag === 'kept')); copy = maxEffortText(''); } catch (e) { copy = ''; } finally { x.deep = all; }
+    let copy = ''; const all = x.deep; if (!q && !w.cmp && !w.view) try { if (d.renew) x.deep = all.filter((e) => e === d || !rvIsKept(e)); copy = maxEffortText(''); } catch (e) { copy = ''; } finally { x.deep = all; }
     Object.assign(out, { md: String(d.text), by: String(d.by || ''), model: d.model || null, tier: d.tier || null, method: d.method || null, level: d.level || null,
       secs: d.secs || 0, timing: d.timing || null, toolSecs: d.toolSecs || null, check: ck, tools: d.tools || 0, copy, rules: d.rules || null, engine: d.engine || null, replace: !!d.renew });
     Promise.resolve(RVX.keep(out)).then((r) => {
       // kept: it is this decision's kept analysis now ("· kept"); the one kept before (New Medium or New High's, or one a
       // plain run replaced in BG Play) leaves the list (2026-12-02: the newest wins)
       if (r === 'kept' || r === 'kept here') {
-        toast(r === 'kept' ? 'Kept for the Blunder Quiz' : RVX.pfp ? 'Kept with this position' : 'Kept with this game', 2200); d.keptRank = RV_RANK[d.level] || 2; d.tag = 'kept';
-        const old = x.deep.filter((e) => e !== d && (e.kept || e.tag === 'kept'));
+        toast(r === 'kept' ? 'Kept for the Blunder Quiz' : RVX.pfp ? 'Kept with this position' : 'Kept with this game', 2200); d.tag = 'kept'; if (!q) d.keptRank = RV_RANK[d.level] || 2;
+        const old = q ? [] : x.deep.filter((e) => e !== d && rvIsKept(e));
         if (rvIb()) rvPush();
         if (old.length) { d.replaced = d.was || rvWas(old[0]); for (const e of old) x.deep.splice(x.deep.indexOf(e), 1); }
       } else if (r === 'a higher level is kept' || r === 'the full review is kept') d.keptRank = 2;
-      if (d.keptRank && S.explain === x) render();
+      if ((d.keptRank || d.tag) && S.explain === x) render();
     }).catch(() => {});
   } catch (e) { /* never in the way of the answer */ }
 }
@@ -5506,21 +5658,15 @@ function rvCheckCopy(c) {
 // is asked of Claude. Medium and High are always offered (2026-12-02): over a kept analysis they are New Medium and New
 // High, which write it again with the current method and tile rules and replace it, here and in the quiz, when they
 // finish (the newest wins, whatever the levels); a decision still has one kept analysis wherever it is read. A typed
-// question still gets its own answer; another play picked from the list, the cube view of a roll and positions that
-// aren't the quiz's are explained as before.
+// question gets its own answer; another play picked from the list and the cube view of a roll have their own kept analysis
+// (29 December 2026), looked up in the same way when they are explained.
 const RV_RANK = { medium: 1, high: 2 };
 const rvKeptRank = (x) => (x && x.deep ? x.deep.reduce((m, d) => Math.max(m, d.state === 'done' ? d.keptRank || 0 : 0), 0) : 0);
 // -> undefined: nothing to look up here; null: looked up, nothing kept (or only below `min`); else the kept explanation
 async function rvKept(t, min) {
   try {
-    const it = S.rvItem;
-    if (!RVX || typeof RVX.kept !== 'function' || RV.qx || !it || !t || !S.res) return undefined;
-    if (rvCubeView() || (S.res.kind === 'checker') !== !!it.dice) return undefined;
-    const ask = { item: it.id, kind: S.res.kind };
-    if (S.res.kind === 'checker') {
-      if (!S.rvPlayed || !t.sel || !sameB(t.sel.b, S.rvPlayed)) return undefined;
-      ask.playedB = S.rvPlayed.slice(); ask.bestB = t.best.b.slice();
-    } else { ask.you = /^(Double|Redouble)$/.test(t.v.you) ? 'Double' : 'No double'; ask.opp = String(t.v.opp || ''); }
+    if (!RVX || typeof RVX.kept !== 'function' || !t || !S.res) return undefined;
+    const ask = rvWhat(t); if (!ask) return undefined;
     const k0 = await Promise.race([Promise.resolve(RVX.kept(ask)), new Promise((r) => setTimeout(() => r(null), 3000))]);
     let k = k0 && typeof k0 === 'object' ? JSON.parse(JSON.stringify(k0)) : null;
     if (RVX.pfp) { if (k && k.md) k.pos = k.quiz === false || !!k.pos; else k = await pfKept(t); }
@@ -5536,6 +5682,28 @@ function rvKeptEntry(k) {
     secs: +k.secs || 0, timing: Array.isArray(k.timing) ? k.timing.map((s) => (Array.isArray(s) ? [String(s[0]), +s[1] || 0] : [String(s.n), +s.s || 0])) : null,
     toolSecs: k.toolSecs || null, tools: +k.tools || 0, kept: k, keptRank: k.rank };
 }
+// ---- the answers to questions, kept beside the decision (29 December 2026; BG Play: quiz.js ansOf). Those of an earlier visit stand under
+// the analysis in a state of their own ('old'), so that they are read but never enter the next question's prompt or the copy, as
+// before; one written since this page opened is one of the visit's answers ('done').
+function rvAnsEntry(a, now) {
+  const c = a.check && typeof a.check === 'object' ? { ...a.check, errors: Array.isArray(a.check.errors) ? a.check.errors : [] } : null;
+  return { q: a.q, ans: a, level: a.level === 'medium' ? 'medium' : 'high', text: String(a.md), state: now ? 'done' : 'old', step: '', check: c, checking: false, tag: 'kept', h1id: a.h1 || '', by: a.by || '', method: a.method || '', rules: a.rules || '', at: a.at || '', where: a.where || '', engine: a.engine || '',
+    secs: +a.secs || 0, timing: (a.timing || []).map((s) => [String(s.n), +s.s || 0]), toolSecs: a.toolSecs || null, tools: +a.tools || 0, ...(now ? {} : { kept: { kind: 'answer', at: a.at || '' } }) };
+}
+async function rvAnswers() {
+  try { const w = rvWhat(); if (!w || !RVX || typeof RVX.kept !== 'function') return []; const L = await Promise.race([Promise.resolve(RVX.kept({ ...w, op: 'answers' })), new Promise((r) => setTimeout(() => r(null), 3000))]); return Array.isArray(L) ? JSON.parse(JSON.stringify(L)) : []; } catch (e) { return []; }
+}
+// put under the analysis: those not there yet, before anything of this visit
+async function rvAnsOpen(x) {
+  const L = await rvAnswers(); if (S.explain !== x || !x.deep) return; const has = (a) => x.deep.some((d) => d.q && (a.h1 ? d.h1id === a.h1 : d.at === a.at)), N = L.filter((a) => !has(a)); if (!N.length) return;
+  const i = x.deep.findIndex((d) => !(d.kept || d.tag === 'kept') || (d.q && d.state === 'done')); x.deep.splice(i < 0 ? x.deep.length : i, 0, ...N.map((a) => rvAnsEntry(a))); render(); if (rvIb()) RVX.ib.look();
+}
+// what an answer is about, when that is not the play on screen
+function rvAnsOf(a) { const w = rvWhat(), on = (w && w.cmp) || ''; return a.cmp === on ? '' : a.cmp ? `, about ${a.cmp}` : S.rvItem && S.rvItem.played ? `, about the game's play ${S.rvItem.played.name || ''}` : ''; }
+function rvAnsHtml(d) {
+  const a = d.ans; return `<div class="deep"${a.h1 ? ` id="rvA-${esc(a.h1)}"` : ''}><div class="dq">${XLEVELS[d.level].name}: <i>${esc(d.q)}</i> <span class="muted" style="font-weight:400">· your question${esc(rvAnsOf(a))} · kept</span></div>${md(d.text)}
+    ${stampHtml({ kind: d.level, at: d.at, where: d.where, secs: d.secs, by: d.by, check: d.check, method: d.method, rules: d.rules, engine: d.engine || stampEngine(d.timing), replaced: null })}${timingFoot(d.timing, d.secs, d.toolSecs)}</div>`;
+}
 function rvKeptShow(x, k) { x.deep.push(rvKeptEntry(k)); x.state = 'done'; x.step = ''; render(); if (rvIb()) RVX.ib.look(); }
 // The kept analysis as the stamp takes it (2026-12-02: one stamp in every tile; quiz.js keptForReview hands its facts)
 function rvKeptStamp(d) {
@@ -5549,6 +5717,7 @@ function rvKeptStamp(d) {
     method: d.method || '', rules: k.rules || '', engine: k.engine || stampEngine(d.timing), replaced: k.replaced || null };
 }
 function rvKeptHtml(d) {
+  if (d.ans) return rvAnsHtml(d);
   const k = d.kept, same = `<div class="xfoot muted">${k.pos ? 'Kept with this position' : k.quiz === false ? 'Kept with this game' : 'The Blunder Quiz shows the same text'}; nothing new was asked of Claude.</div>`, tag = ' <span class="muted" style="font-weight:400">· kept</span>';
   if (k.kind === 'review') {
     const r = k.rev || {};
@@ -5585,87 +5754,116 @@ function rvLevelNote(x) {
 // 23 December 2026 every one, not only pay-now positions) is written by a computer that is ready:
 // BG Play is asked first (RVX.h1; only BG Play's review page opened from Progress has it). On 'sent' an entry stands in
 // x.deep with where it is (it does no work here: no engine pass, no Claude); on 'done' the kept analysis is shown in its
-// place, as rvKeep replaces an old kept entry; on 'fell' it is run here as before. Any other answer: run here at once. A
-// typed question, another play from the list and the cube view of a roll are never sent. Leaving the review does not cancel it.
+// place, as rvKeep replaces an old kept entry; on 'fell' it is run here as before. Any other answer: run here at once.
+// Leaving the review does not cancel it. (29 December 2026) A typed question, another play from the list and the cube view of a
+// roll are sent too: each is a job of its own (w: rvWhat's, with ask), and the job carries all a computer needs to send Claude
+// what this page would: rvH1Ask.
 // (the queue, 23 December 2026) It is a job in a queue: BG Play gives the line ("Queued for …", "Writing on …"), the entry
 // has Cancel and "Write it here instead"; one that failed there says why, with Retry and "Write it here"; Explain opened
 // again shows a job still going (rvH1Open); with no computer ready it is written here, with the offer to queue it.
-function rvH1Entry(arr, lv, renew, key) {
-  const d = { q: '', level: lv, text: '', state: 'run', step: '', h1: { ph: '', name: '', line: '' }, t0: Date.now() };
+let rvH1n = 0;
+function rvH1Entry(arr, lv, renew, key, w) {
+  const q = (w && w.ask) || '', d = { q, level: lv, text: '', state: 'run', step: '', w, n: ++rvH1n, h1: { ph: '', name: '', line: '' }, t0: Date.now() };
   const live = () => !!(S.explain && S.explain.deep === arr && arr.includes(d));
   const state = (s0) => {
     try {
       const s = JSON.parse(JSON.stringify(s0 || {}));
-      if (s.ph === 'can') return live() && !!S.explain.prompt && !arr.some((e) => e !== d && e.state === 'run');       // (the inbox: not before the engine's facts are in: the run needs them)
+      if (s.ph === 'can') return live() && !!S.explain.prompt && !arr.some((e) => e !== d && e.state === 'run' && !e.h1);       // (the inbox: not before the engine's facts are in: the run needs them)
       if (['wait', 'run', 'quiet', 'fail'].includes(s.ph)) {
         const re = s.ph !== d.h1.ph || (s.draft || '') !== (d.h1.draft || ''); d.h1 = s; if (XLEVELS[s.level]) d.level = s.level; d.state = s.ph === 'fail' ? 'err' : 'run';
         if (live()) { if (re) render(); else rvH1Paint(d); } return true;
       }
-      const was = live(); if (arr.includes(d)) arr.splice(arr.indexOf(d), 1);
+      const was = live();
+      if (s.ph === 'done' && q) {          // its answer, kept by now, takes its place (also in an explanation that is closed: the visit's)
+        const put = (a) => { const i = arr.indexOf(d); if (i < 0) return; arr.splice(i, 1, ...(a ? [rvAnsEntry(a, true)] : [])); if (S.explain && S.explain.deep === arr) render(); if (rvIb()) RVX.ib.look(); };
+        Promise.resolve(RVX.kept({ ...w, op: 'answers' })).then((L) => put(JSON.parse(JSON.stringify(L || [])).find((e) => e.h1 === s.rq)), () => put(null));
+        return true;
+      }
+      if (arr.includes(d)) arr.splice(arr.indexOf(d), 1);
       if (s.ph === 'done') {
+        rvRollsLoad(true);          // (what the computer rolled out for it: in the list once the explanation closes)
         if (!was) { if (key) delete xcache[key]; return true; }          // (opened again later: the kept analysis is looked up then)
         rvKept(explainTarget()).then((k) => {
-          if (S.explain && S.explain.deep === arr && k) { for (const e of arr.filter((e) => e.kept || e.tag === 'kept')) arr.splice(arr.indexOf(e), 1); rvKeptShow(S.explain, k); } else render();
+          if (S.explain && S.explain.deep === arr && k) { for (const e of arr.filter(rvIsKept)) arr.splice(arr.indexOf(e), 1); rvKeptShow(S.explain, k); } else render();
         });
         return true;
       }
-      if (s.ph === 'fell' && was) { if (s.why) toast(s.why, 3500); S.explain.renew = renew || !!rvShown(S.explain); S.explain.h1Local = true; runDeeper(null, d.level); return true; }
+      if (s.ph === 'fell' && was) {
+        const x = S.explain; if (s.why) toast(s.why, 3500); x.h1Local = true; x.h1NoQ = '';
+        if (q) { x.renew = false; x.asking = false; x.qDraft = q; render(); } else x.renew = renew || !!rvShown(x);
+        runDeeper(null, d.level); return true;
+      }
       if (was) render();
       return s.ph !== 'fell';
     } catch (e) { return false; }
   };
   return { d, state };
 }
-// What was rolled out by hand here first (null: nothing): it is in what Claude is sent, so the computer rolls the same out
-// before it writes: the preset, and the plays. undefined: a state the computer can't make again (two presets mixed, or a
-// rollout started before the list was at 3-ply throughout): such a decision is written here.
-function rvH1Ro() {
-  const r = S.res, nm = (n) => Object.keys(RO_PRESETS).find((k) => RO_PRESETS[k].preset === n);
-  if (!r.rollout || !r.rollout.done) return null;
-  if (r.kind !== 'checker') return { preset: nm(r.rollout.preset) };
-  const L = ranked().filter((p) => p.ref.ro), n = [...new Set(L.map((p) => p.ref.roPreset))];
-  return n.length === 1 && nm(n[0]) && r.plays.every((p) => p.e3 != null) ? { preset: nm(n[0]), plays: L.map((p) => p.name) } : undefined;
+// What is rolled out now, with its results (posAsk's shape; null: nothing). It is in what Claude is sent, so it goes with a job, and the
+// computer puts it into its own ranking (rvRoPut). (Until 29 December 2026 it named the plays still without their 3-ply value as well: a
+// rollout ended the pass that gives them, and Claude is told each play's level. The pass goes on after a rollout now, on every device.)
+function rvRoNow() {
+  const r = S.res; if (!r || !r.done) return null; const M = r.kind === 'checker', o = r.rollout && r.rollout.done ? r.rollout : null, L = M ? ranked() : [];
+  const rows = L.filter((p) => p.ref.ro).map((p) => ({ n: p.name, roe: p.ref.ro.e, rose: p.ref.ro.se || 0, rop: posNum(p.ref.ro.p || []), rops: p.ref.roPreset, ...(p.ref.ro.eng ? { eng: p.ref.ro.eng } : {}) }));
+  return o || rows.length ? { ...(o ? { ro: { label: o.label, preset: o.preset, ...(o.eng ? { eng: o.eng } : {}), ...(o.L ? { L: posLt(o.L) } : {}) } } : {}), ...(rows.length ? { rows } : {}) } : null;
 }
-// the decision on screen as BG Play is asked about it, or null: not one that is sent
-function rvH1Ask() {
-  const it = S.rvItem;
-  if (!RVX || typeof RVX.h1 !== 'function' || RV.qx || !it || !S.res || rvCubeView() || (S.res.kind === 'checker') !== !!it.dice) return null;
-  const t = explainTarget(), ro = rvH1Ro(); if (ro === undefined) return null;
-  if (S.res.kind !== 'checker') return { item: it.id, kind: 'cube', you: /^(Double|Redouble)$/.test(t.v.you) ? 'Double' : 'No double', opp: String(t.v.opp || ''), ro, parts: Math.min(S.workers, 4) };
-  if (!S.rvPlayed || !t.sel || !t.best || !sameB(t.sel.b, S.rvPlayed)) return null;
-  return { item: it.id, kind: 'checker', playedB: S.rvPlayed.slice(), bestB: t.best.b.slice(), ro };
+// ... for a job: nothing where all of it is kept with the game anyway: the computer finds it there (quiz.js xExec); a round of Play From
+// Position has no such record
+function rvRoJob() { const r = S.res, o = rvRoNow(), k = r && !RVX.pfp && r.kro; return !o || !k || (r.kind === 'checker' ? o.rows.some((x) => !k.has.includes(x.n)) : r.rollout !== k.ro) ? o : null; }
+function rvRoPut(k0) {
+  const k = k0 || {}, r = S.res, was = (ranked()[S.sel] || {}).name; r.rollout = null; for (const p of r.plays || []) { delete p.ro; delete p.roPreset; }
+  if (r.kind === 'checker') selKeep(was); posRoBack(k);
 }
-async function rvH1(x, level, any) {
+// A deep pass begins from what was rolled out as its explanation opened: noted as it is first drawn, for a computer to begin from the
+// same. (The explanation's prompt can be older, from before a High's rollouts: it is kept with its ranking left out for a checker
+// play, and a cube's is made anew after a rollout, so nothing of that state is in what Claude is sent: whole_request.py, W1.)
+function rvRoSee(x) { if (!RV.qx && !POS && x && !x.early && x.t && S.res && !('ro1' in x)) x.ro1 = rvRoJob(); }
+// what is asked of BG Play for x at this moment, q: the typed question; null: not one that is sent
+function rvH1Ask(x, q, but) {
+  const w = !RVX || typeof RVX.h1 !== 'function' ? null : rvWhat(); if (!w) return null;
+  const ro = x && 'ro1' in x ? x.ro1 : rvRoJob(), said = q ? x.deep.filter((d) => d.state === 'done' && d !== but).map((d) => ({ q: d.q || '', text: d.text })) : [];
+  return { ...w, ro, ...(q ? { ask: q, ...(said.length ? { said: { text: x.text || '', deep: said } } : {}) } : {}) };
+}
+const rvSame = (d, w) => !!(d.h1 && d.w && (d.w.cmp || '') === (w.cmp || '') && (d.w.view || '') === (w.view || '') && (d.w.ask || '') === (w.ask || ''));
+// retryOf: a run here that failed, or was not checked: "Try again" goes the way of a first try
+async function rvH1(x, level, any, q, retryOf) {
   try {
-    const ask = x && rvH1Ask(); if (!ask) return false;
-    const lv = levelOf(level), renew = !!x.renew, arr = x.deep, { d, state } = rvH1Entry(arr, lv, renew, x.t && x.t.key);
+    const ask = x && rvH1Ask(x, q || '', retryOf); if (!ask) return false;
+    if (x.deep.some((d) => rvSame(d, ask) && d.state === 'run')) { toast('It is in the queue already', 2500); return true; }
+    const lv = levelOf(level), renew = retryOf ? !!retryOf.renew : !q && !!x.renew, arr = x.deep, { d, state } = rvH1Entry(arr, lv, renew, x.t && x.t.key, ask);
     x.h1Asking = true;
     let r = '';
     try { r = await Promise.race([Promise.resolve(RVX.h1({ ...ask, level: lv, replace: renew, any: !!any }, { state })), new Promise((res) => setTimeout(() => res('no answer'), 5000))]); }
     finally { x.h1Asking = false; }
-    for (const e of arr.filter((e) => e.h1 && e !== d)) arr.splice(arr.indexOf(e), 1);         // (one that failed there: this one takes its place)
-    x.h1No = r === 'no computer';
+    if (r === 'asked') { toast('It is in the queue already', 2500); return true; }
+    for (const e of arr.filter((e) => e !== d && rvSame(e, ask))) arr.splice(arr.indexOf(e), 1);         // (one that failed there: this one takes its place)
+    x.h1No = !q && r === 'no computer'; x.h1NoQ = q && r === 'no computer' ? q : '';
     if (r !== 'sent') return false;
-    if (S.explain !== x) return true;
-    x.renew = false; arr.push(d); x.asking = false; render(); scrollDeep();
+    if (retryOf && arr.includes(retryOf)) arr.splice(arr.indexOf(retryOf), 1);
+    if (S.explain !== x) { arr.push(d); return true; }
+    x.renew = false; if (q) x.qDraft = ''; arr.push(d); x.asking = false; render(); scrollDeep();
     return true;
   } catch (e) { x.h1Asking = false; return false; }
 }
-// Explain opened: a job of this decision still going, or one that failed there
+// Explain opened: the answers kept with the decision; the jobs of what is on screen still going, or failed there
 async function rvH1Open(x) {
   try {
-    const ask = rvH1Ask(); if (!ask || x.deep.some((e) => e.h1)) return;
-    const arr = x.deep, { d, state } = rvH1Entry(arr, 'high', false, x.t && x.t.key);
-    if (await RVX.h1({ ...ask, op: 'state' }, { state }) === 'sent' && S.explain && S.explain.deep === arr && !arr.some((e) => e.h1)) { arr.push(d); render(); }
+    await rvAnsOpen(x); if (S.explain !== x) return;
+    const w = rvH1Ask(x, ''); if (!w) return; const arr = x.deep, L = await RVX.h1({ op: 'list', item: w.item }); if (!Array.isArray(L)) return;
+    for (const j of JSON.parse(JSON.stringify(L)).filter((j) => j.cmp === (w.cmp || '') && j.view === (w.view || ''))) {
+      const o = { ...w, ask: j.ask }; if (arr.some((e) => rvSame(e, o))) continue;
+      const { d, state } = rvH1Entry(arr, j.level, false, x.t && x.t.key, o);
+      if (await RVX.h1({ ...o, op: 'state' }, { state }) === 'sent' && S.explain && S.explain.deep === arr && !arr.some((e) => rvSame(e, o))) { arr.push(d); render(); }
+    }
   } catch (e) { /* as if there were none */ }
 }
 const rvGoes = () => { try { return !!(RVX && RVX.goes && !RV.qx && RVX.goes()); } catch (e) { return false; } };      // (25 December 2026) a Medium or High goes on without this page
 const rvH1Line = (d) => esc((d.h1 && d.h1.line) || 'Sent to a computer');
 function rvH1Html(d) {
   if (POS) return posJobHtml(d);
-  const s = d.h1 || {}, b = (op, label) => `<button style="min-height:28px;margin-left:4px" onclick="rvH1Op('${op}')">${label}</button>`;
-  return `<div class="deep" id="rvH1"><div class="dq">${XLEVELS[d.level].name} <span class="muted" style="font-weight:400">· ${s.own ? 'on' : 'sent to'} ${esc(s.name || 'a computer')}</span></div>
-    <div class="xfoot${s.ph === 'fail' ? ' close' : ''}"><span class="status"><span class="${s.ph === 'fail' ? '' : 'run'}" id="rvH1s">${rvH1Line(d)}</span></span> ${s.ph === 'fail' ? b('retry', 'Retry') + b('here', 'Write it here') : b('cancel', 'Cancel') + (s.own && s.ph !== 'quiet' ? '' : b('here', s.ph === 'quiet' ? 'Write it here' : 'Write it here instead'))}</div>${rvDraft(s)}</div>`;
+  const s = d.h1 || {}, id = d.q ? `rvH1-${d.n}` : 'rvH1', b = (op, label) => `<button style="min-height:28px;margin-left:4px" onclick="rvH1Op('${op}'${d.q ? `, ${d.n}` : ''})">${label}</button>`;
+  return `<div class="deep" id="${id}"><div class="dq">${XLEVELS[d.level].name}${d.q ? `: <i>${esc(d.q)}</i>` : ''} <span class="muted" style="font-weight:400">· ${s.own ? 'on' : 'sent to'} ${esc(s.name || 'a computer')}</span></div>
+    <div class="xfoot${s.ph === 'fail' ? ' close' : ''}"><span class="status"><span class="${s.ph === 'fail' ? '' : 'run'}" id="${d.q ? `rvH1s-${d.n}` : 'rvH1s'}">${rvH1Line(d)}</span></span> ${s.ph === 'fail' ? b('retry', 'Retry') + b('here', 'Write it here') : b('cancel', 'Cancel') + (s.own && s.ph !== 'quiet' ? '' : b('here', s.ph === 'quiet' ? 'Write it here' : 'Write it here instead'))}</div>${rvDraft(s)}</div>`;
 }
 // (24 December 2026) the writer's text of a job a computer is checking, under its line, until the checked one takes its place
 const rvDraft = (s) => (s.draft ? `<div class="rvdraft"><div class="xfoot"><b>Draft, not checked yet.</b> The checked version replaces it.</div>${md(s.draft)}</div>` : '');
@@ -5674,19 +5872,20 @@ function rvHold() {
   const el = $('xtext'); if (!el || !RVX || !RVX.hold || !(document.querySelector('.rvdraft') || (S.explain && (S.explain.deep || []).some((d) => d.h1 && d.h1.draft)))) return null;
   const put = RVX.hold(el); return put && (() => { const e2 = $('xtext'); if (e2) put(e2); });
 }
-function rvH1Paint(d) { const el = $('rvH1s'); if (el) el.innerHTML = rvH1Line(d); }
-function rvH1Op(op) {
-  const x = S.explain, d = x && x.deep.find((e) => e.h1); if (!d) return;
+function rvH1Paint(d) { const el = $(d.q ? `rvH1s-${d.n}` : 'rvH1s'); if (el) el.innerHTML = rvH1Line(d); }
+function rvH1Op(op, n) {
+  const x = S.explain, d = x && x.deep.find((e) => e.h1 && (n ? e.n === n : !e.q)); if (!d) return; const w = d.w || {};
   if (op === 'cancel') { x.deep.splice(x.deep.indexOf(d), 1); render(); }
-  try { Promise.resolve(RVX.h1({ op, item: S.rvItem ? S.rvItem.id : '' }, {})).catch(() => {}); } catch (e) { /* the host is gone */ }
+  try { Promise.resolve(RVX.h1({ op, item: S.rvItem ? S.rvItem.id : '', cmp: w.cmp || '', view: w.view || '', ask: w.ask || '' }, {})).catch(() => {}); } catch (e) { /* the host is gone */ }
 }
 // under a run made here because no computer was ready
-const rvH1No = (d) => (d.h1No ? `<div class="muted" id="rvH1no" style="margin-top:3px">No computer is ready: writing here; keep this screen open. <button style="min-height:28px" onclick="rvH1Queue()">Queue it for a computer instead</button></div>` : (REVIEW || POS) && !RV.qx && RVX && RVX.goes ? `<div class="muted" id="rvStay" style="margin-top:3px">${d.q ? 'An answer to a question' : 'This one'} is written on this page: leaving the explanation stops it.</div>` : '');
+const rvNoQ = (d) => !!(d.q && d.state === 'run' && !d.h1 && S.explain && S.explain.h1NoQ === d.q);          // (a question's run)
+const rvH1No = (d) => (d.h1No || rvNoQ(d) ? `<div class="muted" id="rvH1no" style="margin-top:3px">No computer is ready: writing here; keep this screen open. <button style="min-height:28px" onclick="rvH1Queue()">Queue it for a computer instead</button></div>` : (REVIEW || POS) && !RV.qx && RVX && RVX.goes ? `<div class="muted" id="rvStay" style="margin-top:3px">${d.q ? 'This answer' : 'This one'} is written on this page: leaving the explanation stops it.</div>` : '');
 function rvH1Queue() {
   if (POS) return posQueue();
-  const x = S.explain, d = x && x.deep.find((e) => e.h1No && e.state === 'run'); if (!d) return;
+  const x = S.explain, d = x && x.deep.find((e) => (e.h1No && e.state === 'run') || rvNoQ(e)); if (!d) return;
   x.deep.splice(x.deep.indexOf(d), 1); if (d.abort) d.abort();
-  x.renew = !!d.renew; rvH1(x, d.level, true).then((ok) => { if (!ok) render(); });
+  x.renew = !!d.renew; rvH1(x, d.level, true, d.q).then((ok) => { if (!ok) render(); });
 }
 // ------------------------------------------------------------- "Roll out" on a computer (BG Play on a phone, 27 December 2026)
 // The user, 26 December: "Roll out" by hand on the phone runs on a computer. BG Play says whether one is open (RVX.roll); then
@@ -5699,17 +5898,23 @@ function rvH1Queue() {
 const rvRollKey = () => `${toXgid(S.pos)}|${S.roPreset}`;
 const rvRollAsk = (r, on) => { try { return RVX && RVX.roll && !RV.qx ? RVX.roll(r, on) : null; } catch (e) { return null; } };
 function rvRollGo() {
-  const at = RV.rollAt; RV.rollAt = null; if (RV.rollHere) { RV.rollHere = false; return null; }
+  // (both name their decision: a rollout that did not start, the decision left first, says nothing of the next one)
+  const key = rvRollKey(), at = RV.rollAt && RV.rollAt.key === key ? RV.rollAt.names : null, here = RV.rollHere; RV.rollAt = null; RV.rollHere = null; if (here === true || here === key) return null;
   if (!at && rvRollAsk({ op: 'can' }) !== true) return null;
-  const A = { calls: [], at: at || null, key: rvRollKey(), ph: 'wait', line: at ? '' : 'Sending it to a computer…', pc: 0, r: S.res };
-  A.job = (msg, onp) => new Promise((res, rej) => { A.calls.push({ msg, res, rej, onp }); if (A.calls.length === 1) setTimeout(() => rvRollSend(A), 0); });
+  const A = { calls: [], at, key, ph: 'wait', line: at ? '' : 'Sending it to a computer…', pc: 0, r: S.res };
+  // (29 December 2026) the second round's jobs: the computer has done them with the first (A.got), from what rvRollSend sent; one it did not is run here
+  A.job = (msg, onp) => { if (A.got) { const i = A.got.cmds.findIndex((m) => rvRollSame(m, msg)); return i >= 0 && A.got.res[i] ? Promise.resolve(A.got.res[i]) : job(msg, onp); }
+    return new Promise((res, rej) => { A.calls.push({ msg, res, rej, onp }); if (A.calls.length === 1) setTimeout(() => rvRollSend(A), 0); }); };
   return A;
 }
+const rvRollSame = (a, b) => a && b && a.cmd === b.cmd && a.n === b.n && a.preset === b.preset && a.seed === b.seed && JSON.stringify(a.post || a.board) === JSON.stringify(b.post || b.board);
 const rvRollLive = (A) => !!(S.res && S.res === A.r && S.res.rollout && S.res.rollout.away === A);
 function rvRollSend(A) {
   if (!rvRollLive(A)) return;
   const names = A.r.kind === 'checker' ? A.calls.map((c) => (A.r.plays.find((p) => sameB(p.b, c.msg.post)) || {}).name || '') : [];
-  if (rvRollAsk(A.at ? { op: 'attach', key: A.key } : { key: A.key, names, cmds: A.calls.map((c) => c.msg) }, { state: (s) => rvRollState(A, s) }) !== 'sent') rvRollFell(A);
+  // more: the other plays with their values by depth, from which the computer picks the second round (ROLLOUT.second), as startRollout would here
+  const more = A.r.kind === 'checker' && A.r.rollout.preset === ROLLOUT.standard.preset ? rankedBare().filter((p) => p.err < 0.5).map((p) => ({ post: p.b, e: [1, 2, 3, 4].map((k) => (p.ref['e' + k] == null ? null : p.ref['e' + k])) })) : null;
+  if (rvRollAsk(A.at ? { op: 'attach', key: A.key } : { key: A.key, names, cmds: A.calls.map((c) => c.msg), ...(more ? { more } : {}) }, { state: (s) => rvRollState(A, s) }) !== 'sent') rvRollFell(A);
 }
 // BG Play's word; true: this decision is still the one on screen
 function rvRollState(A, s0) {
@@ -5717,8 +5922,8 @@ function rvRollState(A, s0) {
   const s = JSON.parse(JSON.stringify(s0 || {})), ph = A.ph;
   if (s.ph === 'can') return true;
   if (s.ph === 'done') {
-    const same = (a, b) => a && b && a.cmd === b.cmd && a.n === b.n && a.preset === b.preset && a.seed === b.seed && JSON.stringify(a.post || a.board) === JSON.stringify(b.post || b.board);
-    const out = A.calls.map((c) => { const i = (s.cmds || []).findIndex((m) => same(m, c.msg)); return i < 0 ? null : (s.res || [])[i]; });
+    A.got = { cmds: s.cmds || [], res: s.res || [] };
+    const out = A.calls.map((c) => { const i = (s.cmds || []).findIndex((m) => rvRollSame(m, c.msg)); return i < 0 ? null : (s.res || [])[i]; });
     A.calls.forEach((c, i) => (out[i] ? c.res(out[i]) : c.rej(new Error('no result')))); return true;
   }
   if (s.ph === 'fell') { if (s.why) toast(s.why, 3500); rvRollFell(A); return true; }
@@ -5728,7 +5933,7 @@ function rvRollState(A, s0) {
   return true;
 }
 // rolled out here after all
-function rvRollFell(A) { if (!rvRollLive(A)) return; A.r.rollout = A.r.rollout.had || null; RV.rollHere = true; startRollout(); }
+function rvRollFell(A) { if (!rvRollLive(A)) return; A.r.rollout = A.r.rollout.had || null; RV.rollHere = A.key; startRollout(); }
 function rvRollOp(op) {
   const A = S.res && S.res.rollout && S.res.rollout.away; if (!A) return;
   if (op === 'retry') { A.ph = 'wait'; A.line = 'Sending it to a computer…'; render(); if (rvRollAsk({ op, key: A.key }, { state: (s) => rvRollState(A, s) }) !== 'sent') rvRollFell(A); return; }
@@ -5744,8 +5949,60 @@ function rvRollBar(A) {
 function rvRollSee() {
   const r = S.res; if (!RVX || !RVX.roll || RV.qx || S.mode !== 'results' || S.explain || !r || !r.done || r.waiting || r.error || r.rollout || r === RV.rollSeen || !S.pos) return;
   RV.rollSeen = r; const j = rvRollAsk({ op: 'state', key: rvRollKey() }); if (!j) return;
-  setTimeout(() => { if (S.res === r && !r.rollout && !S.explain) { RV.rollAt = (j.names || []).map(String); startRollout(); } }, 0);
+  setTimeout(() => { if (S.res === r && !r.rollout && !S.explain) { RV.rollAt = { key: rvRollKey(), names: (j.names || []).map(String) }; startRollout(); } }, 0);
 }
+// "Roll out" on this page (the analyzer's startRollout asks these: RO_HOST): a kept position is analysed again first, and keeps the
+// rollout; on a phone a computer takes it; the plays are those a phone's job or a rollout found again named, else the page's own choice
+Object.assign(RO_HOST, { ready: () => !POS || posLive(), away: rvRollGo, names: (A) => (A && A.at) || (RV.qx && RV.qx.rollout && RV.qx.rollout.plays) || null, kept: (by, name) => { if (POS) posKeepRank(); else rvRollsGive(by, name); },
+  have: async (r) => { if (POS || RV.qx || r.kro) return; await rvRollsLoad(true); if (S.res === r) rvRollsPut(true); }, bar: rvRollBar });
+// ------------------------------------------------------------- the rollouts kept with the game (29 December 2026; BG Play: PG.rolls)
+// What was rolled out of a decision of the game before, by the tracking, an explanation, by hand, here or on another device, goes into
+// this page's own ranking as soon as that is done (RVX.rolls.give; rvRoNow's shape, with the board after each play), so its list is the one
+// table: S.res.kro { by, name, at, kind, games, engine, has (the plays), ro } says so, and rvRollsLine under the list. One that comes late goes in when it
+// comes, never while an explanation is open or a rollout runs. What this page rolls out itself is given back (take). For a decision with
+// nothing kept (a game tracked before) all is as it was: the box "Rollout when tracked" over the page's own analysis (rvRoBlock).
+const rvRollsOn = () => !!(RVX && (RVX.rolls || RVX.pfp) && !RV.qx && !POS && S.rvItem);
+function rvRollsLoad(fresh, n = 0) {
+  if (!rvRollsOn()) return Promise.resolve(null);
+  const it = S.rvItem, key = rvKey(it), was = RV.kro.get(key), t0 = Date.now(); if (was && !fresh) return was.p;
+  const o = { v: was ? was.v : undefined }; RV.kro.set(key, o);
+  return (o.p = Promise.resolve(RVX.pfp ? pfRolls() : RVX.rolls.give({ item: it.id, view: rvCubeView() ? 'cube' : '', fresh: !!fresh })).then((k) => JSON.parse(JSON.stringify(k || null)), () => null).then((k) => {
+    o.v = k; const here = S.rvItem === it && rvKey(it) === key; if (here && k && !S.explain) rvRollsPut();
+    if (!k && n < 3 && Date.now() - t0 > 4000) setTimeout(() => { if (S.rvItem === it && rvKey(it) === key && RV.kro.get(key) === o) rvRollsLoad(true, n + 1); }, 3000);          // (the database was slow: asked again)
+    return k;
+  }));
+}
+const rvRollsHave = () => { const o = rvRollsOn() ? RV.kro.get(rvKey(S.rvItem)) : null; return o ? o.v : null; };
+// into the list; late: by a Medium or High that begins, under its open explanation. What stands here already on the same rung stays
+function rvRollsPut(late) {
+  const k = rvRollsHave(), r = S.res; if (!k || !r || !r.done || r.waiting || r.error || S.mode !== 'results' || (S.explain && !late) || bgRolls() || (r.kro && r.kro.at === k.at && r.kro.n === (k.rows || []).length)) return;
+  const M = r.kind === 'checker', good = M ? r.plays.some(roGood) : !!(r.rollout && r.rollout.done && ROLLOUT.takes(r.rollout.preset, r.rollout.eng)), takes = ROLLOUT.takes(k.ro.preset, k.ro.eng);
+  if (good && !takes) return;
+  const x = JSON.parse(JSON.stringify(k)); if (!good) { r.rollout = null; for (const p of r.plays || []) { delete p.ro; delete p.roPreset; } }
+  if (good && M) x.rows = x.rows.filter((y) => !r.plays.some((p) => p.ro && (y.b ? sameB(p.b, y.b) : p.name === y.n)));
+  if (r.rollout) delete x.ro; const was = M ? (ranked()[S.sel] || {}).name : '';
+  r.kro = { by: k.by, name: k.name, at: k.at, kind: k.kind, games: k.games, engine: k.engine, n: (k.rows || []).length };          // (before posRoBack draws)
+  if (x.ro || (x.rows || []).length) posRoBack(x);
+  r.kro.ro = r.rollout; r.kro.has = M ? r.plays.filter((p) => p.ro && k.rows.some((y) => (y.b ? sameB(p.b, y.b) : p.name === y.n))).map((p) => p.name) : [];
+  if (M) { if (RV.follow) rvSync(); else selKeep(was); } pickPreview(); render();
+}
+function rvRollsSee() { if (!rvRollsOn()) return; if (!RV.kro.has(rvKey(S.rvItem))) rvRollsLoad(); else if (rvRollsHave()) rvRollsPut(); }
+// what was rolled out here (or for this page on a computer: name), given back; nothing where the game has no record of its own
+function rvRollsGive(by, name) {
+  const r = S.res, o = rvRoNow(); if (!o) return; const P = roAt(r).preset, M = r.kind === 'checker';
+  const s = { by, name: name || '', ro: { preset: P, label: '', ...(o.ro && o.ro.L ? { L: o.ro.L } : {}) }, ...(M ? { rows: r.plays.filter((p) => p.ro && !p.ro.eng && p.roPreset === P).map((p) => ({ n: p.name, b: p.b.slice(), roe: p.ro.e, rose: p.ro.se || 0, rop: posNum(p.ro.p || []), rops: P })) } : {}) };
+  if (RV.qx) { try { if (RV.qx.onRolled) RV.qx.onRolled(s); } catch (e) { /* the host is gone */ } return; }
+  if (!rvRollsOn() || RVX.pfp) return; const it = S.rvItem;          // (a round's: with its position, pfPut)
+  Promise.resolve(RVX.rolls.take({ item: it.id, view: rvCubeView() ? 'cube' : '', set: s })).then((ok) => { if (ok && S.rvItem === it) rvRollsLoad(true).then(() => { if (S.rvItem === it && !S.explain) render(); }); }, () => {});
+}
+// the line under the table: when, where and how it was rolled out; a full review's cost where that is the one Progress counts
+function rvRollsLine() {
+  const r = S.res, k = r && r.kro; if (!k || !S.rvItem) return ''; const M = r.kind === 'checker', day = (t) => { const d = new Date(t); return isNaN(d) ? '' : `, ${d.getDate()} ${['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][d.getMonth()]}`; };
+  const how = { tracking: 'when the game was tracked', hand: 'by hand', chat: 'in a chat' }[k.by] || 'for an explanation', x = rvRo0();
+  return `<div class="muted small rvkro">Rolled out ${how}${k.kind === 'quick' ? ' (Quick)' : ''}: ${+k.games || 0} games${M ? ' a play' : ''}${k.name ? `, on ${esc(k.name)}` : ''}${day(k.at)}.${ROLLOUT.takes(3, k.engine) ? '' : ' By an earlier build of the engine: a Medium or High rolls it out again.'}${
+    x && x.src === 'rv' ? ` Your full review's cost: <span class="ecost ${rvBand(x.c)}">${x.c < 0.0005 ? 'best' : '−' + x.c.toFixed(3)}</span>, which is the one Progress counts.` : ''}</div>`;
+}
+function rvRollsLinePut(s) { if (S.mode !== 'results' || S.explain || s.querySelector('.rvkro')) return; const at = s.querySelector(':scope > .list, :scope > .cubebox'), h = at ? rvRollsLine() : ''; if (h) at.insertAdjacentHTML('afterend', h); }
 // ------------------------------------------------------------- the Blunder Quiz's Explain (BG Play, 2026-11-28)
 // BG Play opens this page hidden for one quiz position (RVX.qx) and reuses its explanation code: mode 'deeper' runs Go
 // deeper (the project's deep pass on the device, then Claude Opus 5.6 at high effort, two verifiers and one revision) without the
@@ -5777,14 +6034,18 @@ async function rvQx() {
       if (!(S.res.rollout && S.res.rollout.done)) throw new Error('The rollout stopped');
     }
     if (!(await rulesReady(true))) throw new Error(RULES_MISSING);      // (S4, item 7: 3 tries, then this message)
+    // (29 December 2026) another play of the list: its row selected, the game's play as it is; what was rolled out by hand put in with its results
+    if (X.pick) { const i = rvSelRow({ cmp: X.pick.name, cmpB: X.pick.b }); if (i < 0) throw new Error('its play is not in the list'); RV.follow = false; S.sel = i; pickPreview(); }
     let bgw = null;                                         // (hand-off chat 4) the background pass ends first, as the analyzer's Explain waits
     if (bgLive()) { say('Finishing the engine’s list…'); bgw = await bgWait(); if (RV.qxStop) throw new Error('Stopped'); }
+    if (X.rolled) rvRoPut(JSON.parse(JSON.stringify(X.rolled)));
     say('Gathering the facts on this device…');
     const tq0 = performance.now();
     const t = explainTarget();
     const prompt = nameSwap(S.res.kind === 'checker' ? promptChecker(t, await gatherChecker(t)) : promptCube(t, await gatherCube()));
     if (RV.qxStop) throw new Error('Stopped');
-    x = S.explain = { bgw, t, text: String(X.quick || ''), by: '', check: null, prompt, deep: [], ...(POS ? posJobSaid(t) : {}), state: 'done', step: '', err: '', qDraft: X.q || '' };
+    const said = X.said && X.q ? { text: String(X.said.text || ''), deep: JSON.parse(JSON.stringify(X.said.deep || [])).map((d) => ({ q: String(d.q || ''), text: String(d.text || ''), level: 'high', state: 'done', step: '' })) } : {};
+    x = S.explain = { bgw, t, text: String(X.quick || ''), by: '', check: null, prompt, deep: [], ...(POS ? posJobSaid(t) : said), state: 'done', step: '', err: '', qDraft: X.q || '' };
     if (X.mode === 'ahead') {                               // (24 December 2026) the engine's part of a Medium or High alone, its answers kept by BG Play (X.jobs)
       const st = (m) => say(m); st.calls = []; await deepEnginePass(x, st); if (RV.qxStop) throw new Error('Stopped');
       X.onDone({ ahead: true }); return;
@@ -6076,10 +6337,17 @@ function posShow(d, want) {
 const posNewest = (d) => [d.quick, d.deep, ...(d.ans || [])].filter(Boolean).sort((a, b) => (String(a.at) < String(b.at) ? 1 : -1))[0] || null;
 const posL = (t) => { const [nd, dt, dp, bv, p0, p1, p2, p3, p4, se1, se2] = posNums(t); return { equity_nd: nd, equity_dt: dt, equity_dp: dp, is_beaver: !!bv, probs: [p0, p1, p2, p3, p4], ...(se1 != null ? { nd_se: se1, dt_se: se2 } : {}) }; };
 const posLt = (L) => posNum([L.equity_nd, L.equity_dt, L.equity_dp, L.is_beaver ? 1 : 0, ...L.probs, ...(L.nd_se != null ? [L.nd_se, L.dt_se] : [])]);
-const posRo = (r) => ({ e: r.roe, se: r.rose, p: posNums(r.rop) });
+const posRo = (r) => ({ e: r.roe, se: r.rose, p: posNums(r.rop), ...(r.eng ? { eng: r.eng } : {}) });          // (eng: made by another engine build)
+// (29 December 2026) a position's kept rollouts name the engine build that made them; those kept before that have none: they are of the
+// builds before the two repairs (shared/rolls.js FIXED). As the page has them: eng only where it is another build's. Shown as they
+// are; a Medium or High does not rest on them, it rolls out again
+function posOwn(k) {
+  const of = (x) => { const { eng, ...y } = x; return eng === ROLLOUT.ENGINE_V ? y : { ...y, eng: eng || 'before 29 December 2026' }; };
+  return !k ? k : { ...k, ...(k.ro ? { ro: of(k.ro) } : {}), ...(k.rows ? { rows: k.rows.map((r) => (r.roe != null ? of(r) : r)) } : {}) };
+}
 function posRes(d) {
-  const k = d.rank, out = { kind: d.kind, depth: k.lv, t: [], plays: [], levels: {}, rollout: null, done: true, run: gen, frozen: { at: d.at, n: k.n || 0, done: !!k.done } };
-  if (k.ro) out.rollout = { done: true, prog: {}, label: k.ro.label, preset: k.ro.preset, ...(k.ro.L ? { L: posL(k.ro.L) } : {}) };
+  const k = posOwn(d.rank), out = { kind: d.kind, depth: k.lv, t: [], plays: [], levels: {}, rollout: null, done: true, run: gen, frozen: { at: d.at, n: k.n || 0, done: !!k.done } };
+  if (k.ro) out.rollout = { done: true, prog: {}, label: k.ro.label, preset: k.ro.preset, ...(k.ro.eng ? { eng: k.ro.eng } : {}), ...(k.ro.L ? { L: posL(k.ro.L) } : {}) };
   if (d.kind === 'cube') { for (const n of [1, 2, 3, 4]) if (k['l' + n]) out.levels[n] = posL(k['l' + n]); return out; }
   const bk = k.book ? JSON.parse(k.book) : null; if (bk) out.book = bk; if (k.floor) out.bookFloored = k.floor;
   out.plays = k.rows.map((r) => { const p = { name: r.n, b: keyBoard(r.b), lv: r.lv, e: r.e, own: r.own, err: r.err, probs: posNums(r.p) }; if (r.roe != null) { p.ro = posRo(r); p.roPreset = r.rops; }
@@ -6109,7 +6377,7 @@ function posAt() {             // an analysis starts: its document, if there is 
 // The ranking as it is shown now, small: the first 12 plays (and any other one rolled out, or selected), or the cube's levels
 function posRankNow(part) {
   const r = S.res; if (!r || r.frozen || r.error || !S.pos || S.mode !== 'results' || (part ? !(r.depth >= 2) : !r.done)) return null;
-  const ro = r.rollout && r.rollout.done ? { label: r.rollout.label, preset: r.rollout.preset, ...(r.rollout.L ? { L: posLt(r.rollout.L) } : {}) } : null;
+  const ro = r.rollout && r.rollout.done ? { label: r.rollout.label, preset: r.rollout.preset, eng: r.rollout.eng || ROLLOUT.ENGINE_V, ...(r.rollout.L ? { L: posLt(r.rollout.L) } : {}) } : null;
   const k = { lv: r.depth, done: !!r.done, ...(ro ? { ro } : {}) };
   if (r.kind === 'cube') { const L = cubeLevel(); if (!L) return null; for (const n of [1, 2, 3, 4]) if (r.levels[n]) k['l' + n] = posLt(r.levels[n]); return { rank: k, best: cubeVerdict(L, S.pos.cube, S.pos.game).title }; }
   const L = ranked(); if (!L.length) return null;
@@ -6117,7 +6385,7 @@ function posRankNow(part) {
   k.n = L.length; k.sel = sel ? sel.name : ''; if (r.bookFloored) k.floor = String(r.bookFloored);
   if (bk) k.book = JSON.stringify({ ...bk, plays: bk.plays.map(({ ref, ...p }) => p) });
   k.rows = L.filter((p, i) => i < POS_ROWS || p.ref.ro || p === sel).map((p) => ({ n: p.name, b: posKey(p.b), lv: p.lv, e: p.e, own: p.own, err: p.err, p: posNum(p.probs || []),
-    ...(p.ref.ro ? { roe: p.ref.ro.e, rose: p.ref.ro.se || 0, rop: posNum(p.ref.ro.p || []), rops: p.ref.roPreset } : {}), ...(p.unlisted ? { un: 1 } : {}), ...(bk && p.book ? { bi: bk.plays.indexOf(p.book) } : {}) }));
+    ...(p.ref.ro ? { roe: p.ref.ro.e, rose: p.ref.ro.se || 0, rop: posNum(p.ref.ro.p || []), rops: p.ref.roPreset, eng: p.ref.ro.eng || ROLLOUT.ENGINE_V } : {}), ...(p.unlisted ? { un: 1 } : {}), ...(bk && p.book ? { bi: bk.plays.indexOf(p.book) } : {}) }));
   return { rank: k, best: L[0].name };
 }
 function posFields(R) { const D = POS.doc && POS.doc.id === POS.id ? POS.doc : null; return posFieldsOf(R, POS.id, (D && D.from) || POS.from, D && D.made); }
@@ -6149,13 +6417,13 @@ async function posFinish(my) {
   if (!had) posKeepRank();
   while (my === gen && bgLive()) await bgSleep(40);
   if (my !== gen || !S.res || S.res.run !== my) return;
-  if (had && !S.res.rollout) posRoBack(D.rank);
+  if (had && !S.res.rollout) posRoBack(posOwn(D.rank));
   posKeepRank();
 }
 function posRoBack(k) {
   const r = S.res, was = (ranked()[S.sel] || {}).name;
-  if (r.kind === 'checker') for (const x of k.rows || []) { const p = x.roe != null && r.plays.find((y) => y.name === x.n); if (p) { p.ro = posRo(x); p.roPreset = x.rops; } }
-  if (k.ro && (r.kind !== 'checker' || r.plays.some((p) => p.ro))) r.rollout = { done: true, prog: {}, label: k.ro.label, preset: k.ro.preset, ...(k.ro.L ? { L: posL(k.ro.L) } : {}) };
+  if (r.kind === 'checker') for (const x of k.rows || []) { const p = x.roe != null && r.plays.find((y) => (x.b && typeof x.b !== 'string' ? sameB(y.b, x.b) : y.name === x.n)); if (p) { p.ro = posRo(x); p.roPreset = x.rops; } }
+  if (k.ro && (r.kind !== 'checker' || r.plays.some((p) => p.ro))) r.rollout = { done: true, prog: {}, label: k.ro.label, preset: k.ro.preset, ...(k.ro.eng ? { eng: k.ro.eng } : {}), ...(k.ro.L ? { L: posL(k.ro.L) } : {}) };
   if (r.kind === 'checker') selKeep(was); pickPreview(); render();
 }
 async function posSettled() { if (POS.fin) await POS.fin; }
@@ -6232,10 +6500,10 @@ const posSel = () => (S.res && S.res.kind === 'cube' ? '' : S.explain && S.expla
 // (what was said before goes into a question's prompt: it is read there)
 function posAsk(level, q, quiet) {
   const t = explainTarget(), T = posTgt(t), cube = S.res.kind === 'cube', D = POS.doc && POS.doc.id === POS.id ? POS.doc : null, R = S.res.frozen ? null : posRankNow(), k = S.res.frozen ? D && D.rank : R && R.rank; if (!k) return null;
-  const rows = (k.rows || []).filter((r) => r.roe != null).map(({ n, roe, rose, rop, rops }) => ({ n, roe, rose, rop, rops })), ro = k.ro || rows.length ? { ...(k.ro ? { ro: k.ro } : {}), ...(rows.length ? { rows } : {}) } : null;
+  const rows = (k.rows || []).filter((r) => r.roe != null).map(({ n, roe, rose, rop, rops, eng }) => ({ n, roe, rose, rop, rops, ...(eng ? { eng } : {}) })), ro = k.ro || rows.length ? { ...(k.ro ? { ro: k.ro } : {}), ...(rows.length ? { rows } : {}) } : null;
   const score = posScore(S.pos.game), what = cube ? `Cube: ${T.best}` : `${S.pos.dice.join('-')}: ${T.sel}`;
   if (R && POS.unkept && !quiet) posPut(posFields(R));                                  // (the computer writes into this document)
-  return { id: `x-${POS.id}-${posHash(`${T.sel}|${q}`).slice(0, 10)}`, ref: POS.id, xgid: toXgid(S.pos), sel: T.sel, best: T.best, level: levelOf(level), q, replace: !!(D && D.deep), ro, ...(cube ? { parts: Math.min(S.workers, 4) } : {}),
+  return { id: `x-${POS.id}-${posHash(`${T.sel}|${q}`).slice(0, 10)}`, ref: POS.id, xgid: toXgid(S.pos), sel: T.sel, best: T.best, level: levelOf(level), q, replace: !!(D && D.deep), ro,
     sw: !!S.colorSwap, pal: plainPalette(S.palette),
     title: `${what}${q ? `, your question: “${q.length > 40 ? `${q.slice(0, 38).trim()}…` : q}”` : ''} · Position, ${score.charAt(0).toLowerCase()}${score.slice(1)}` };
 }
@@ -6299,7 +6567,8 @@ const posBusy = () => !!((S.explain && (S.explain.state === 'run' || S.explain.p
 function posNewer() {
   const r = S.res, k = POS.doc && POS.doc.id === POS.id && POS.doc.rank; if (S.mode !== 'results' || !r || !r.done || S.explain || !k || posBusy()) return;
   if (r.frozen) { const s = (ranked()[S.sel] || {}).name; S.res = posRes(POS.doc); selKeep(s); pickPreview(); return render(); }
-  if (k.ro ? !r.rollout : (k.rows || []).some((x) => x.roe != null && !r.plays.some((p) => p.name === x.n && p.ro))) posRoBack(k); else render();
+  const o = posOwn(k), take = (x) => ROLLOUT.takes(x.preset, x.eng);          // (a Medium or High on a computer rolled out again what was Quick, or an older build's)
+  if (k.ro ? !r.rollout || (take(o.ro) && !take(r.rollout)) : (k.rows || []).some((x) => x.roe != null && !r.plays.some((p) => p.name === x.n && p.ro))) posRoBack(o); else render();
 }
 function posJobHtml(d) {
   const j = d.h1, b = (op, label) => `<button style="min-height:28px;margin-left:4px" onclick="posJobOp('${op}','${esc(j.id)}')">${label}</button>`;
@@ -6369,6 +6638,14 @@ function pfPut(f, ans) {
   RV.pfLine = (RV.pfLine || Promise.resolve()).then(() => RVX.pfp.put(all, ans || null)).catch(() => {});
 }
 function pfMade(d, q) { try { const R = posRankNow(); return R ? { f: posFieldsOf(R, posId(toXgid(S.pos)), 'game'), e: posEntry(d, q) } : null; } catch (e) { return null; } }
+// (29 December 2026) the rollouts a position keeps, for a decision of a round there: into the round's list as a game's own are (rvRollsLoad), so
+// that the kept High, which is about the rolled-out list, is found again and nothing is rolled out twice
+async function pfRolls() {          // (asked before the page has its own result)
+  const M = !!S.rvItem.dice && !rvCubeView(), D = posCopy(await RVX.pfp.get(posId(toXgid(S.pos)))) || null, k = D && D.rank ? posOwn(D.rank) : null; if (!k || (D.kind === 'checker') !== M || (!M && !(k.ro && k.ro.L))) return null;
+  const all = (k.rows || []).filter((x) => x.roe != null), top = M ? Math.max(0, ...all.map((x) => x.rops || 0)) : k.ro.preset, rows = all.filter((x) => x.rops === top); if (M && !rows.length) return null;          // (a play's: k.ro may be missing, its rows say it)
+  const P = top === ROLLOUT.quick.preset ? ROLLOUT.quick : ROLLOUT.standard, eng = (M ? rows[0] : k.ro).eng, ro = M ? { label: P.label, preset: top, ...(eng ? { eng } : {}) } : k.ro;
+  return { kind: ROLLOUT.kindOf(top), engine: eng || ROLLOUT.ENGINE_V, by: 'explanation', name: '', at: D.at, games: M ? P.n : ROLLOUT.cubeGames(P), ro, ...(M ? { rows } : {}) };
+}
 async function pfKept(t) {
   const D = posCopy((await Promise.race([RVX.pfp.get(posId(toXgid(S.pos))), new Promise((r) => setTimeout(() => r(null), 3000))])) || null), T = posTgt(t), e = D && D.deep; if (!e || !e.md || e.sel !== T.sel || e.best !== T.best || (e.did && e.did !== pfDid().did)) return null;
   return { kind: 'deeper', md: e.md, level: e.level === 'medium' ? 'medium' : 'high', by: e.by || '', method: e.method || '', check: e.check || null, secs: +e.secs || 0, timing: e.timing || null, toolSecs: e.toolSecs || null, tools: e.tools || 0, at: e.at || '', where: e.where || '', rules: e.rules || '', engine: e.engine || '', replaced: e.replaced || null, quiz: false, pos: true };

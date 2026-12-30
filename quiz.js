@@ -179,9 +179,11 @@
         }
       }
     } catch (e) { th = 'other'; }
-    Q.th[q.id] = th; jset(KT, Q.th);
+    Q.th[q.id] = th; if (!Q.thAll) jset(KT, Q.th);
     return th;
   }
+  // (29 December 2026) of many questions at once (the morning quiz takes them from all games): the browser's copy is written once
+  function themesOf(qs) { if (qs.every((q) => q.th || Q.th[q.id])) return; Q.thAll = true; try { for (const q of qs) themeOf(q); } finally { Q.thAll = false; jset(KT, Q.th); } }
 
   // ------------------------------------------------------------- state: the 3 days, the rounds, the focus
   const stOf = (id) => { const d = Q.docs.get(id), a = d && d.st, b = Q.stc[id]; if (a && b) return (a.last || '') >= (b.last || '') ? a : b; return a || b || null; };
@@ -253,7 +255,7 @@
     const ov = $('bqOv'); if (ov) ov.classList.remove('open');
     save(); renderAll(); drive();
   }
-  // The next question of the round: one not yet shown in it, at random; the round is over when every one has been.
+  // The next question of the round: one not yet shown in it, at random (the morning quiz's in its order); the round is over when every one has been.
   function next(fromOpen) {
     if (Q.cur && Q.cur.look && IB.back) return Q.cur.xrun ? toast('The explanation is still being written: wait for it, or Cancel') : ibReturn();
     if (Q.cur && Q.cur.xrun) return toast('The explanation is still being written: wait for it, or Cancel');
@@ -262,6 +264,7 @@
     if (!left.length) { Q.cur = { done: true, n: s.shown.filter((id) => all.some((q) => q.id === id)).length }; setBoard(null); return paint(); }
     const avoid = !fromOpen && Q.cur && Q.cur.q ? Q.cur.q.id : null;
     const pick = left.length > 1 ? left.filter((q) => q.id !== avoid) : left;
+    const mq = Q.F.mq && Q.F.mq.ids; if (mq) return show(pick.slice().sort((a, b) => mq.indexOf(a.id) - mq.indexOf(b.id))[0]);
     show(pick[Math.floor(Math.random() * pick.length)]);
   }
   function newRound() { const k = focusKey(); delete Q.sess[k]; saveSess(); next(true); }
@@ -349,6 +352,13 @@
     const DT = e.bv ? e.dt / 2 : e.dt, E = { P: -e.dp, T: -DT, B: C.base.g.bea ? -2 * DT : -Infinity }, best = Math.max(E.P, E.T, E.B);
     return { E, nd: e.nd, dt: e.dt, dp: e.dp, best: best === E.B ? 'Beaver' : best === E.T ? 'Take' : 'Pass', cost: Math.max(0, best - E[k]), ro: C.q.roc || 432 };
   }
+  // (29 December 2026) a Medium or High of this card is done: its rollout can have given the decision another cost or best play, and the
+  // record has followed (PG.rolls): the card takes them. No longer an error by it: the card stays as it was
+  async function xAnew(C) {
+    const m = /^p-(.+)-\d+[MRDTPB]$/.exec(C.q.id); if (!m || !window.PG || !PG.recNow || C.q.src === 'pfp') return; await PG.recNow(m[1]); Q.qcache = null;
+    const q = questions().find((x) => x.id === C.q.id), of = (x) => JSON.stringify([x.c, x.b, x.ro, x.top, x.eq]); if (Q.cur !== C || !q || of(q) === of(C.q)) return;
+    C.q = q; if (q.k !== 'M' && q.ro && q.eq && C.res) { const a = C.tries[C.tries.length - 1]; C.res = roCube(C, (a && a.k) || q.k); } if (q.k === 'M' && C.res) showPlays(C.tries.length ? C.tries.length - 1 : null); paint();
+  }
   const actName = (C, k) => {
     const owned = !!C.P.cube.owner;
     return { R: owned ? 'No redouble' : 'No double', D: owned ? 'Redouble' : 'Double', T: 'Take', P: 'Pass', B: 'Beaver' }[k];
@@ -432,7 +442,7 @@
   }
 
   // ------------------------------------------------------------- the panel
-  function paint() { ibSoon(); if (Q.open) { const el = $('side'), put = $('bqXdraft') || h1Draft(h1Of(Q.cur && Q.cur.q)) ? drHold(el) : null; renderSide(); if (put) put(el); } const ov = $('bqOv'); if (ov && ov.classList.contains('open')) ov.innerHTML = focusHtml(); }
+  function paint() { ibSoon(); if (Q.open) { const el = $('side'), put = $('bqXdraft') || el.querySelector('.bqjob') || h1Draft(h1Of(Q.cur && Q.cur.q)) ? drHold(el) : null; renderSide(); if (put) put(el); } const ov = $('bqOv'); if (ov && ov.classList.contains('open')) ov.innerHTML = focusHtml(); }
   const fmtDate = (iso) => { try { return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: new Date(iso).getFullYear() === new Date().getFullYear() ? undefined : 'numeric' }); } catch (e) { return ''; } };
   function gameLine(q, P) {
     const opp = q.opp && !/^OpenSage-/.test(q.opp) ? q.opp : 'Open Sage';
@@ -600,7 +610,7 @@
     }).catch(() => { /* the collection's copy stays */ });
   }
   // the other id's document of the decision (xAlt), read singly only while the whole collection has not been read
-  const xGetAlt = (q) => { const a = xAlt(q.id); return a && !Q.xAll ? xGetP(q, a) : Promise.resolve(); };
+  const xGetAlt = (q, id = q.id) => { const a = xAlt(id); return a && !Q.xAll ? xGetP(q, a) : Promise.resolve(); };
   const xReady = (q, id = q.id) => XR.done && Q.xd.has(id) && Q.xd.get(id) !== undefined;
   // The user's rule (2026-11-28): only an explanation made by the project's current method (claude/position-analysis.md:
   // Opus 5.5, two verifiers, one revision) is shown; anything older, or with no method recorded, is made again on the
@@ -618,7 +628,7 @@
   // `time` "21:09"), where, link (a review's), secs, by (the writer as recorded: "Opus 5.5, effort high"), effort (a
   // review's), check (the verifier's record), checks / tier / old (an engine explanation's), method, rules, engine (what
   // the analysis was built on), replaced ({ kind, at, method, rules }) }. Returns the lines: [{ k, t }], k names the line.
-  const TILE_RULES = '2026-12-28.1', TILE_RULES_LABEL = 'pay now or pay later by one question: a shot that buys only movement, and what a hit costs now and later; the opening replies’ costs made again from rollouts; in the opening tiles you are Blue and the other side White', TILE_RULES_AT = '2026-12-28T11:48:00Z';
+  const TILE_RULES = '2026-12-29.1', TILE_RULES_LABEL = 'every cube decision with contact left is rolled out first; the 4-ply figure is named only where the rollout overturned it', TILE_RULES_AT = '2026-12-29T18:30:00Z';
   const STAMP_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const STAMP_KIND = { high: 'High', medium: 'Medium', quick: 'Quick explanation', review: 'Full game review', engine: 'Engine explanation', study: 'Reply study' };
   const STAMP_WAS = { high: 'the High', medium: 'the Medium', review: 'the full game review\'s section', engine: 'the engine explanation' };
@@ -632,14 +642,15 @@
   const stampDay = (at) => stampWhen(at).replace(/, \d{1,2}:\d\d$/, '');
   const stampSecs = (t) => (t < 90 ? `${Math.max(5, Math.round(t / 5) * 5)} s` : `${Math.round(t / 60)} min`);
   const stampWho = (by) => { const b = String(by || '').trim(), m = /^(.+?), effort (\w+)$/.exec(b); return m ? `${m[1]} at ${m[2]} effort` : b; };
-  // What an analysis was built on, read from the deep pass's timing steps when it wasn't recorded ('' when they don't say)
+  // What an analysis was built on, read from the deep pass's timing steps when it wasn't recorded ('' when they don't say); the same words
+  // whether it was rolled out for it or before (29 December 2026)
   function stampEngine(steps) {
-    let n = 0, seen = false;
+    let n = 0, seen = false, m;
     for (const x of Array.isArray(steps) ? steps : []) {
       const s = String(Array.isArray(x) ? x[0] : (x && x.n) || '');
-      let m = /^engine: rollout of (\d+) plays? \((\d+) more already rolled out\)/.exec(s); if (m) { n += +m[1] + +m[2]; seen = true; continue; }
-      m = /^engine: rollout, second round, (\d+) plays?/.exec(s); if (m) { n += +m[1]; seen = true; continue; }
-      m = /^engine: no rollout needed \((\d+) plays? already rolled out\)/.exec(s); if (m) return `Open Sage, no rollout needed (${m[1]} play${m[1] === '1' ? '' : 's'} already rolled out)`;
+      if (/^engine: (rollout of the cube decision|no rollout needed \(the cube decision )/.test(s)) return 'Open Sage, a rollout of the cube decision';
+      if ((m = /^engine: rollout of (\d+) plays? \((\d+) more already rolled out\)/.exec(s))) { n += +m[1] + +m[2]; seen = true; }
+      else if ((m = /^engine: (?:rollout, second round, |no rollout needed \()(\d+) plays?/.exec(s))) { n += +m[1]; seen = true; }
     }
     return seen ? `Open Sage, rollout of ${n} play${n === 1 ? '' : 's'}` : '';
   }
@@ -728,7 +739,7 @@
   // cost less). A cost can change (a rollout, a full review), so a decision can have been kept under one id and be looked
   // for under the other: both are looked at, and the newest is the decision's one analysis. The quiz, its counts,
   // Proactive Analysis, the statistics and the morning quiz go through the questions, so a d- document alone is none.
-  const xAlt = (id) => { const m = /^([pd])-(.+-\d+[MRDTPB])$/.exec(String(id)); return m ? `${m[1] === 'p' ? 'd' : 'p'}-${m[2]}` : ''; };
+  const xAlt = (id) => { const m = /^([pd])-(.+-\d+[MRDTPB](?:~.+)?)$/.exec(String(id)); return m ? `${m[1] === 'p' ? 'd' : 'p'}-${m[2]}` : ''; };
   const dkey = (id) => String(id || '').replace(/^d-(?=.+-\d+[MRDTPB]$)/, 'p-');           // the decision, whichever id names it
   const xRaw = (id) => (id && (Q.xd.get(id) || Q.xl[id])) || null;
   function xDoc(id) {
@@ -743,7 +754,7 @@
   // id (step 8, flaw report 8): a quiz play's document (xid) holds only its own Medium or High; every reader that looks
   // a position up (Proactive, the focus panel, the morning quiz, hiOne, the review page) passes no id: the game's play
   function xOf(q, id = q.id) {
-    const d = id === q.id ? xDoc(id) : xRaw(id), mine = d && d.kind === 'deeper' && d.md && xFresh(d.method) ? { ...d, kind: 'deeper' } : null;
+    const d = xDoc(id), mine = d && d.kind === 'deeper' && d.md && xFresh(d.method) ? { ...d, kind: 'deeper' } : null;
     if (id !== q.id) return mine || { kind: xReady(q, id) ? 'none' : 'loading', copy: (d && d.copy) || '' };
     // (2026-12-02: the newest wins) a Medium or High that replaced what was kept, a full review's section included, comes first
     if (mine && d.replaced) return mine;
@@ -804,8 +815,12 @@
   }
   // The decision of a review item: the quiz's question, or (part C) one made from the item: p- when it is an error of yours
   // whose record is not here yet, else d-. Else the reason there is none: another play than the game's. keep: an analysis
-  // made on the review page is kept for a question only where the page and the quiz agree on the best play or action.
-  function xReviewQ(recs, it, r, keep) {
+  // made on the review page is kept for a question only where the page and the quiz agree on the best play or action; one that rests
+  // on a rollout always (r.rolled, 29 December 2026: every Medium and High is rolled out now, the record may still be at 4-ply; a job's is kept so too).
+  // (29 December 2026) r.view 'cube': the cube decision before a roll, asked for from the roll; r.cmp: another play picked from the
+  // list (r.playedB is the game's all the same); r.ask: a question. All three are about this decision, whatever is best.
+  function xReviewQ(recs, it, r0, keep0) {
+    const r = r0 && r0.view === 'cube' ? { ...r0, kind: 'checker', playedB: it && it.played && it.played.after } : r0, keep = keep0 && !(r && (r.view || r.cmp || r.ask));
     const [g, t, k] = String((it && it.id) || '').split(':'), rec = recs && recs[g], same = (a, b) => !!a && !!b && a.length === b.length && a.every((v, i) => v === b[i]);
     if (!rec || !r || r.kind !== (k === 'M' ? 'checker' : 'cube')) return 'no';
     const q = questions().find((x) => x.id === `p-${rec}-${t}${k}`);
@@ -819,29 +834,30 @@
       const mine = playOf(P, q.p), best = playOf(P, q.top && q.top[0] ? q.top[0].m : q.b);
       if (!mine || !same(mine.board, r.playedB)) return 'another play';
       if (!keep) return q;
-      if (!best || !same(best.board, r.bestB)) return 'another best play';
+      if (!r.rolled && (!best || !same(best.board, r.bestB))) return 'another best play';
     } else if (keep) {
-      if (String(q.b || '') !== String(('TPB'.includes(q.k) ? r.opp : r.you) || '')) return 'another action';
+      if (!r.rolled && String(q.b || '') !== String(('TPB'.includes(q.k) ? r.opp : r.you) || '')) return 'another action';
     }
     return q;
   }
   // qexp/<id> read again if it was first read before the database was connected
-  const xLoad = (q) => { if (Q.db && Q.xnodb.has(q.id) && Q.xd.get(q.id) !== undefined) Q.xd.delete(q.id); return Promise.all([xLoadFile(), xGetP(q), xGetAlt(q)]); };
+  const xLoad = (q, id = q.id) => { if (Q.db && Q.xnodb.has(id) && Q.xd.get(id) !== undefined) Q.xd.delete(id); return Promise.all([xLoadFile(), xGetP(q, id), xGetAlt(q, id), ansLoad(q)]); };
   async function keepFromReview(recs, it, r) {
     if (!r || !r.md || !XRANK[r.level]) return 'no';
     const q = xReviewQ(recs, it, r, true);
     if (typeof q === 'string') return q;
-    await xLoad(q); const other = /^d-/.test(q.id);          // (part C: no question of the quiz: kept without the copy text)
-    const X = xOf(q);
+    const id = xref(q, r.ask ? {} : { cmp: r.cmp, cmpB: r.cmpB, view: r.view }), beside = id !== q.id, doc = () => ({ at: new Date().toISOString(), md: String(r.md), by: r.by || '', model: r.model || null, level: r.level, secs: Math.round(+r.secs || 0),
+      timing: Array.isArray(r.timing) ? r.timing.map((x) => ({ n: String(x[0]), s: +x[1] || 0 })) : null, toolSecs: r.toolSecs || null, method: r.method || null, check: r.check || null, tools: r.tools || 0, rules: r.rules || TILE_RULES, engine: r.engine || null, where: 'BG Play review page' });
+    if (r.ask) { ansPut(q.id, ansEntry({ ...doc(), at: r.at || new Date().toISOString() }, { q: r.ask, cmp: r.cmp, view: r.view })); return 'kept here'; }          // (29 December 2026) an answer: beside the decision
+    await xLoad(q, id); const other = beside || /^d-/.test(q.id);          // (part C: no question of the quiz: kept without the copy text)
+    const X = xOf(q, id);
     // New Medium or New High on the review page (r.replace: it was asked for over the kept analysis) replaces it, whatever
     // is kept (2026-12-02: the newest wins); otherwise a full review's section stays, and a High is not replaced by a Medium
     if (r.replace !== true && X.kind === 'review') return 'the full review is kept';
     if (r.replace !== true && X.kind === 'deeper' && (XRANK[X.level] || 2) > XRANK[r.level]) return 'a higher level is kept';
-    const was = xWas(q, X);
-    xSave(q, { kind: 'deeper', from: 'review', where: 'BG Play review page', at: new Date().toISOString(), md: String(r.md), by: r.by || '', model: r.model || null, tier: r.tier || null,
-      effort: r.level, level: r.level, secs: Math.round(+r.secs || 0), timing: Array.isArray(r.timing) ? r.timing.map((x) => ({ n: String(x[0]), s: +x[1] || 0 })) : null,
-      toolSecs: r.toolSecs || null, method: r.method || null, check: r.check || null, tools: r.tools || 0, title: r.title || '', copy: other ? '' : r.copy || '', dec: xDec(q, r),
-      rules: r.rules || TILE_RULES, engine: r.engine || null, ...(was ? { replaced: was } : {}) }, true);
+    const was = xWas(q, X, id);
+    xSave(q, { kind: 'deeper', from: 'review', ...doc(), tier: r.tier || null, effort: r.level, title: r.title || '', copy: other ? '' : r.copy || '', dec: beside ? null : xDec(q, r),
+      ...(beside ? { qid: q.id, ...(r.cmp ? { cmp: r.cmp, cmpKey: Array.isArray(r.cmpB) ? pkey(r.cmpB) : '' } : { view: r.view }) } : {}), ...(was ? { replaced: was } : {}) }, true, id);
     if (Q.cur && Q.cur.q && dkey(Q.cur.q.id) === dkey(q.id)) paint();
     return other ? 'kept here' : 'kept';
   }
@@ -854,15 +870,16 @@
   async function keptForReview(recs, it, r) {
     const q = xReviewQ(recs, it, r);
     if (typeof q === 'string') return null;
-    await xLoad(q);
-    const X = xOf(q);
+    const id = xref(q, { cmp: r.cmp, cmpB: r.cmpB, view: r.view }); await xLoad(q, id);
+    if (r.op === 'answers') return ansOf(q.id).filter((a) => a.view === (r.view || ''));          // (29 December 2026) the answers to questions about this decision (or the cube before it)
+    const X = xOf(q, id);
     if (X.kind === 'review') {
       const v = X.rev || {};
       return { kind: 'review', md: String(X.md || ''), h: String(X.h || ''), n: X.n || 1, other: !!X.other,
         rev: { title: v.title || '', date: v.date || '', time: v.time || '', link: v.link || '', model: v.model || '', effort: v.effort || '', method: v.method || '', cm: !!v.cm, note: v.note || '' } };
     }
     if (X.kind === 'deeper') return { kind: 'deeper', md: String(X.md || ''), level: XRANK[X.level] ? X.level : 'high', by: X.by || '', method: X.method || '', check: X.check || null,
-      secs: +X.secs || 0, timing: Array.isArray(X.timing) ? X.timing : null, toolSecs: X.toolSecs || null, tools: X.tools || 0, at: X.at || '', from: X.from === 'review' ? 'review' : 'quiz', quiz: !/^d-/.test(q.id),
+      secs: +X.secs || 0, timing: Array.isArray(X.timing) ? X.timing : null, toolSecs: X.toolSecs || null, tools: X.tools || 0, at: X.at || '', from: X.from === 'review' ? 'review' : 'quiz', quiz: id === q.id && !/^d-/.test(q.id),
       where: xWhereOf(X), rules: X.rules || '', engine: X.engine || '', replaced: X.replaced || null };
     return null;
   }
@@ -885,7 +902,7 @@
     if (C.q.k === 'M' && C.q.p && C.res) { C.sel = xViewOf(C).cmp || C.q.p; showPlays(null); }     // the board: the best play and the game's (or the quiz play's)
     paint(); xScroll();
     const qp = xQp(C);
-    Promise.all([xLoadFile(), xGetP(C.q), xGetAlt(C.q), ...(qp ? [xGetP(C.q, qp.id)] : [])]).then(() => {
+    Promise.all([xLoadFile(), xGetP(C.q), xGetAlt(C.q), ansLoad(C.q), ...(qp ? [xGetP(C.q, qp.id), xGetAlt(C.q, qp.id)] : [])]).then(() => {
       if (Q.cur !== C || !C.xv) return;
       if (xOf(C.q).kind === 'none' && !Q.xq[C.q.id] && !C.xrun && !C.xerr && !C.xauto && !h1Of(C.q) && !h1Bad(C.q)) { C.xauto = true; xRun('quick'); } else paint();
     });
@@ -900,6 +917,59 @@
     ? `This position is from my Blunder Quiz: in the game I played ${q.p}, an error. Explain why the best play is better, and what I should look for at the table.`
     : `This position is from my Blunder Quiz: my cube action in the game (${q.p}) was an error. Explain the right action and why.`);
   const XNOTE = 'It is one of the user\'s errors in their Blunder Quiz.';
+  // ------------------------------------------------------------- the answers to typed questions (29 December 2026)
+  // The user: every answer is kept, the newest 5 of a decision, whatever play or view they are about. They stand in a document of
+  // their own beside the decision's, qexp/<id>~ans { v 1, kind 'answers', id, qid, ans { <key>: entry } }: in the decision's own a New
+  // High, which is written whole, would wipe them, and two devices would overwrite each other. Written by merges, so two answers
+  // at once are both kept; one beyond the newest 5, each by its own time, is set to null (two sixth ones at once drop the same oldest). An entry: q (the question), cmp (another play than the game's), view
+  // ('cube': the cube decision before a roll), h1 (the job that wrote it), md, level and the stamp's facts; no copy text. The document's id
+  // field has the ~, so the full review's query never returns it, and no reader of a decision's own document meets it. No play's
+  // slug is 'ans' or 'cube' (a play's name has a digit).
+  const ANS_MAX = 5, ansId = (id) => `${id}~ans`, ansIds = (id) => [ansId(id), ansId(xAlt(id))].filter((x) => x !== '~ans');
+  const ansIn = (d) => (d && d.kind === 'answers' && d.ans ? Object.entries(d.ans).filter(([, a]) => a && a.md) : []);
+  const ansOld = (a, b) => (String(a[1].at) < String(b[1].at) ? -1 : 1);
+  // a decision's answers as they are shown, the oldest first
+  function ansOf(id) {
+    const m = new Map(); for (const k of ansIds(id)) for (const d of [Q.xl[k], Q.xd.get(k)]) for (const [n, a] of ansIn(d)) m.set(n, a);
+    return [...m].sort(ansOld).slice(-ANS_MAX).map(([, a]) => a);
+  }
+  const ansBy = (d, rq) => { const e = ansIn(d).find(([, a]) => a.h1 === rq); return e ? e[1] : null; };          // the answer a job wrote
+  // d: a Medium or High as kept (xDeeper, or the review page's); o: { q, cmp, view, h1 }
+  const ansEntry = (d, o) => JSON.parse(JSON.stringify({ q: String(o.q), cmp: o.cmp || '', view: o.view || '', ...(o.h1 ? { h1: o.h1 } : {}), md: d.md, level: d.level, at: d.at, by: d.by || '', model: d.model || null, where: d.where || '', method: d.method || '', rules: d.rules || '',
+    engine: d.engine || '', secs: d.secs || 0, timing: d.timing || null, toolSecs: d.toolSecs || null, tools: d.tools || 0, check: d.check || null }));
+  // kept, and shown at once. Resolves to true once it is stored, else to the reason (this browser then keeps it: ansRest)
+  function ansPut(id, e) {
+    const k = ansId(id), key = `a${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, blank = { v: 1, kind: 'answers', id: k, qid: id, ans: {} };
+    const was = Q.xd.get(k); Q.xd.set(k, { ...(was && was.kind === 'answers' ? was : blank), ans: { ...((was && was.ans) || {}), [key]: e } }); if (Q.cur && Q.cur.q && dkey(Q.cur.q.id) === dkey(id)) paint();
+    return (Q.ansLine = (Q.ansLine || Promise.resolve()).then(() => ansStore(id, key, e)).then(() => true, (x) => {
+      const o = Q.xl[k] || blank; Q.xl[k] = { ...o, ans: { ...o.ans, [key]: e }, unsaved: true }; jset(KX, Q.xl); Q.err = 'Saving the answer: ' + ((x && (x.code || x.message)) || x); return xWhyShort((x && (x.code || x.message)) || x);
+    }));
+  }
+  async function ansStore(id, key, e) {
+    if (!Q.db) throw new Error('no database');
+    const k = ansId(id), D = Q.db.doc('qexp/' + k);
+    for (let n = 0; ; n++) {
+      const a = await paGetF(k), L = [...ansIn(a.d).filter(([x]) => x !== key), [key, e]].sort(ansOld), ans = { [key]: e }; for (const [x] of L.slice(0, -ANS_MAX)) ans[x] = null;
+      if (!ans[key]) return;                                // (stored late, and the newest 5 are all newer)
+      if (a.d || !a.ok) {
+        try { await (typeof D.update === 'function' ? D.update({ ans }) : D.set({ ...a.d, ans: { ...a.d.ans, ...ans } })); return; } catch (x) { if (!noDoc(x) || n >= 5) throw x; }
+      }
+      // none yet: made by one device alone (the lease); the other then finds it there
+      const holder = `${paMe()}:${HQ.tok}:ans`; let got = null, lease = typeof D.acquire === 'function';
+      if (lease) try { got = await D.acquire({ holder, ttlMs: 10000 }); } catch (x) { if (!x || x.code !== 'capability_removed') throw x; lease = false; }
+      if (lease && !(got && got.acquired)) { if (n >= 5) throw new Error('another device was at it'); await new Promise((r) => later(r, 1500)); continue; }
+      const b = await paGetF(k); if (b.d) continue; if (!b.ok) throw new Error('the database did not answer');
+      await D.set({ v: 1, kind: 'answers', id: k, qid: id, ans: { [key]: e } });
+      if (lease) { Promise.resolve().then(() => D.acquire({ holder, ttlMs: 1000 })).catch(() => {}); return; }
+      await new Promise((r) => later(r, 1500)); const c = await paGetF(k); if (!c.ok || (c.d && c.d.ans && c.d.ans[key])) return; if (n >= 5) throw new Error('another device was at it');
+    }
+  }
+  // the database is there (again): the answers this browser could not store
+  function ansRest(k, d) {
+    for (const [key, e] of ansIn(d)) Q.ansLine = (Q.ansLine || Promise.resolve()).then(() => ansStore(d.qid, key, e)).then(() => { const o = Q.xl[k]; if (o && o.ans) { delete o.ans[key]; if (!Object.keys(o.ans).length) delete Q.xl[k]; jset(KX, Q.xl); } }).catch(() => {});
+  }
+  // read for a card or a review whose collection has not been read whole yet
+  const ansLoad = (q) => Promise.all(Q.xAll ? [] : ansIds(q.id).map((k) => xGetP(q, k)));
   // ---- (step 8, flaw report 8; the user, 6 December 2026: "if a different move is made in the quiz itself, there needs to
   // be a way to regenerate the explanation focusing on that new move. The original explanation can be kept as well") The
   // quiz play: the first play answered this visit, when it is neither the best play nor the game's (compared by the
@@ -908,6 +978,9 @@
   // every reader that looks a position up by q.id ignores it); the game play's document keeps its key and its fields.
   const slug = (mv) => mv.replace(/\((\d)\)/g, '~$1').replace(/\//g, '-').replace(/\*/g, 'x').replace(/ /g, '_');     // the opening tiles' (quiz_src)
   const xid = (q, cmp) => (cmp ? `${q.id}~${slug(String(cmp))}` : q.id);
+  // (29 December 2026) a play picked on a review comes with its board: its document is named as the quiz names that play, however the
+  // page wrote it (the order, the hits), so the same play is one document
+  function xplay(q, cmp, b) { try { const P = setup(q), e = Array.isArray(b) && R.legalPlays(P.board, P.dice[0], P.dice[1]).plays.get(R.key(b)); return e ? R.notation(P.board, e.board, P.dice[0], P.dice[1]) : cmp; } catch (e) { return cmp; } }
   // A play's name -> the board after it: the page's own notation, else the name read move by move ("13/11 24/18",
   // "8/4(2)", "bar/22*", "6/off", "24/18/13"), kept only when the result is a legal play. null when it can't be read.
   function boardOf(P, name) {
@@ -1023,14 +1096,23 @@
   const later = (fn, ms) => (window.BGP_later ? BGP_later(fn, ms) : setTimeout(fn, ms)), unlater = (id) => (window.BGP_later ? BGP_later.clear(id) : clearTimeout(id));
   // xo (step 8): { ask: a question typed on the card, the run's only question (U2; since step 7.4c no fixed question
   // otherwise); cmp: the quiz play, explained in place of the game's (flaw report 8: the item's play and qx.context);
-  // (part C) page: a job's, so that Claude is sent what the device that asked would send: { sw: its Swap colour, parts: how
-  // many jobs it splits a cube decision's rolls into (the lists sent stand in that order), ro: what was rolled out by hand
+  // (part C) page: a job's, so that Claude is sent what the device that asked would send: { sw: its Swap colour, ro: what was rolled out by hand
   // on its review page }; rv: asked for on a review page: no word of the Blunder Quiz, no rollout of its own accord }
+  // (29 December 2026) What is kept of the decision's rollouts (PG.rolls), read fresh, goes with the run, joined with what the job itself
+  // carries (page.ro): the deep pass rolls out only what is missing. What it does roll out goes back (onRolled) before the run is over
+  const xRec = (q) => { const m = /^[pd]-(.+)-\d+[MRDTPB]$/.exec(String((q && q.id) || '')); return m && !q.pos && window.PG && PG.rolls && PG.rolls.has(m[1]) ? m[1] : ''; };
+  async function xRolled(q, it, view, ro) {
+    const rec = xRec(q); let k = rec ? await PG.rolls.give(rec, it, view, true).catch(() => null) : null; if (k && k.ro.eng) k = null; if (!k) return ro || null; if (!ro) return k;
+    const std = (x) => (x.ro && x.ro.preset === 3 ? 2 : (x.rows || []).some((r) => r.rops === 3) ? 2 : 1), a = std(k), b = std(ro); if (a !== b) return a > b ? k : ro;
+    return k.rows ? { ro: ro.ro || k.ro, rows: [...k.rows, ...(ro.rows || []).filter((r) => r.rops === k.ro.preset)] } : k;
+  }
   // (part C) q.it: a decision that came with its review item, which is what the page is given
+  // (29 December 2026) a review's own: pick (another play of its list: the row selected, the game's play stays the item's), view 'cube' (the
+  // cube before the roll), said (what a question's prompt has from before it); page.ro with results: put into the ranking, not rolled again
   // q.pos: a position's job (posQ): the page is "Analyze a position", which makes everything from what the job carries
   function xExec(q, mode, level, on = {}, xo = {}) {
     const ask = String((q.pos ? q.pos.q : xo && xo.ask) || ''), cmp = q.k === 'M' ? String((xo && xo.cmp) || '') : '';
-    const P = q.it || q.pos ? null : setup(q), rv = !!(xo && xo.rv), pg = (xo && xo.page) || {}, X = q.pos ? { kind: 'none' } : xOf(q, xid(q, cmp)), job = { done: false, qx: null };
+    const P = q.it || q.pos ? null : setup(q), rv = !!(xo && xo.rv), pg = (xo && xo.page) || {}, X = q.pos ? { kind: 'none' } : xOf(q, xid(q, cmp)), job = { done: false, qx: null, gave: null }, got = rv && roGot(pg.ro), it = q.pos ? null : q.it || xItem(q, P, cmp), view = String((xo && xo.view) || '');
     // a kept analysis with no copy text (a Proactive Analysis keeps none, review 2026-11-30): Copy data for Max effort makes
     // the text now and carries the analysis, as the copy kept with a High by hand does
     // (K41, hand-off chat 3) each kept analysis quoted with its stamp, as the card shows it and as paTen quotes it
@@ -1040,13 +1122,16 @@
     // (bg-anywhere, 12 December 2026) on.bg: the background page (a run of hiOne), else the user's page
     const close = () => closeReviewOf(job.qx, !!on.stay);
     job.p = new Promise((resolve) => {
-      const fin = (v) => { if (job.done) return; job.done = true; unlater(job.timer); unlater(job.startT); later(() => { close(); resolve(v); }, 0); };     // the next run's page never meets this one
+      const fin = (v) => { if (job.done) return; job.done = true; unlater(job.timer); unlater(job.startT); later(() => { close(); if (!job.gave) return resolve(v); let w = 0; const go = () => { unlater(w); resolve(v); }; Promise.race([job.gave, new Promise((r) => { w = later(r, 6000); })]).then(go, go); }, 0); };     // the next run's page never meets this one
       job.cancel = () => {
         if (job.done) return; job.done = true; unlater(job.timer); unlater(job.startT);
         try { if (job.qx.abort) job.qx.abort(); } catch (e) { /* the page is going anyway */ }
         close(); resolve({ stopped: true });
       };
-      job.qx = { mode, level, quick: cmp ? '' : (Q.xq[q.id] || {}).md || '', q: ask || '', prior, rollout: q.pos ? false : rv ? pg.ro || false : !!(q.ro && q.k !== 'M'), note: rv || q.it || q.pos ? '' : XNOTE, ...(q.pos ? { pos: q.pos, doc: q.doc || null, ...(q.pos.parts ? { parts: q.pos.parts } : {}) } : {}), ...(pg.sw != null ? { sw: pg.sw } : {}), ...(pg.parts ? { parts: pg.parts } : {}), ...(on.jobs ? { jobs: on.jobs } : {}), ...(cmp ? { context: xContext(q, cmp) } : {}),
+      job.qx = { mode, level, quick: cmp || (xo && xo.job) ? '' : (Q.xq[q.id] || {}).md || '',          // (a job: never this device's own quick text; what a prompt has of the asking page's is in said)
+        q: ask || '', prior, rollout: q.pos || got || !rv ? false : pg.ro || false,          // (an older phone's job: a recipe, with no results)
+        onRolled: (s) => { const rec = xRec(q); if (rec) job.gave = Promise.all([job.gave, PG.rolls.take(rec, it, view, JSON.parse(JSON.stringify(s)))]).catch(() => {}); },
+        ...(xo && xo.pick ? { pick: xo.pick } : {}), ...(xo && xo.view ? { view: xo.view } : {}), ...(xo && xo.said ? { said: xo.said } : {}), note: rv || q.it || q.pos ? '' : XNOTE, ...(q.pos ? { pos: q.pos, doc: q.doc || null } : {}), ...(pg.sw != null ? { sw: pg.sw } : {}), ...(on.jobs ? { jobs: on.jobs } : {}), ...(cmp ? { context: xContext(q, cmp) } : {}),
         onStep: (m) => { const t = String(m || ''); if (typeof RV_PRE !== 'undefined' && RV_PRE.includes(t)) job.pre = t; else job.began = true; if (!job.done && on.step) on.step(t); },     // (hidden-check: began: the review page's own first step)
         onText: (t) => { if (!job.done && on.text) on.text(String(t || '')); },
         ...(on.draft ? { onDraft: (t) => { if (!job.done) on.draft(String(t || '')); } } : {}),      // (24 December 2026) the writer is done, the check starts
@@ -1056,7 +1141,7 @@
       // (hidden-check, 16 December 2026) on.start: a run whose review page has not said its own first step by then is given
       // up (its files or its engine's workers did not load): it waited for PA_TIMEOUT, 15 minutes, on a tile hidden for hours
       if (on.start) job.startT = later(() => { if (job.began || job.done) return; try { if (job.qx.abort) job.qx.abort(); } catch (e) { /* gone */ } fin({ ok: false, msg: `The review page did not start in ${Math.round(on.start / 1000)} s (at: ${job.pre || 'opening'})`, copy: '' }); }, on.start);
-      Promise.resolve().then(() => showReview(q.pos ? [] : [q.it || xItem(q, P, cmp)], 'Blunder Quiz: explanation', null, xOpp(q), job.qx, undefined, !!on.bg, q.pos ? { pos: { put: async () => true, get: async () => null } } : undefined)).then(() => { if (job.done) close(); })   // cancelled while it loaded
+      Promise.resolve().then(async () => { if (q.pos) return; const k = await xRolled(q, it, view, got ? pg.ro : null); if (k && !job.done) job.qx.rolled = k; }).then(() => (job.done ? null : showReview(q.pos ? [] : [it], 'Blunder Quiz: explanation', null, xOpp(q), job.qx, undefined, !!on.bg, q.pos ? { pos: { put: async () => true, get: async () => null } } : undefined))).then(() => { if (job.done) close(); })   // cancelled while it loaded
         .catch((e) => fin({ ok: false, msg: 'The review page didn\'t load: ' + ((e && e.message) || e), copy: '' }));
     });
     return job;
@@ -1071,32 +1156,33 @@
   }
   // (at least 1: paClaude reads 0 as "no High was ever finished here", and the computer withdrew at its next tick; 25 December 2026)
   const xLearn = (l, secs) => { try { const o = xSecs(); o[l] = Math.max(1, secs); localStorage.setItem('bgp-level-secs', JSON.stringify(o)); } catch (e) { /* storage off */ } };
-  // A Medium or High as kept (xKeepDeeper), and a question's answer as shown (never kept; step 8, U2)
+  // A Medium or High as kept (xKeepDeeper), and what a question's answer is kept from (ansEntry)
   function xDeeper(q, r, level, secs, extra, was) {
     return { kind: 'deeper', at: new Date().toISOString(), md: String(r.md || ''), by: r.by || '', model: r.model || null, tier: r.tier || null,
       effort: r.level || level, level: r.level || level, secs, timing: Array.isArray(r.timing) ? r.timing.map((t) => ({ n: String(t[0]), s: +t[1] || 0 })) : null, toolSecs: r.toolSecs || null, method: r.method || null, check: r.check || null, tools: r.tools || 0, title: r.title || '', copy: r.copy || '', dec: xDec(q, r.dec),
       rules: r.rules || TILE_RULES, engine: r.engine || null, where: extra && extra.batch ? 'Blunder Quiz (Proactive Analysis)' : 'Blunder Quiz', ...(was ? { replaced: was } : {}), ...(extra || {}) };
   }
-  // o (step 8): { ask: the question typed on the card (a Medium or High whose answer is shown for the visit, never kept;
+  // o (step 8): { ask: the question typed on the card (a Medium or High whose answer is kept beside the decision, ansPut;
   // U2), cmp: the quiz play (its analysis, kept under its own document; flaw report 8) }
   async function xRun(mode, level, o = {}) {
     const C = Q.cur; if (!C || !C.q || C.xrun) return;
-    if (mode === 'deeper' && h1Of(C.q)) return;                     // (step 8, H1) sent to a computer: its state is on the card
+    const want = { cmp: C.q.k === 'M' ? String(o.cmp || '') : '', ask: String(o.ask || '') };
+    if (mode === 'deeper' && h1Of(C.q, want)) return toast('It is in the queue already');                     // (step 8, H1) sent to a computer: its state is on the card
     // (bg-anywhere, 12 December 2026) on a device that never holds, a run on the background page leaves this one alone
     if (PA.run && !bgAny()) return toast('One moment: the Proactive Analysis is running');
     if (rvBlock(false)) return toast('One moment: a review is open');
-    // (step 8, H1; a queue job since 23 December 2026) on a phone, a Medium or High (not a typed question; every position's since then)
+    // (step 8, H1; a queue job since 23 December 2026) on a phone, a Medium or High (every position's since then; a typed question's since the 29th)
     // goes to a computer; with none ready it is run here, with the offer to queue it; o.local: written here after all
     let noPc = false;
-    if (mode === 'deeper' && !o.local && !o.ask) {
-      const c0 = C.q.k === 'M' ? String(o.cmp || '') : '', why = h1Want(C.q, c0, '');
-      if (!why && h1Send(C.q, XLV[level] ? level : 'high', { cmp: c0, where: 'quiz', replace: xOf(C.q, xid(C.q, c0)).kind !== 'none' })) return xScroll();
+    if (mode === 'deeper' && !o.local) {
+      const why = h1Want(C.q, want); if (why === 'asked') return toast('It is in the queue already');
+      if (!why && h1Send(C.q, XLV[level] ? level : 'high', { ...want, where: 'quiz', replace: !want.ask && xOf(C.q, xid(C.q, want.cmp)).kind !== 'none' })) { if (want.ask) { const A = xAskOf(xid(C.q, want.cmp)); A.open = false; A.draft = ''; A.err = null; paint(); } return xScroll(); }
       noPc = why === 'no computer';
     }
     if (!ENG.weights || typeof showReview !== 'function') return toast('The engine is still loading');
     const q = C.q, ask = mode === 'deeper' ? String(o.ask || '') : '', cmp = mode !== 'quick' && q.k === 'M' ? String(o.cmp || '') : '', id = xid(q, cmp);
     const run = { mode, level: mode === 'deeper' ? (XLV[level] ? level : 'high') : null, step: 'Starting the engine…', text: '', t0: Date.now(), ask, cmp, id, note: noPc ? H1_NOPC : String(o.note || ''), noPc };
-    const bad = mode === 'deeper' && !ask ? h1Bad(q) : null; if (bad) h1Drop(bad, 'done');          // (a job of it that failed there: this run takes its place)
+    const bad = mode === 'deeper' ? h1Bad(q, { cmp, ask }) : null; if (bad) h1Drop(bad, 'done');          // (a job of it that failed there: this run takes its place)
     C.xrun = run; if (ask) { const A = xAskOf(id); A.open = false; A.err = null; } else C.xerr = null;
     const job = run.job = xExec(q, mode, run.level, { step: (m) => { if (C.xrun === run) { run.step = m; xPaint(); } }, text: (t) => { if (C.xrun === run) { run.text = t; xPaint(); } } }, ask || cmp ? { ask, cmp } : undefined);
     run.qx = job.qx; run.tick = setInterval(xPaint, 1000);
@@ -1109,9 +1195,9 @@
       if (Q.cur === C) paint(); return;
     }
     const r = v.r;
-    if (ask) {          // the answer: shown under the analysis for this visit; no qexp, no bq-x, Q.xd as it was
+    if (ask) {          // the answer: kept beside the decision (ansPut), its analysis as it was
       const secs = Math.round((Date.now() - run.t0) / 1000), l = XLV[r.level] ? r.level : run.level, A = xAskOf(id);
-      A.answers.push({ q: ask, level: l, doc: JSON.parse(JSON.stringify({ ...xDeeper(q, r, run.level, secs), copy: '' })) }); A.open = false; A.draft = '';
+      ansPut(q.id, ansEntry({ ...xDeeper(q, r, run.level, secs), level: l }, { q: ask, cmp })); A.open = false; A.draft = '';
       xLearn(l, secs);          // the level's time, as xexplain.js learns it from a question's run too
       if (Q.cur === C) { paint(); xScroll(); }
       return;
@@ -1123,6 +1209,7 @@
       const b = cmp ? boardOf(C.P, cmp) : null;
       xKeepDeeper(q, r, run.level, Math.round((Date.now() - run.t0) / 1000), cmp ? { qid: q.id, cmp, cmpKey: b ? pkey(b) : '' } : undefined, id);
       if (cmp) C.xview = 'mine';          // the quiz play's analysis on screen once it is kept
+      xAnew(C);
       if (Q.cur === C) { C.xv = true; paint(); xScroll(); }
     } else {
       const cur = Q.xd.get(id) || Q.xl[id] || {};
@@ -1235,8 +1322,8 @@
   // folds: the level buttons with Ask a question… and Try again, their note, the row Copy data / Report a flaw / Review
   // the game / Open the review, and the Copy-data note. Never folded: the question box and the flaw box while open, a
   // run's progress and Cancel, error lines, Show the explained plays, the text. Q.ask[id]: the question box of an
-  // analysis (its draft, the answers shown for this visit, the last error); Q.fold[id]: the bar's choice by hand.
-  const xAskOf = (id) => Q.ask[id] || (Q.ask[id] = { open: false, draft: '', answers: [], err: null });
+  // analysis (its draft, the last error); Q.fold[id]: the bar's choice by hand.
+  const xAskOf = (id) => Q.ask[id] || (Q.ask[id] = { open: false, draft: '', err: null });
   function xFolded(id, n) { const f = Q.fold[id]; return f && f.n === n ? f.fold : n > 0 && matchMedia('(orientation: portrait)').matches; }
   const xFoldLabel = (shut) => (shut ? '▲ Buttons and notes' : '▼ Hide buttons and notes');
   function xFoldHtml(id, n, inner) {
@@ -1251,9 +1338,19 @@
     el.classList.toggle('shut', shut);
     const b = el.querySelector('.bqfoldbar'); b.textContent = xFoldLabel(shut); b.setAttribute('aria-expanded', String(!shut));
   }
-  // An answer to a question: under the analysis for this visit, headed with the question, never kept
-  const xAnsHtml = (a) => `<div class="bqans"><div class="small"><b>${XLV[a.level] || 'High'}</b> <span class="muted">· your question: <i>${esc(a.q)}</i></span></div><div class="md">${md(a.doc.md)}</div>${stampHtml(xStamp(a.doc))}${timingFoot(a.doc)}` +
-    '<div class="small muted">An answer to a question is shown for this visit only: it is not kept, and the analysis above stays as it is.</div></div>';
+  // (29 December 2026) An answer to a question, kept beside the decision (ansOf): under the analysis, headed with the question and what it
+  // is about when that is not the play on screen
+  const xAnsHtml = (q, V) => ansOf(q.id).map((a) => {
+    const of = a.view ? 'about the cube before the roll' : a.cmp ? (V.mine && a.cmp === V.cmp ? '' : `about ${a.cmp}`) : V.mine ? `about the game's play ${q.p}` : '';
+    return `<div class="bqans"${a.h1 ? ` id="bqA-${esc(a.h1)}"` : ''}><div class="small"><b>${XLV[a.level] || 'High'}</b> <span class="muted">· your question${of ? `, ${esc(of)}` : ''}: <i>${esc(a.q)}</i></span></div><div class="md">${md(a.md)}</div>${stampHtml(xStamp({ ...a, kind: 'deeper' }))}${timingFoot(a)}</div>`;
+  }).join('');
+  // the questions of this decision still in the queue, or failed there, each with its own line and buttons
+  const xAsksHtml = (q) => h1All().filter((x) => x.ask && dkey(x.qid) === dkey(q.id)).map((x) => {
+    const b = (op, label) => btn(label, `BQ.h1Op('${op}', ${esc(JSON.stringify(x.rq))})`).replace('<button', `<button data-h1="${op}"`), dr = h1Draft(x);
+    return `<div class="bqans bqjob" data-job="${esc(x.rq)}"><div class="small"><b>${XLV[x.level]}</b> <span class="muted">· your question${x.view ? ', about the cube before the roll' : x.cmp ? `, about ${esc(x.cmp)}` : ''}: <i>${esc(x.ask)}</i> · ${h1Self(x) ? `on ${h1Dev()}` : x.toName ? `sent to ${esc(x.toName)}` : 'waiting for a computer'}</span></div>`
+      + `<div class="${x.fail ? 'small bad' : 'status run'}" id="bqXh1-${esc(x.rq)}">${esc(h1Line(x))}</div><div class="row">${x.fail ? b('retry', 'Retry') + b('here', 'Write it here') : b('cancel', 'Cancel') + (x.want != null || (h1Self(x) && !x.quiet) ? '' : b('here', x.quiet ? 'Write it here' : 'Write it here instead'))}</div>`
+      + (dr ? `<div class="small"><b>Draft, not checked yet.</b> The checked version replaces it.</div><div class="md">${md(dr)}</div>` : '') + '</div>';
+  }).join('');
   // The analysis on screen: the game's play (q.id), or the quiz play's (flaw report 8) when one is kept for the play
   // answered this visit and the switch is on it (its default). A run shows its own analysis.
   function xViewOf(C) {
@@ -1273,7 +1370,7 @@
   }
   function xHtml(C) {
     const q = C.q, V = xViewOf(C), id = V.id, X = xOf(q, id), run = C.xrun, kept = X.kind === 'review' || X.kind === 'deeper', was = kept ? xWas(q, X, id) : null;
-    const A = xAskOf(id), n = (kept ? 1 : 0) + A.answers.length;
+    const A = xAskOf(id), n = (kept ? 1 : 0) + ansOf(q.id).length, told = () => xAnsHtml(q, V) + xAsksHtml(q);
     // (flaw report 8) the play each analysis is about, named once there is a quiz play: in the heading, not the stamp
     const about = V.mine ? `about your quiz play ${V.qp.name}` : V.qp ? `about the game's play ${q.p}` : '', keptHtml = () => xKeptHtml(q, X, about);
     let h = '<div class="card bqx" id="bqX">';
@@ -1289,6 +1386,13 @@
     const lvNote = `<div class="small muted" id="bqXlvNote">${kept ? `${stampNewNote(was, h1Goes() ? 'you can go on meanwhile; Cancel keeps the kept one' : 'Cancel keeps it')} ${times}` : `Medium and High: the standard analysis (the project's deep pass on this device, Opus 5.6 writer and fact verifier at that effort, one revision), kept for later passes. ${times}`}</div>`;
     const quick = Q.xq[q.id];
     const quickHtml = quick ? `<div class="md">${md(quick.md)}</div>${stampHtml({ kind: 'quick', at: quick.at || '', where: quick.where || 'Blunder Quiz', secs: +quick.secs || 0, by: quick.by || '', method: quick.method || '', rules: quick.rules || '' })}` : '';
+    const askBtn = () => btn('Ask a question…', 'BQ.xAskOpen(true)', '', false, `Ask what the explanation missed; the answer is kept under it (the newest ${ANS_MAX})`).replace('<button', '<button id="bqXask"');
+    function askBox() {
+      if (!A.open) return ''; const a = (l) => btn(`Ask at ${XLV[l]}`, `BQ.xAsk('${l}')`, '', false, `Your question, answered by the standard analysis at ${l} effort`).replace('<button', `<button id="bqXask-${l}"`);
+      return `<div class="bqask"><textarea id="bqXq" rows="2" placeholder="What did the explanation miss? Ask a question" oninput="BQ._askDraft(this.value)" data-id="${esc(id)}">${esc(A.draft)}</textarea>` +
+        `<div class="row">${a('medium')}${a('high')}${btn('Cancel', 'BQ.xAskOpen(false)')}</div>` +
+        `<div class="small muted">The question goes to the standard analysis at that level (Medium: ${xTime('medium')}; High: ${xTime('high')}). The answer is kept under the analysis (the newest ${ANS_MAX} of a decision), which stays as it is. A later question does not see the earlier answers.</div></div>`;
+    }
     if (run && run.mode === 'quick') {
       h += `<div id="bqXrun">${xRunInner(run)}</div><div class="row">${btn('Cancel', 'BQ.xCancel()')}</div>`;
       return h + '</div>';
@@ -1301,7 +1405,7 @@
       if (kept && S1.id === id) h += `<details class="small" id="bqXkeep"><summary>${esc(xCap(stampOver(was)))} stays until the new ${XLV[S1.level]} comes back; then it replaces it (Cancel keeps it).</summary>${keptHtml()}</details>`;
       else if (kept) h += `<div class="bqqpgame">${keptHtml()}</div>`;
       else if (X.kind === 'none' && quick) h += quickHtml;
-      return h + '</div>';
+      return h + told() + (kept || quick ? askBox() || `<div class="row">${askBtn()}</div>` : '') + '</div>';
     }
     const runFoot = () => `<div class="row">${btn('Cancel', 'BQ.xCancel()')}${run.noPc ? btn('Queue it for a computer instead', 'BQ.h1Queue()').replace('<button', '<button id="bqXh1q"') : ''}${btn('Copy data for Max effort', 'BQ.xCopy()', '', false, 'What\'s done so far: the position, the engine\'s results and the explanation so far')}</div>`
       + `<div class="small muted">Copy data for Max effort copies what's done so far, for a new chat in the Backgammon Analysis project.</div>${run.mode === 'deeper' && !run.noPc ? '<div class="small" id="bqXstay">It is written on this card: leaving the quiz stops it.</div>' : ''}`;
@@ -1314,9 +1418,9 @@
     }
     if (run && run.mode === 'deeper' && run.ask) {          // a question being answered: the analysis stays as it is, no bar
       if (kept) h += keptHtml(); else if (X.kind === 'none') h += quickHtml;
-      h += A.answers.map(xAnsHtml).join('');
+      h += told();
       h += `<div class="small"><b>${XLV[run.level]}</b> <span class="muted">· your question, being answered: <i>${esc(run.ask)}</i></span></div>`;
-      h += `<div class="small muted">Claude (Opus 5.6, ${run.level} effort) is answering your question: the project's deep pass on this device, then the writing, a fact verifier and one revision. It uses your Claude usage; the answer is shown for this visit and not kept.</div>`;
+      h += `<div class="small muted">Claude (Opus 5.6, ${run.level} effort) is answering your question: the project's deep pass on this device, then the writing, a fact verifier and one revision. It uses your Claude usage; the answer is kept under the analysis.</div>`;
       h += `<div id="bqXrun">${xRunInner(run)}</div>${runFoot()}`;
       return h + '</div>';
     }
@@ -1332,7 +1436,7 @@
     if (kept) h += keptHtml();
     else if (X.kind === 'none' && (quick || err || C.xjob || h1Bad(q))) h += quickHtml;
     else h += `<div class="small muted">Looking for this position's explanation…</div>`;
-    h += A.answers.map(xAnsHtml).join('');
+    h += told();
     if (err && (kept || X.kind === 'none')) h += `<div class="small bad">${err.mode === 'deeper' ? `${XLV[err.level] || 'The analysis'}: ` : 'Quick explanation: '}${esc(err.msg)}</div>`;
     if (A.err) h += `<div class="small bad" id="bqXaskErr">${esc(XLV[A.err.level] || 'The answer')} · your question “${esc(A.err.q)}”: ${esc(A.err.msg)}</div>`;
     const F1 = h1Bad(q);           // (the queue) a job that failed there: the reason, Retry (a new job), Write it here
@@ -1345,14 +1449,9 @@
     foot += `</div><div class="small muted" id="bqXcopyNote">Copy data for Max effort: the position, the engine's results${shown ? ' and this explanation' : ''}, to paste into a new chat in the Backgammon Analysis project.</div>`;
     const levels = kept || (X.kind === 'none' && (quick || err || C.xjob || F1));
     if (levels && A.open && !busy) {            // the question box: never folded, and no bar while it is open
-      const a = (l) => btn(`Ask at ${XLV[l]}`, `BQ.xAsk('${l}')`, '', false, `Your question, answered by the standard analysis at ${l} effort; the answer is not kept`).replace('<button', `<button id="bqXask-${l}"`);
-      h += `<div class="bqask"><textarea id="bqXq" rows="2" placeholder="What did the explanation miss? Ask a question" oninput="BQ._askDraft(this.value)" data-id="${esc(id)}">${esc(A.draft)}</textarea>` +
-        `<div class="row">${a('medium')}${a('high')}${btn('Cancel', 'BQ.xAskOpen(false)')}</div>` +
-        `<div class="small muted">The question goes to the standard analysis at that level (Medium: ${xTime('medium')}; High: ${xTime('high')}). The answer is shown here for this visit; it is not kept, and the analysis above stays as it is. One question at a time: a later question does not see the earlier answers.</div></div>`;
-      h += foot;
+      h += askBox() + foot;
     } else if (levels) {
-      const ask = btn('Ask a question…', 'BQ.xAskOpen(true)', '', false, 'Ask what the explanation missed; the answer is shown here and not kept').replace('<button', '<button id="bqXask"');
-      h += xFoldHtml(id, n, `<div class="row">${err && err.mode === 'quick' ? btn('Try again', 'BQ.xRetry()') : ''}${lvBtns()}${ask}</div>${lvNote}${foot}`);
+      h += xFoldHtml(id, n, `<div class="row">${err && err.mode === 'quick' ? btn('Try again', 'BQ.xRetry()') : ''}${lvBtns()}${askBtn()}</div>${lvNote}${foot}`);
     } else h += foot;
     if (V.qp && !V.has) {            // (flaw report 8) Explain my quiz play: kept beside the game's analysis
       const qe = C.xerr && C.xerr.mode === 'deeper' && C.xerr.id === V.qp.id ? C.xerr : null;
@@ -1763,7 +1862,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   async function odFind() {
     const text = ($('bqOdText') ? $('bqOdText').value : '').trim();
     if (!text) { Q.odMsg = 'Write what you want first.'; Q.odBad = true; return odPaint(); }
-    let sample = null; try { sample = window.claude && (await window.claude.use('sample')); } catch (e) { sample = null; }
+    let sample = null; try { sample = window.claude && claudeIn(await window.claude.use('sample')); } catch (e) { sample = null; }
     if (!sample) { Q.odMsg = 'Claude can\'t be reached from here.'; Q.odBad = true; return odPaint(); }
     Q.odBusy = true; Q.odMsg = ''; Q.odBad = false; Q.odTry = { text }; odPaint();
     const ask = (extra) => `You turn a backgammon player's description of quiz positions into a filter.\n\n${OD_LANG}\n\n${OD_EX}\n\nThe player's description: ${JSON.stringify(text)}\n${extra || ''}\nAnswer with JSON only: {"filter": <the filter>, "summary": "<one sentence: what the filter selects, in plain words>", "caveat": "<anything you couldn't express or had to interpret; empty if none>"}`;
@@ -1902,16 +2001,14 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   // copies that publish px (paPx) and are fresh can be chosen to run it; the default is the fastest: another device when
   // both times of a High are known and its is shorter, or when a time is unknown and its speed is over 1.25 times this one's
   // (the hand-off module, 18 December 2026) the fit computers and the pick are the module's (hoCands, hoPick: by the live
-  // speed reading, rule C); the user's choice in the dialog stays
-  function paOns() { return hoCands(); }
-  function paBest(L) { const o = hoPick(L); return o ? o.id : ''; }
+  // speed reading, rule C), asked for through the router; the user's choice in the dialog stays
   function paOpen() {
     if (paRqState()) return paRqShow();          // a request of this device's is going on: its overlay
     if (!paCan() || !paLoaded() || PA.run || paOther() || paSecond()) return;
     const M0 = paTodo().length, K = paOld().length, N = pool().length; if (!M0 && !K) return;
-    const c = paCal(), el = paDlg(), ons = paOns();
+    const c = paCal(), el = paDlg(), to = route('proactive'), ons = to.all;
     // (step 7.4c, R1) old: the stale Highs redone after the missing ones (on by itself only when none is missing)
-    const old = !M0, D = PA.dlg = { M: M0 + (old ? K : 0), M0, K, old, N, S: null, can: undefined, ons, on: paBest(ons) };
+    const old = !M0, D = PA.dlg = { M: M0 + (old ? K : 0), M0, K, old, N, S: null, can: undefined, ons, on: to.dev ? to.dev.id : '' };
     const mine = +xSecs().high || 0, ago = (o) => [o.hi ? `about ${o.hi} s a position` : '', o.vis === 'off' ? 'in the background' : o.vis === 'on' ? 'on screen' : ''].filter(Boolean).join(', ');
     const radio = (v, label, note) => `<label class="bqpaon1"><input type="radio" name="bqPaOn" value="${esc(v)}"${D.on === v ? ' checked' : ''} onchange="BQ.paInput('bqPaOn')"><span><b>${esc(label)}</b>${note ? ` <span class="small muted">${esc(note)}</span>` : ''}</span></label>`;
     const choice = ons.length ? `<fieldset class="bqpaon" id="bqPaOn"><legend class="small">Run it on:</legend>${ons.map((o) => radio(o.id, o.name, ago(o))).join('')}${radio('', 'This device', `about ${mine || PA_SECS} s a position`)}</fieldset>` : '';
@@ -2030,10 +2127,10 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   const HI_START = +window.BGP_HI_START || 90000;        // (hidden-check: the review page's first step, or the High is given up)
   async function hiOne(q, R, on) {
     ahStop();                    // (a real analysis: the work ahead, AH, gives way)
-    const level = XLV[on.level] ? on.level : 'high', cmp = q.k === 'M' ? String(on.cmp || '') : '', id = xid(q, cmp);
+    const level = XLV[on.level] ? on.level : 'high', cmp = q.k === 'M' ? String(on.cmp || '') : '', view = on.view || '', id = xref(q, { cmp, cmpB: on.cmpB, view });
     // (bg-anywhere, 12 December 2026) on the background page, on every device: the morning Highs, a Proactive Analysis
     // (by hand too: the simpler code) and an H1 taken from a phone
-    const job = R.job = xExec(q, 'deeper', level, { stay: true, bg: true, timeout: PA_TIMEOUT, start: HI_START, draft: on.draft, jobs: on.jobs, step: (m) => { R.step = m; on.paint(); } }, cmp || on.rv || on.page ? { cmp, rv: on.rv, page: on.page } : undefined);
+    const job = R.job = xExec(q, 'deeper', level, { stay: true, bg: true, timeout: PA_TIMEOUT, start: HI_START, draft: on.draft, jobs: on.jobs, step: (m) => { R.step = m; on.paint(); } }, cmp || on.rv || on.page || on.ask || on.job ? { cmp: on.rv ? '' : cmp, ask: on.ask, ...(on.rv ? { pick: cmp ? { name: cmp, b: on.cmpB } : null, view: on.view, said: on.said } : {}), job: !!on.job, rv: on.rv, page: on.page } : undefined);
     const v = await job.p; R.job = null;
     if (on.after) await on.after(v);
     if (v.stopped || R.stop || R.quiet) return 'stopped';
@@ -2047,9 +2144,13 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
       }
       // no copy text (review 2026-11-30: ~20 KB each would make the collection read on every visit ~7 MB); Copy data
       // for Max effort makes it on demand for such a position (xCopy -> xRun('copy'))
-      const b = cmp ? boardOf(setup(q), cmp) : null;
-      xKeepDeeper(q, r, level, Math.round((Date.now() - R.tq) / 1000), { ...(on.extra || {}), ...(cmp ? { qid: q.id, cmp, cmpKey: b ? pkey(b) : '' } : {}), copy: '' }, id);
-      if (q.it && q.it.pf && r.pos) await pfKeep({ ...r.pos.f, deep: { ...r.pos.e, ...(on.extra || {}) } });      // (Play From Position) as a position too
+      const b = !cmp ? null : on.cmpB || boardOf(setup(q), cmp), secs = Math.round((Date.now() - R.tq) / 1000), pf = q.it && q.it.pf && r.pos;
+      if (on.ask) {                    // (29 December 2026) a question: its answer beside the decision
+        const e = ansEntry(xDeeper(q, r, level, secs, on.extra), { q: on.ask, cmp, view, h1: (on.extra || {}).h1 }), k = await ansPut(q.id, e); if (k !== true) { R.lastErr = k; return 'failed'; }
+        xLearn(level, secs); if (pf) await pfKeep(r.pos.f, { ...r.pos.e, ...(on.extra || {}) }); return 'done';
+      }
+      xKeepDeeper(q, r, level, secs, { ...(on.extra || {}), ...(cmp ? { qid: q.id, cmp, cmpKey: b ? pkey(b) : '' } : view ? { qid: q.id, view } : {}), copy: '' }, id);
+      if (pf) await pfKeep({ ...r.pos.f, deep: { ...r.pos.e, ...(on.extra || {}) } });      // (Play From Position) as a position too
       return 'done';
     }
     R.lastErr = xWhyShort(v.ok ? (r.md ? 'the check did not return' : 'no text') : v.msg);
@@ -2414,7 +2515,8 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   async function hoRun(J, list) {
     const c = J.rq; let o = null, err = '';
     try {
-      if (J.kind === 'one') o = await h1Run(J, J.queue ? await hqQ(c) : list[0]);
+      if (J.kind === 'one' && c.where === 'lesson') o = await mqRunJob(J);
+      else if (J.kind === 'one') o = await h1Run(J, J.queue ? await hqQ(c) : list[0]);
       else if (J.kind === 'morning') {
         const p = mhStart(list, { at: c.mq, rq: c }); J.R = MH.run && MH.run.rq === c ? MH.run : null;
         o = await p; if (!o || !o.res) { o = null; err = 'another copy is writing them'; }
@@ -2522,8 +2624,10 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   // computer, else ends as failed with the reason.
   // (positions, 24 December 2026) A Medium, a High or a typed question of "Analyze a position": the same document with v 2,
   // where 'pos', one 'x-<position>-<the play and the question, as a short code>', ref the position (pos/<ref>) and pos
-  // { xgid, sel, best, q, sw, pal, parts, ro }: what its page there would use (posQ). v 2 because BG Play before it reads
+  // { xgid, sel, best, q, sw, pal, ro }: what its page there would use (posQ). v 2 because BG Play before it reads
   // v 1 alone: a computer on an older version never sees one, so it can't take it and fail it.
+  // (29 December 2026) v 5: the morning lesson (where 'lesson': the part morning-job.js; v 4 was the one that chose its problems another way); not in the list of explanations. v 3, for the same reason: a job with ask (a typed question; said: { text, deep [{ q, text }] }, what the page had said before), view
+  // 'cube', cmp from a review (cmpB: its board), or page.ro with results (h1About, h1V).
   const HQ_NET = +window.BGP_HQ_NET || 5 * 60000, HQ_SECOND = +window.BGP_HQ_SECOND || 45000, HQ_TTL = 30000, HQ_KEEP = +window.BGP_HQ_KEEP || 40, HQ_LOOK = 5000;
   const HQ = { held: new Map(), m: new Map(), snap: new Set(), job: null, going: null, tok: Math.random().toString(36).slice(2, 8), bell: '', askAt: 0, lookAt: 0, due: new Map(), heal: new Map(), healing: false, hint: '', lost: new Map(), log: null, n: { bell: 0, jobs: 0 } };
   const hqId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6).padEnd(4, '0')}`;
@@ -2531,7 +2635,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   const hqOrder = (a, b) => (String(a.at) < String(b.at) ? -1 : String(a.at) > String(b.at) ? 1 : a.id < b.id ? -1 : 1);
   const hqUnion = (...a) => [...new Set(a.flat().filter(Boolean))];
   function hqDoc(d) {
-    if (!d || !(d.v === 1 || (d.v === 2 && d.pos)) || d.kind !== 'queue-job' || !d.id) return null;
+    if (!d || !(d.v === 1 || (d.v === 2 && d.pos) || (d.v === 3 && !d.pos) || (d.v === 5 && d.where === 'lesson')) || d.kind !== 'queue-job' || !d.id) return null;
     const j = JSON.parse(JSON.stringify(d)); if (!Array.isArray(j.tried)) j.tried = []; if (j.cx && hqOpen(j)) j.state = 'cancelled'; return j;
   }
   // a job as seen (the listener, a query, a read): the newest word stays; sure: a single read the store confirmed
@@ -2717,6 +2821,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   // the item that came with the job: nothing else is needed. One that can't be written anywhere (final) is not passed on.
   async function hqQ(c) {
     const no = (m) => { throw Object.assign(new Error(m), { final: true }); };
+    if (c.where === 'lesson') return null;
     if (isPos(c)) {
       if (!/^XGID=/.test(String(c.pos.xgid || ''))) no('its position did not come with it');
       const t0 = Date.now(); let a = await jobGetF(c);
@@ -2727,7 +2832,9 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     }
     if (c.item || /^d-/.test(String(c.one))) {
       let q = null; try { q = xItemQ(c.one, c.item, (c.item || {}).opp); } catch (e) { no(e.message); }
-      const n = q.k === 'M' ? R.legalPlays(q.it.board, q.it.dice[0], q.it.dice[1]).plays.size : 2, moved = q.k !== 'M' || q.it.played.after.some((v, i) => v !== q.it.board[i]);
+      if (c.view === 'cube') return q;          // (the cube before the roll: whatever the roll then left to play)
+      const plays = q.k === 'M' ? R.legalPlays(q.it.board, q.it.dice[0], q.it.dice[1]).plays : null, n = plays ? plays.size : 2, moved = q.k !== 'M' || q.it.played.after.some((v, i) => v !== q.it.board[i]);
+      if (c.cmp && c.where === 'review' && !(plays && Array.isArray(c.cmpB) && c.cmpB.length === 26 && plays.has(R.key(c.cmpB)))) no('the play asked about is not a legal play of this roll');
       if (!moved || n < 2) no(moved ? 'this roll has only one legal play' : 'no checker can move with this roll');
       return q;
     }
@@ -2742,8 +2849,8 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     try {
       if (a.ok && a.d && a.d.cx && a.d.state === 'run') await hqUp(d, { state: 'cancelled' });           // (a cancel that this copy's claim crossed)
       if (a.ok && hoOn(J, a.d)) {
-        if (J.none || (J.R && J.R.gone)) await hqUp(d, { state: 'cancelled', cx: 1, err: 'the position was deleted', end });
-        else if (res === 'done') { await hqUp(d, { state: 'done', err: '', end }); over = true; }
+        if (J.none || (J.R && J.R.gone)) await hqUp(d, { state: 'cancelled', cx: 1, err: J.noneWhy || 'the position was deleted', ...hqLean(d), end });
+        else if (res === 'done') { await hqUp(d, { state: 'done', err: '', end, ...hqLean(d) }); over = true; }
         else {
           const tried = hqUnion(d.tried, me), nx = !J.final && tried.length < HO_TRIES ? hoCands({ queue: true, tried })[0] : null;
           await hqUp(d, nx ? { state: 'wait', tried, err: why, took: null, to: nx.id, toName: nx.name } : { state: 'failed', tried, err: why, end });
@@ -2754,6 +2861,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     drOff(J); if (d && d.drs) J.more = { ...J.more, drs: d.drs };
     if (HQ.job === J) { HQ.job = null; HQ.done = (HQ.done || 0) + 1; }
     if (!J.gone) { PG.setX('qr', null); hoMark(); }
+    if (over && d.where === 'lesson' && res === 'done') later(() => mhGo('made'), 0);          // (its 5 Highs: the one that wrote it starts them, once this job is let go)
     hqLog(J.rq, J.none || (J.R && J.R.gone) ? 'cancelled' : J.stop ? 'stopped' : res, why, J.more); if (over) puEnded(d); hqPrune();
   }
   // finished jobs beyond the newest HQ_KEEP go
@@ -2770,7 +2878,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     HQ.healing = true; HQ.heal.set(j.id, now + HO_GRACE);
     Promise.all([hqRead(j.id), jobGetF(j)]).then(([a, k]) => {
       if (!a.ok || !k.ok || HQ.job || HQ.going || !a.d || a.d.state !== 'run' || a.d.took.dev !== me) return;
-      const kept = !!(k.d && k.d.h1 === j.id);
+      const kept = j.where === 'lesson' ? !!(k.d && k.d.job === j.id && k.d.state === 'done') : !!(k.d && k.d.h1 === j.id);
       // (25 December 2026) a computer's own, asked and written here: begun again, twice at most
       if (!kept && j.from === me && !j.mob && (+a.d.again || 0) < 2) return hqUp(a.d, { state: 'wait', took: null, again: (+a.d.again || 0) + 1 }).then((c) => { drDel(j.id, j.took.at); hqLog(j, 'lost', 'the tile was reloaded'); return hqRing(c.id); });
       return hoEnd({ id: j.id, kind: 'one', queue: true, path: '_hq-' + j.id, rq: a.d, gone: true, ended: false, stop: false }, kept ? 'done' : 'failed', kept ? '' : 'the tile was reloaded', null);
@@ -3029,11 +3137,84 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     hqHint(); hoStep('devs');
   }
 
+  // ============================================================= the router (RT) (29 December 2026)
+  // The user, 27 December: anything that computes or asks Claude runs in the background, on the fastest device there is. One place
+  // says where a piece of work runs and why; every caller that starts one asks it, and keeps only its own screens (the lines,
+  // Cancel, "Write it here instead"). Which computer then takes a job is the claiming side's: hqNext, hqPlan, hqClaim and ejKick.
+  // route(kind, o) -> { to: 'here' (on the page that asks), 'own' (a computer's own job, on its background page), 'job' (sent to dev) or
+  // 'none' (nobody yet), dev { id, name, vis, ... } or null, why (one plain reason), all (the fit computers, fastest first) }
+  // Short work is never sent: a trip to a computer takes 1 to 2 s and the writes, about what the work itself takes.
+  const RT_SHORT = {
+    moves: 'Open Sage\'s moves: you wait for them at the board', ranking: 'the ranking of a decision: a few seconds', quick: 'the quick explanation: its text comes as it is written',
+    score1: 'a play\'s score in Play From Position: you wait for it at the board', grade: 'a quiz answer\'s grade: you wait for it', ondemand: 'On demand: one short call', reading: 'the reading drill: worked out at once',
+    photo: 'a board photo: the picture would have to travel, and documents are no place for one',
+  };
+  // Everything else. wait(vis): how long a sent job waits for its computer before the device that asked does it itself (vis: that
+  // computer on screen or not). Where they differ there is a reason:
+  //   explain   20 s on screen, 90 s hidden or not known: a hidden computer looks every 2 s when it was woken, else about once a minute
+  //   score     the same: nobody waits for a finished game's record
+  //   roll      20 s always: the user is looking at the bar
+  //   lesson    20 s always: the user tapped it and waits (the owner's answer, 29 December 2026)
+  //   proactive, highs   a request on a clock of its own (PA_ACCEPT), then asked about, or the next computer
+  const RT = {
+    explain: { wait: (vis) => (vis === 'on' ? H1_ON : H1_OFF), go: rtExplain }, score: { wait: (vis) => (vis === 'on' ? H1_ON : H1_OFF), go: rtEngine }, roll: { wait: () => EJ_TAKE, go: rtEngine },
+    lesson: { wait: () => MQ_WAIT, go: rtLesson }, proactive: { wait: () => PA_ACCEPT, go: rtProactive }, highs: { wait: () => PA_ACCEPT, go: rtHighs }, rollouts: { wait: () => 0, go: rtRollouts },
+  };
+  const rtTo = (to, why, dev, all) => ({ to, dev: dev || null, why, all: all || [] });
+  const routeWait = (kind, vis) => RT[kind].wait(vis);
+  function route(kind, o = {}) { if (RT_SHORT[kind]) return rtTo('here', RT_SHORT[kind]); if (!RT[kind]) throw new Error('no such work: ' + kind); return RT[kind].go(o, kind); }
+  // A Medium, a High or a typed question, from the card, a review page or a position. A computer that takes queue jobs writes its own out
+  // of sight; one that cannot take it (its Claude not used yet or refused, one that holds) sends it as a phone does, not from a
+  // second window. why 'no', 'older' or 'no computer': the words the callers know. window.BGP_OWNQ 0: a computer's own on the page that asks (tests)
+  function rtExplain() {
+    if (TARGET !== 'tile' || !Q.db || !window.PG || !PG.dev) return rtTo('here', 'no');
+    const me = PG.dev(), all = hoCands({ queue: true });
+    if (!me.mob) {
+      if (window.BGP_OWNQ !== 0 && bgAny() && !hqWhy()) return rtTo('own', 'its own background page', { id: me.id, name: me.name || '', vis: 'on' }, all);
+      return window.BGP_OWNQ !== 0 && paSole() && all.length ? rtTo('job', 'this computer cannot take it now', all[0], all) : rtTo('here', 'no', null, all);
+    }
+    if (verOld()) return rtTo('here', 'older');                            // (K45: an older version sends nothing)
+    const on = hoPick(all); return on ? rtTo('job', 'the fastest computer that is ready', on, all) : rtTo('here', 'no computer');
+  }
+  // The engine's jobs: a finished game to score, "Roll out" by hand. Only from a device that holds its work during a game (a phone, a
+  // tablet, a small computer: sends); a small computer only to one over PG.LEAD_X times as fast. o.again: Retry, whatever this device is now
+  function rtEngine(o) {
+    let sends = false; try { sends = EJ_ON && TARGET === 'tile' && !!Q.db && !!paMe() && !bgAny() && !verOld(); } catch (e) { sends = false; }
+    const out = (r) => ({ ...r, sends }); if (!sends && !o.again) return out(rtTo('here', 'this device does its own engine work'));
+    const all = ejCands(), c = all[0], me = PG.dev(); if (!c) return out(rtTo('here', 'no computer'));
+    return out(o.again || me.mob || c.sc > (PG.LEAD_X || 1.25) * (+me.sc || 0) ? rtTo('job', 'the fastest computer that is open', c, all) : rtTo('here', 'no computer is faster', null, all));
+  }
+  // The morning lesson tapped: a phone's goes to a computer; a computer writes it on its own page, as overnight. window.BGP_MQJ 0: a phone's
+  // on the phone, as before 29 December 2026 (tests)
+  function rtLesson() {
+    if (TARGET !== 'tile' || !Q.db || !window.PG || !PG.dev) return rtTo('here', 'no');
+    if (!PG.dev().mob || window.BGP_MQJ === 0) return rtTo('here', 'a computer writes its own'); if (verOld()) return rtTo('here', 'older');
+    const all = hoCands({ queue: true }), on = hoPick(all); return on ? rtTo('job', 'the fastest computer that is ready', on, all) : rtTo('here', 'no computer');
+  }
+  // Proactive Analysis: the dialog lists all, and its default is dev (o.among: the pick among those). The user's choice stands
+  function rtProactive(o) { const all = o.among || hoCands(), on = hoPick(all); return on ? rtTo('job', 'the fastest computer that is ready', on, all) : rtTo('here', all.length ? 'no computer is faster' : 'no computer', null, all); }
+  // The morning Highs: a phone's go to a computer. One request document serves both: one in use is not written over. o: mq (the lesson),
+  // job, tried, prev (a next try: its own request before this one does not count as in use)
+  function rtHighs(o) {
+    if (!PG.dev().mob && !o.job) return rtTo('here', 'a computer writes its own');
+    const all = hoCands({ mq: o.mq, ...(o.job ? { job: o.job, tried: o.tried } : {}) }), on = hoPick(all); if (!on) return rtTo('here', all.length ? 'no computer is faster' : 'no computer', null, all);
+    return PA.req && PA.req.id !== o.prev && hoBusy(PA.req) ? rtTo('here', 'another request is under way', null, all) : rtTo('job', 'the fastest computer that is ready', on, all);
+  }
+  // Progress's rollouts: every open copy works out the same one that does them (progress.js dvLeader); o: alone (no room and no
+  // database), solo, knows (it has heard the others), lead()
+  function rtRollouts(o) {
+    if (o.alone) return o.solo ? rtTo('here', 'no other copy') : rtTo('none', 'not known yet');
+    const L = o.knows ? o.lead() : null; if (!L) return rtTo('none', o.knows ? 'no copy is ready' : 'not known yet');
+    return L.me ? rtTo('here', 'the fastest open copy') : rtTo('job', 'the fastest open copy does them', { id: L.did, name: L.label || '' });
+  }
   // ------------------------------------------------------------- H1: a phone's Medium or High written by a computer (step 8, build 3)
   // The user's decisions (12 December 2026; every position since the 23rd, not only pay now or pay later): a Medium or a High asked for on a phone is sent at once
   // to a computer that is ready: on the Blunder Quiz card (the game's play, New Medium and New High included, and Explain my
-  // quiz play) and on BG Play's review page (H1-B: the game's own decision). A typed question is never sent (its answer is
-  // not kept: nothing would come back).
+  // quiz play) and on BG Play's review page (H1-B: the game's own decision).
+  // (29 December 2026, the one router) A job carries its whole request, so nothing asked for stays behind: a typed question (ask,
+  // and said: what the page had said before, which goes into its prompt), another play picked from the list of a review (cmp with
+  // cmpB, its board), the cube decision before a roll (view 'cube'), and what was rolled out by hand first with its results (page.ro).
+  // Such a job is v 3: a computer on an older version reads v 1 and 2 alone, so it never takes one and answers something else.
   // (the queue, 23 December 2026) Each is a job of its own (HQ above): several can be asked in a row, and the phone is free
   // at once. H1s: this phone's jobs, one a question, followed from the job's document (h1Step: the clock, the poll, the
   // listener, a 1 s timer while the card or the review page that asked is on screen), also after a reload (h1Restore). The
@@ -3060,62 +3241,74 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   // (26 December 2026, the user's report) A computer that cannot take it (its Claude not used yet or refused a while ago, one that
   // holds) sends it to a computer that is ready, as a phone does (h1Away; the job says so: away). Only with none ready is it written
   // on the page that asked. Not from a second window.
-  const h1Mob = () => !!(window.PG && PG.dev && PG.dev().mob), h1Own = () => window.BGP_OWNQ !== 0 && !h1Mob() && bgAny() && !hqWhy();
-  const h1Away = () => window.BGP_OWNQ !== 0 && !h1Mob() && !h1Own() && paSole() && hoCands({ queue: true }).length > 0;
+  // (29 December 2026: the router, route('explain'), says which)
+  const h1Mob = () => !!(window.PG && PG.dev && PG.dev().mob);
   const h1Dev = () => (h1Mob() ? 'this phone' : 'this computer'), h1Name = (id, name) => (id && id === paMe() ? h1Dev() : name || 'a computer');
   // whether a Medium or High asked for now can be left alone (the notes on the pages)
-  const h1Goes = () => TARGET === 'tile' && !!Q.db && !verOld() && (h1Own() || h1Away() || (h1Mob() && hoCands({ queue: true }).length > 0));
-  // '' when this run goes to a computer, else why not
-  function h1Want(q, cmp, ask) {
-    if (ask) return 'a question';
-    if (TARGET !== 'tile' || !Q.db || !window.PG || !PG.dev) return 'no';
-    if (!h1Mob()) return !h1Own() && !h1Away() ? 'no' : h1Of(q) ? 'asked' : '';
-    if (verOld()) return 'older';                            // (K45: an older version sends nothing)
-    if (h1Of(q)) return 'asked';
-    if (!hoCands({ queue: true }).length) return 'no computer';             // (the hand-off module: rule C on the records)
-    return '';
+  const h1Goes = () => route('explain').to !== 'here';
+  // Several jobs can be open for one decision (29 December 2026): the game's play, another play, the cube before the roll, and each
+  // question are jobs of their own. o: { cmp, view, ask }, the one meant; left out: what the card shows in the place of the
+  // analysis (the game's play or the quiz play; not a question, nor what only a review asks for).
+  const jkey = (d) => [dkey(d.one || d.qid), d.cmp || '', d.view || '', d.ask || ''].join('\u0001');
+  const h1Is = (S1, q, o) => dkey(S1.qid) === dkey(q.id) && (o ? S1.cmp === (o.cmp || '') && S1.view === (o.view || '') && S1.ask === (o.ask || '') : !S1.ask && !S1.view && !(S1.cmp && S1.where === 'review'));
+  const xref = (q, o) => (o.ask ? ansId(q.id) : o.view ? `${q.id}~${o.view}` : xid(q, o.cmpB ? xplay(q, o.cmp, o.cmpB) : o.cmp));          // where what is asked for is kept
+  // the same request open in the queue, asked for on any device (what a job of today's kinds never looked at stays so)
+  const h1Twin = (q, o) => !!(o.ask || o.view || (o.cmp && o.where === 'review')) && [...HQ.m.values()].some((d) => hqOpen(d) && jkey(d) === jkey({ ...o, one: q.id }));
+  // '' when this run goes to a computer, else why not; o: as h1Is's
+  function h1Want(q, o) {
+    const R = route('explain'); if (R.to === 'here' && R.why !== 'no computer') return R.why;
+    return h1Of(q, o) || h1Twin(q, o) ? 'asked' : R.to === 'here' ? R.why : '';
   }
   const h1All = () => [...H1s.values()], h1New = (L) => L.reduce((a, b) => (!a || b.t >= a.t ? b : a), null);
-  const h1Of = (q) => (q ? h1New(h1All().filter((S1) => dkey(S1.qid) === dkey(q.id) && !S1.fail)) : null);                 // the question's open job
-  const h1Bad = (q) => (q ? h1New(h1All().filter((S1) => dkey(S1.qid) === dkey(q.id) && S1.fail)) : null);                 // ... and one that failed
+  const h1Of = (q, o) => (q ? h1New(h1All().filter((S1) => h1Is(S1, q, o) && !S1.fail)) : null);                 // the decision's open job
+  const h1Bad = (q, o) => (q ? h1New(h1All().filter((S1) => h1Is(S1, q, o) && S1.fail)) : null);                 // ... and one that failed
   const h1Cur = () => h1Of(Q.cur && Q.cur.q) || h1New(h1All().filter((S1) => !S1.fail));
   // the job's plain line, for lists: the roll and the play, or the cube action; the game and the turn
-  function hqTitle(q, cmp) {
+  // o: the job (cmp, view, ask, where); a question is named after what it is about, before the game
+  function hqTitle(q, o = {}) {
+    const ask = String(o.ask || ''), cmp = o.cmp || '';
     try {
-      const P = setup(q), g = `${q.it && q.it.pf ? 'From a position, ' : ''}${P.rules.type === 'match' ? `${P.rules.length}-point match` : q.it && q.it.pf ? 'cash' : 'Cash game'} vs ${xOpp(q)}, turn ${q.t}`;
-      return `${q.k === 'M' ? `${P.dice.join('-')}: ${cmp ? `${cmp} (your quiz play)` : q.p}${q.it && q.it.who !== 'me' ? ` (${xOpp(q)}'s play)` : ''}` : { D: 'Double', T: 'Take', P: 'Pass', B: 'Beaver' }[q.k] || 'No double'} · ${g}`.slice(0, 120);
+      const P = setup(q), said = ask ? `, your question: “${ask.length > 40 ? `${ask.slice(0, 38).trim()}…` : ask}”` : '', g = `${q.it && q.it.pf ? 'From a position, ' : ''}${P.rules.type === 'match' ? `${P.rules.length}-point match` : q.it && q.it.pf ? 'cash' : 'Cash game'} vs ${xOpp(q)}, turn ${q.t}`;
+      return `${o.view ? `Cube before the roll ${P.dice.join('-')}` : q.k === 'M' ? `${P.dice.join('-')}: ${cmp ? `${cmp} (${o.where === 'review' ? 'another play' : 'your quiz play'})` : q.p}${!cmp && q.it && q.it.who !== 'me' ? ` (${xOpp(q)}'s play)` : ''}` : { D: 'Double', T: 'Take', P: 'Pass', B: 'Beaver' }[q.k] || 'No double'}${said} · ${g}`.slice(0, 170);
     } catch (e) { return String(q.p || ''); }
   }
-  const h1Mk = (d, o = {}) => ({ rq: d.id, qid: d.one, id: d.ref, level: XLV[d.level] ? d.level : 'high', cmp: d.cmp || '', where: isPos(d) ? 'pos' : d.where === 'review' ? 'review' : 'quiz', pos: d.pos || null, title: d.title || '', replace: !!d.replace, t: Date.parse(d.at) || Date.now(), at: d.at, to: d.to || '', toName: d.toName || '', away: !!d.away,
+  const h1Mk = (d, o = {}) => ({ rq: d.id, qid: d.one, id: d.ref, level: XLV[d.level] ? d.level : 'high', cmp: d.cmp || '', cmpB: d.cmpB || null, view: d.view || '', ask: d.ask || '', said: d.said || null, where: isPos(d) ? 'pos' : d.where === 'review' ? 'review' : 'quiz', pos: d.pos || null, title: d.title || '', replace: !!d.replace, t: Date.parse(d.at) || Date.now(), at: d.at, to: d.to || '', toName: d.toName || '', away: !!d.away,
     vis: o.vis || null, took: null, tookT: 0, beatT: 0, first: 0, quiet: false, want: null, fail: '', on: o.on || null, rv: o.rv || null, item: d.item || null, page: d.page || null });
   // The item of a job asked for on a review page (part C): the review's own (app.js reviewItems), without what
   // is only shown there (its label, its rollout), with the opponent's name; the computer writes from it alone. No list
   // inside a list, for the database. About 0.4 KB.
   const hqItem = (it, opp) => JSON.parse(JSON.stringify({ id: it.id, who: it.who, board: it.board, dice: it.dice || null, cube: it.cube, game: it.game, played: it.played, answer: it.answer, cost: it.cost == null ? null : it.cost, ...(it.pf ? { pf: 1 } : {}), err: !!it.err, opp }));
-  // what this device's own page would bring to the prompt (xExec's page): its colours; for a cube decision, its workers
-  function h1Page(q) { const r = jget('bgplay-rv', {}); return { sw: S.set.swapColour ? 1 : 0, ...(q.k === 'M' ? {} : { parts: Math.min((r.v === 2 && +r.workers) || RV_WORKERS, 4) }) }; }
+  // what this device's own page would bring to the prompt (xExec's page): its colours
+  const h1Page = () => ({ sw: S.set.swapColour ? 1 : 0 });
   // the job written, then the bell (nothing is read first, nothing waited for: the phone is free); o: cmp, where ('quiz' |
   // 'review'), replace, any (also with no computer ready), page (what that page adds to the job's: xExec's page), on (the review page's callback) and rv (its BGP_RV)
   // (positions) q.pos: posQ's, with its job's title
   // what a job is about, from which the computer writes it (and works ahead: LK)
   function h1About(q, level, o) {
-    const cmp = q.k === 'M' ? String(o.cmp || '') : '';
-    return { level: XLV[level] ? level : 'high', cmp, where: q.pos ? 'pos' : o.where === 'review' ? 'review' : 'quiz', one: q.id, ref: q.pos ? q.ref : xid(q, cmp), ...(q.pos ? { pos: q.pos } : { ...(q.it ? { item: hqItem(q.it, xOpp(q)) } : {}), page: { ...h1Page(q), ...(o.page || {}) } }) };
+    const view = q.k === 'M' && o.view === 'cube' ? 'cube' : '', cmp = q.k === 'M' && !view ? String(o.cmp || '') : '', ask = q.pos ? '' : String(o.ask || '');
+    return { level: XLV[level] ? level : 'high', cmp, where: q.pos ? 'pos' : o.where === 'review' ? 'review' : 'quiz', one: q.id, ref: q.pos ? q.ref : xref(q, { cmp, cmpB: o.cmpB, view, ask }),
+      ...(cmp && o.cmpB ? { cmpB: o.cmpB } : {}), ...(view ? { view } : {}), ...(ask ? { ask } : {}), ...(ask && o.said ? { said: o.said } : {}), ...(q.pos ? { pos: q.pos } : { ...(q.it ? { item: hqItem(q.it, xOpp(q)) } : {}), page: { ...h1Page(), ...(o.page || {}) } }) };
   }
-  const revPage = (r) => ({ ...(+r.parts > 0 ? { parts: +r.parts } : {}), ...(r.ro ? { ro: r.ro } : {}) });
+  // ro: what was rolled out by hand (or by an analysis before this one) as the engine's part begins, with its results
+  const revPage = (r) => (r.ro ? { ro: r.ro } : {});
+  const roGot = (ro) => !!(ro && (ro.ro || ro.rows));          // (results; an older phone's job has a recipe: { preset, plays })
+  const h1V = (d) => (d.ask || d.view || (d.cmp && d.where === 'review') || (d.page && roGot(d.page.ro)) ? 3 : 1);
   function h1Send(q, level, o = {}) {
-    const me = PG.dev(), own = h1Own(); let on = own ? { id: me.id, name: me.name || '', vis: 'on' } : me.mob ? hoPick(hoCands({ queue: true })) : hoCands({ queue: true })[0] || null; if (h1Of(q) || (!on && !o.any)) return false;
-    const about = h1About(q, level, o), at = new Date().toISOString(), old = h1Bad(q);
-    const d = { v: q.pos ? 2 : 1, kind: 'queue-job', id: hqId(), at, upd: at, from: me.id, fromName: me.name || '', ...(me.mob ? { mob: 1 } : own ? {} : { away: 1 }), ...about, replace: !!o.replace, title: q.pos ? q.title : hqTitle(q, about.cmp),
+    const me = PG.dev(), to = route('explain'), own = to.to === 'own'; let on = to.dev || to.all[0] || null; if (h1Of(q, o) || (!on && !o.any)) return false;
+    const about = h1About(q, level, o), at = new Date().toISOString(), old = h1Bad(q, about);
+    const d = { v: q.pos ? 2 : h1V(about), kind: 'queue-job', id: hqId(), at, upd: at, from: me.id, fromName: me.name || '', ...(me.mob ? { mob: 1 } : own ? {} : { away: 1 }), ...about, replace: !!o.replace, title: q.pos ? q.title : hqTitle(q, about),
       state: 'wait', to: on ? on.id : '', toName: on ? on.name || '' : '', took: null, tried: [], err: '', end: '', seenAt: '' };
     if (old) h1Drop(old, 'done');
-    hqSee(d); if (on) { const P = hqPlan(d.id); on = (own && P.dev === me.id ? null : hoCands({ queue: true }).find((x) => x.id === P.dev)) || on; d.to = on.id; d.toName = on.name || ''; hqSee(d); }          // (the one it falls to: another may be writing)
+    hqSee(d); if (on) { const P = hqPlan(d.id); on = (own && P.dev === me.id ? null : to.all.find((x) => x.id === P.dev)) || on; d.to = on.id; d.toName = on.name || ''; hqSee(d); }          // (the one it falls to: another may be writing)
     const S1 = h1Mk(d, { vis: on && on.vis, on: o.on, rv: o.rv }); H1s.set(d.id, S1); if (own && o.rv && o.rv.jobs) { HQ.held.set(d.id, o.rv.jobs); for (const k of [...HQ.held.keys()].slice(0, -6)) HQ.held.delete(k); }          // (what the review page's engine worked out already)
     Promise.resolve(q.pos ? posThen(q.ref, () => 0) : 0).then(() => Q.db.doc('qexp/_hq-' + d.id).set(JSON.parse(JSON.stringify(d)))).then(() => { hqLog(d); if (own) hqKick(); return hqRing(d.id); }, (e) => { if (H1s.get(d.id) === S1) { S1.fail = xWhyShort((e && (e.code || e.message)) || e); S1.unsent = true; h1Tell(S1); paint(); } });
     ibOld(d);
     h1X(); h1Clock(); setTimeout(() => h1Tell(S1), 0); paint();
     return true;
   }
+  // what only the writing needed goes once a job has ended well, was cancelled or was taken back (finished jobs stay in the list, and qexp is
+  // read whole at every start); one that failed keeps it, for Retry
+  const hqLean = (d) => ({ ...(d.plan ? { plan: null } : {}), ...(d.said ? { said: null } : {}), ...(d.cmpB ? { cmpB: null } : {}), ...(d.page && roGot(d.page.ro) ? { page: { ro: null } } : {}) });
   // the newest job still waiting, in this phone's status record: a computer's poll finds it there (hqHint)
   function h1X() { const L = h1All().filter((S1) => !S1.fail && !S1.took); try { PG.setX('qj', L.length ? h1New(L).rq : null); } catch (e) { /* none */ } }
   // its place in the line of the computer that will write it (hqPlan)
@@ -3132,7 +3325,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   }
   // the review page that asked (H1-B): its callback, with copies only; false when it is gone or refuses
   const h1Live = (S1) => (S1.where === 'pos' ? posShows(S1) : !!(S1.on && S1.rv && window.BGP_RV === S1.rv && $('rvFrame')));
-  function h1Call(S1, s) { if (!h1Live(S1)) return false; if (S1.where === 'pos') return posTell(S1, s); try { return S1.on(JSON.parse(JSON.stringify(s))) === true; } catch (e) { return false; } }
+  function h1Call(S1, s0) { if (!h1Live(S1)) return false; const s = { ...s0, rq: S1.rq }; if (S1.where === 'pos') return posTell(S1, s); try { return S1.on(JSON.parse(JSON.stringify(s))) === true; } catch (e) { return false; } }
   const h1Self = (S1) => ((S1.took && S1.took.dev) || S1.to) === paMe();          // (written on this very device, out of sight: nothing to take back)
   const h1Tell = (S1) => { if (H1s.get(S1.rq) === S1) h1Call(S1, { ph: S1.fail ? 'fail' : S1.quiet ? 'quiet' : S1.took ? 'run' : 'wait', level: S1.level, name: h1Name((S1.took && S1.took.dev) || S1.to, S1.toName), own: h1Self(S1), secs: h1Secs(S1), line: h1Line(S1), draft: h1Draft(S1) }); };
   // the 1 s timer: it paints the line; for a job whose card or review page is on screen it also runs h1Step
@@ -3142,7 +3335,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     h1Tm = setInterval(() => {
       if (!h1Cur()) { clearInterval(h1Tm); h1Tm = 0; return; }
       const S1 = h1Of(Q.cur && Q.cur.q), el = $('bqXh1'); if (el && S1) el.textContent = h1Line(S1);
-      const L = h1All().filter((x) => !x.fail); L.forEach(h1Tell);
+      const L = h1All().filter((x) => !x.fail); L.forEach((x) => { h1Tell(x); const e = x.ask && $(`bqXh1-${x.rq}`); if (e) e.textContent = h1Line(x); });
       if (L.some((x) => h1Card(x) || h1Live(x))) hoStep('h1');
     }, 1000);
   }
@@ -3152,12 +3345,12 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   // of a decision when it failed and nothing was kept since
   function h1Restore() {
     const me = paMe(); if (!me || !HQ.m.size || TARGET !== 'tile') return;
-    const L = [...HQ.m.values()].filter((d) => d.from === me && !H1s.has(d.id) && !H1X.has(d.id)); if (!L.length) return;
+    const L = [...HQ.m.values()].filter((d) => d.from === me && d.where !== 'lesson' && !H1s.has(d.id) && !H1X.has(d.id)); if (!L.length) return;
     let n = 0;
     for (const d of L) {
       if (!hqOpen(d)) {
         const k = Q.xd.get(d.ref);
-        if (d.state !== 'failed' || (k && String(k.at || '') > String(d.at)) || [...HQ.m.values()].some((x) => x.id !== d.id && x.from === me && dkey(x.one) === dkey(d.one) && hqOrder(x, d) > 0)) continue;
+        if (d.state !== 'failed' || (k && String(k.at || '') > String(d.at)) || (d.ask && ansBy(k, d.id)) || [...HQ.m.values()].some((x) => x.id !== d.id && x.from === me && jkey(x) === jkey(d) && hqOrder(x, d) > 0)) continue;
       }
       const S1 = h1Mk(d); if (d.state === 'failed') S1.fail = d.err || 'failed'; H1s.set(d.id, S1); n++;
     }
@@ -3173,13 +3366,16 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   }
   // where it can be written now: the card of the position, free; or the review page that asked, if it still shows it
   function h1Host(S1) {
-    const C = Q.cur; if (document.hidden) return '';
-    if (h1Card(S1) && ['right', 'shown'].includes(C.state) && !C.xrun && !PA.run && !rvBlock(false) && ENG.weights) return 'card';
+    const C = Q.cur, own = S1.where === 'review' && (S1.cmp || S1.view || S1.ask); if (document.hidden) return '';          // (own: only a review sends Claude what this one asks for)
+    if (!own && h1Card(S1) && ['right', 'shown'].includes(C.state) && !C.xrun && !PA.run && !rvBlock(false) && ENG.weights) return 'card';
     if (h1Call(S1, { ph: 'can' })) return 'frame';
     return '';
   }
   // the kept analysis is this job's; or one made since by another way, when none was kept at the tap
-  const h1Kept = (S1, d) => !!(d && d.v === 1 && d.kind === 'deeper' && (d.h1 === S1.rq || (!S1.replace && String(d.at || '') > String(S1.at || ''))));
+  const h1Kept = (S1, d) => !!(d && d.v === 1 && d.kind === 'deeper' && (d.h1 === S1.rq || (!S1.ask && !S1.replace && String(d.at || '') > String(S1.at || ''))));
+  // what this copy has of it: the kept document, or a question's answer in the shape of one
+  const ansAs = (D, rq) => { const e = ansBy(D, rq); return e ? { v: 1, kind: 'deeper', md: e.md, at: e.at, h1: rq, level: e.level, method: e.method } : null; };
+  const h1Here1 = (S1) => (S1.ask ? ansAs(Q.xd.get(S1.id), S1.rq) : Q.xd.get(S1.id));
   // The rule: taken; the result; failed; first in line and not taken in time; silent
   function h1Step() { h1Restore(); h1All().forEach(h1Step1); }
   async function h1Step1(S1) {
@@ -3191,7 +3387,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     if (run && (!S1.took || S1.took.dev !== run.dev || S1.took.at !== run.at)) { S1.took = run; S1.tookT = S1.beatT = now; S1.quiet = false; h1X(); h1Tell(S1); paint(); }
     else if (run && run.beat !== S1.took.beat) { S1.took = run; S1.beatT = now; if (S1.quiet) { S1.quiet = false; paint(); } }
     else if (S1.took && d && d.state === 'wait') { S1.took = null; S1.quiet = false; S1.first = 0; h1X(); h1Tell(S1); paint(); }        // it failed there: the next computer's
-    if (h1Kept(S1, Q.xd.get(S1.id))) return h1Done(S1);
+    if (h1Kept(S1, h1Here1(S1))) return h1Done(S1);
     if (d && d.state === 'done') return h1End(S1);
     if (d && d.state === 'failed') { S1.fail = d.err || 'failed'; h1X(); h1Tell(S1); return paint(); }
     if (d && !hqOpen(d)) return h1Drop(S1, 'cancel');                  // cancelled, or written, by this phone's other window
@@ -3203,7 +3399,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
       // tap (to ''): the user queued it all the same, and it waits
       const x = (dev && dev.x) || {}; if (!S1.to || hqPos(S1.rq) > 1 || (dev && dev.fresh && x.hq === 1 && x.px !== 1)) { S1.first = 0; return; }
       if (!S1.first) S1.first = now;
-      const lim = (dev ? dev.vis : S1.vis) === 'on' ? H1_ON : H1_OFF;
+      const lim = routeWait('explain', dev ? dev.vis : S1.vis);
       if (now - hoFrom(S1.first) >= lim && hoSure(dev)) return h1Here(S1, `${S1.toName || 'The computer'} didn't start it in ${Math.round(lim / 1000)} s. Written on ${h1Dev()} instead.`);
     } else if (!S1.quiet) {
       const alive = !!(dev && dev.at && now - dev.at <= PA_ALIVE && dev.x && dev.x.qr === S1.rq);
@@ -3227,14 +3423,14 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     try {
       const k = await h1GetF(S1); if (!k.ok) { S1.again = Date.now() + HO_AGAIN; return; }
       if (H1s.get(S1.rq) !== S1) return;
-      if (k.d && k.d.v === 1) { h1Set(S1, k.d); return h1Done(S1); }
+      if (k.d && k.d.v === 1) { h1Set(S1, k); return h1Done(S1); }
       if (S1.pos) return h1Drop(S1, 'done');               // (its position deleted since, or a newer one in its place)
       S1.fail = 'the analysis is not in the database'; h1Tell(S1); paint();
     } finally { S1.stepping = false; }
   }
   function h1Done(S1) {
     const read = !!$('bqXdraft'), C = Q.cur; h1Drop(S1, 'done');          // (read: its draft was on the card: the reader stays where they are)
-    if (C && C.q && dkey(C.q.id) === dkey(S1.qid)) { if (S1.cmp) C.xview = 'mine'; C.xerr = null; if (['right', 'shown'].includes(C.state)) C.xv = true; paint(); if (!read) xScroll(); }
+    if (C && C.q && dkey(C.q.id) === dkey(S1.qid)) { xAnew(C); if (S1.cmp && !S1.ask && S1.where !== 'review') C.xview = 'mine'; if (!S1.ask) C.xerr = null; if (['right', 'shown'].includes(C.state)) C.xv = true; paint(); if (!read) xScroll(); }
     h1Call(S1, { ph: 'done', name: h1Name((S1.took && S1.took.dev) || S1.to, S1.toName || 'the computer') });
   }
   // Written here: by itself (h1Step1's rule) or as the user asked (user: a job being written there too: that computer then
@@ -3246,17 +3442,16 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     S1.stepping = true;
     try {
       const k = await h1GetF(S1), now = Date.now(); if (!k.ok && !S1.unsent) { S1.again = now + HO_AGAIN; if (user) S1.want = why; return; }
-      if (h1Kept(S1, k.d)) { h1Set(S1, k.d); return h1Done(S1); }
+      if (h1Kept(S1, k.d)) { h1Set(S1, k); return h1Done(S1); }
       if (!user) { await hqFind(); if (hqPos(S1.rq) > 1) return; }            // (still first in line, the store asked)
-      const end = new Date(now).toISOString(), P = { state: 'here', cx: 1, end };
-      const open = HQ.m.get(S1.rq); let c = S1.unsent ? {} : await hqClaim(S1.rq, (d) => d.state === 'wait' || (user && (d.state === 'failed' || (d.state === 'run' && !hqAlive(d)))), () => P);
+      const end = new Date(now).toISOString(), open = HQ.m.get(S1.rq), P = { state: 'here', cx: 1, end, ...hqLean(open || {}) }; let c = S1.unsent ? {} : await hqClaim(S1.rq, (d) => d.state === 'wait' || (user && (d.state === 'failed' || (d.state === 'run' && !hqAlive(d)))), () => P);
       if (!c && user) { const a = await hqRead(S1.rq); if (a.ok && (!a.d || (a.d.state === 'run' && hqAlive(a.d)))) c = a.d ? await hqUp(a.d, P).catch(() => null) : {}; }        // (being written: no claim to cross)
       if (H1s.get(S1.rq) !== S1) return;
       if (!c && !HQ.m.has(S1.rq)) c = {};                       // (it never reached the store; if it does later: h1Crossed)
       if (!c) { S1.again = Date.now() + HO_AGAIN; if (user) S1.want = why; return; }
       if (open) { hqLog(open, S1.fail ? 'failed' : S1.quiet ? 'lost' : user ? 'fell' : 'not taken', S1.fail || ''); if (S1.took) hqRing(S1.rq); }     // (fault 4)
       h1Drop(S1, 'fell');
-      if (host === 'card' && h1Host(S1) === 'card') xRun('deeper', S1.level, { cmp: S1.cmp, local: true, note: why });
+      if (host === 'card' && h1Host(S1) === 'card') xRun('deeper', S1.level, { cmp: S1.cmp, ask: S1.ask, local: true, note: why });
       else h1Call(S1, { ph: 'fell', name: S1.toName || 'the computer', why });
     } finally { S1.stepping = false; }
   }
@@ -3267,44 +3462,49 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     const S1 = S0 || h1Bad(Q.cur && Q.cur.q); let q = null; if (!S1) return false;
     try { q = S1.pos ? posQ({ id: S1.rq, one: S1.qid, ref: S1.id, title: S1.title, pos: S1.pos }) : S1.item ? xItemQ(S1.qid, S1.item, S1.item.opp) : questions().find((x) => x.id === S1.qid); } catch (e) { q = null; }          // (part C: whole, as it was asked)
     if (!q) return false;
-    return h1Send(q, S1.level, { cmp: S1.cmp, where: S1.where, replace: S1.replace, any: true, on: S1.on, rv: S1.rv, page: S1.page });
+    return h1Send(q, S1.level, { cmp: S1.cmp, cmpB: S1.cmpB, view: S1.view, ask: S1.ask, said: S1.said, where: S1.where, replace: S1.replace, any: true, on: S1.on, rv: S1.rv, page: S1.page });
   }
   // "Queue it for a computer instead", over a run here for want of a computer: that run stops, nothing of it is kept
   function h1Queue() {
     const C = Q.cur, r = C && C.xrun; if (!r || !r.noPc) return;
-    const { level, cmp } = r; xCancel(); C.xerr = null;
-    h1Send(C.q, level, { cmp, where: 'quiz', replace: xOf(C.q, xid(C.q, cmp)).kind !== 'none', any: true });
+    const { level, cmp, ask } = r; xCancel(); if (ask) { const A = xAskOf(r.id); A.err = null; A.draft = ''; } else C.xerr = null;
+    h1Send(C.q, level, { cmp, ask, where: 'quiz', replace: !ask && xOf(C.q, xid(C.q, cmp)).kind !== 'none', any: true });
   }
   // Cancel (the card, or the review page): the job cancelled; a computer writing it stops at its next check and keeps nothing
+  function h1Op(op, rq) { const S1 = H1s.get(rq); if (S1) return op === 'cancel' ? h1Cancel(S1) : op === 'here' ? h1ToHere(S1) : h1Retry(S1); }          // (a question's own buttons on the card)
   async function h1Cancel(S0) {
     const S1 = h1Item(S0); if (!S1) return;
     const k = HQ.m.get(S1.rq); h1Drop(S1, 'cancel'); h1Call(S1, { ph: 'gone' }); if (!k) return;
     try {
       const a = await hqRead(S1.rq); if (a.ok && a.d && !hqOpen(a.d)) return;             // (ended meanwhile: its own word stays)
-      const c = await hqUp(a.d || k, { state: 'cancelled', cx: 1, end: new Date().toISOString() }); hoBeat(); hqRing(S1.rq); hqLog(c, 'cancelled');
+      const c = await hqUp(a.d || k, { state: 'cancelled', cx: 1, end: new Date().toISOString(), ...hqLean(a.d || k) }); hoBeat(); hqRing(S1.rq); hqLog(c, 'cancelled');
     } catch (e) { /* the store is away: h1Crossed cancels it when it is seen again */ }
   }
   // H1-B: the review page asks for a Medium or High of a game's own decision (app.js BGP_RV.h1). r: { item, kind,
   // playedB, bestB, level, replace, any }, or { op: 'state' | 'cancel' | 'here' | 'retry', item }; on: { state(s) } from the
-  // page. Resolves to 'sent' (then on.state({ ph: 'wait' | 'run' | 'quiet' | 'fail' | 'done' | 'fell' | 'gone', level, name,
+  // page. (29 December 2026) r also: cmp and cmpB (another play of the list), view 'cube' (the cube before the roll), ask (a typed
+  // question) with said; op 'list': the jobs of this decision this device follows. Resolves to 'sent' (then on.state({ ph: 'wait' | 'run' | 'quiet' | 'fail' | 'done' | 'fell' | 'gone', level, name,
   // secs, line, why }); ph 'can' asks whether it can run it itself now), or why not: the page then runs it itself at once.
   async function h1Review(recs, it, r, on) {
     const st = on && typeof on.state === 'function' ? on.state : null;
     const [g, t, k] = String((r && r.item) || '').split(':'), rec = recs && recs[g], qid = rec ? `p-${rec}-${t}${k}` : '';          // (or its d- id: dkey)
+    const o = { cmp: String((r && r.cmp) || ''), cmpB: (r && r.cmpB) || null, view: r && r.view === 'cube' ? 'cube' : '', ask: String((r && r.ask) || ''), where: 'review' };
     if (r && r.op) {
-      h1Restore(); const S1 = h1New(h1All().filter((x) => dkey(x.qid) === qid && !x.cmp)); if (!S1) return 'none';
+      h1Restore();
+      if (r.op === 'list') return h1All().filter((x) => dkey(x.qid) === qid).map((x) => ({ cmp: x.cmp, view: x.view, ask: x.ask, level: x.level, fail: !!x.fail }));
+      const S1 = qid && h1New(h1All().filter((x) => h1Is(x, { id: qid }, o))); if (!S1) return 'none';
       if (st) { S1.on = st; S1.rv = window.BGP_RV; }
       if (r.op === 'cancel') await h1Cancel(S1); else if (r.op === 'here') h1ToHere(S1); else if (r.op === 'retry') h1Retry(S1); else setTimeout(() => h1Tell(S1), 0);
       return 'sent';
     }
     const q = xReviewQ(recs, it, r);
     if (typeof q === 'string') return q;
-    const S1 = h1Of(q);
-    if (S1 && !S1.cmp) { S1.on = st; S1.rv = window.BGP_RV; h1Clock(); setTimeout(() => h1Tell(S1), 0); return 'sent'; }     // already sent (the page opened again): its state
-    const why = h1Want(q, '', ''); if (why && !(why === 'no computer' && r.any)) return why;
+    const S1 = h1Of(q, o);
+    if (S1) { S1.on = st; S1.rv = window.BGP_RV; h1Clock(); setTimeout(() => h1Tell(S1), 0); return 'sent'; }     // already sent (the page opened again): its state
+    const why = h1Want(q, o); if (why && !(why === 'no computer' && r.any)) return why;
     // (part C) every one carries its item, a question of the quiz's too: the quiz's data does not say what Open Sage answered
     // to your double, which the page tells Claude
-    return h1Send({ ...q, it: q.it || it }, XLV[r.level] ? r.level : 'high', { cmp: '', where: 'review', replace: !!r.replace, any: !!r.any, on: st, rv: window.BGP_RV, page: revPage(r) }) ? 'sent' : 'busy';
+    return h1Send({ ...q, it: q.it || it }, XLV[r.level] ? r.level : 'high', { ...o, said: r.said || null, replace: !o.ask && !!r.replace, any: !!r.any, on: st, rv: window.BGP_RV, page: revPage(r) }) ? 'sent' : 'busy';
   }
   // ---- the computer (the hand-off module's 'one' kind): hoTake took it (px, Claude, the fresh reads, took written); the
   // run as Proactive Analysis writes a position (hiOne) at the level asked, with the quiz play, the request read again
@@ -3315,7 +3515,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     const c = J.rq, me = PG.dev();
     if (J.queue) {
       const k = await jobGetF(c), d = k.ok && k.d && k.d.kind === 'deeper' && k.d.md ? k.d : null;
-      if (d) { if (!isPos(c)) Q.xd.set(c.ref, d); if (d.h1 === c.id || (!c.replace && xFresh(d.method) && (XRANK[d.level] || 0) >= (XRANK[c.level] || 2))) return { res: 'done', err: '', got: { done: 0, failed: 0, skip: 1 } }; }
+      if (d) { if (!isPos(c)) Q.xd.set(c.ref, k.doc || d); if (d.h1 === c.id || (!c.ask && !c.replace && xFresh(d.method) && (XRANK[d.level] || 0) >= (XRANK[c.level] || 2))) return { res: 'done', err: '', got: { done: 0, failed: 0, skip: 1 } }; }
     }
     const R = H1R = J.R = { rq: c, q, job: null, step: '', tq: Date.now(), stop: J.stop, lastErr: '' };
     let res = 'failed';
@@ -3324,7 +3524,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
       const jobs = J.queue ? await ahFor(J, R) : null; if (J.stop || R.stop) return { res: 'stopped', err: '', got: null };
       const asked = c.fromName || 'another device', wrote = me.name || 'a computer', by = c.from === me.id ? '' : ` (asked on ${asked}, written on ${wrote})`;
       const extra = isPos(c) ? { where: `BG Play positions${by}` } : c.where === 'review' ? { where: `BG Play review page${by}`, from: 'review' } : { where: `Blunder Quiz${by}` };
-      res = await hiOne(q, R, { level: c.level, cmp: c.cmp, ...(J.queue ? { rv: c.where === 'review', page: c.page || null } : {}), paint: () => {}, extra: { ...extra, h1: c.id }, after: hoAfter(J), ...(J.queue ? { draft: (t) => drPut(J, t) } : {}), ...(jobs ? { jobs } : {}) });
+      res = await hiOne(q, R, { job: true, level: c.level, cmp: c.cmp, cmpB: c.cmpB || null, view: c.view || '', ask: c.ask || '', said: c.said || null, ...(J.queue ? { rv: c.where === 'review', page: c.page || null } : {}), paint: () => {}, extra: { ...extra, h1: c.id }, after: hoAfter(J), ...(J.queue ? { draft: (t) => drPut(J, t) } : {}), ...(jobs ? { jobs } : {}) });
     } catch (e) { R.lastErr = String((e && e.message) || e); res = 'failed'; }
     finally { H1R = null; }
     return { res, err: res === 'done' ? '' : String(R.lastErr || 'it stopped'), got: { done: res === 'done' ? 1 : 0, failed: res === 'failed' ? 1 : 0, skip: 0 } };
@@ -3336,12 +3536,12 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   // A job's kept analysis, on the store's own word, in the shape of the quiz's: qexp/<ref>, or in pos/<ref> the entry written
   // for it, else the kept Medium or High of its play. doc: the position's document
   async function jobGetF(c) {
-    if (!isPos(c)) return paGetF(c.ref);
+    if (!isPos(c)) { const a = await paGetF(c.ref); return c.ask ? { ok: a.ok, doc: a.d, d: ansAs(a.d, c.id) } : a; }
     const a = await posGetF(c.ref), D = a.d, own = D && [D.deep, ...(D.ans || [])].find((e) => e && e.h1 === c.id), e = own || (D && !c.pos.q && D.deep && D.deep.sel === c.pos.sel ? D.deep : null);
     return { ok: a.ok, doc: D, d: e ? { v: 1, kind: 'deeper', md: e.md, at: e.at, h1: e.h1 || '', level: e.level, method: e.method } : null };
   }
-  const h1GetF = (S1) => (S1.pos ? jobGetF({ id: S1.rq, ref: S1.id, where: 'pos', pos: S1.pos }) : paGetF(S1.id));
-  const h1Set = (S1, d) => { if (!S1.pos) Q.xd.set(S1.id, d); };
+  const h1GetF = (S1) => (S1.pos ? jobGetF({ id: S1.rq, ref: S1.id, where: 'pos', pos: S1.pos }) : jobGetF({ id: S1.rq, ref: S1.id, ask: S1.ask }));
+  const h1Set = (S1, k) => { if (!S1.pos) Q.xd.set(S1.id, k.doc || k.d); };
   // the page, while it is open: at(), tell(job, state), go(what), push(); and whether it shows this job's explanation
   function posPage() { const X = window.BGP_RV; return X && X.pos && X.pos.page && $('rvFrame') ? X.pos.page : null; }
   function posNow() { const p = posPage(); try { return p ? JSON.parse(JSON.stringify(p.at())) : null; } catch (e) { return null; } }
@@ -3349,12 +3549,12 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   function posTell(S1, s) { try { return posPage().tell(S1.rq, JSON.parse(JSON.stringify(s))) === true; } catch (e) { return false; } }
   // The page asks for one (posSend in review.js): 'sent'; 'asked' (the same is in the queue already, from any device); else why it is
   // written on the device itself: 'no' (a computer), 'no computer' (any: queued all the same), 'older'
-  const posAskQ = (a) => ({ id: a.id, ref: a.ref, title: String(a.title || '').slice(0, 120), k: 'X', pos: { xgid: a.xgid, sel: a.sel, best: a.best, q: a.q || '', sw: a.sw ? 1 : 0, pal: a.pal || null, parts: +a.parts || 0, ro: a.ro || null } });
+  const posAskQ = (a) => ({ id: a.id, ref: a.ref, title: String(a.title || '').slice(0, 120), k: 'X', pos: { xgid: a.xgid, sel: a.sel, best: a.best, q: a.q || '', sw: a.sw ? 1 : 0, pal: a.pal || null, ro: a.ro || null } });
   function posSend(a, any) {
     if (!a || !a.id || !a.ref || !a.xgid) return 'no';
     const twin = [...HQ.m.values()].find((d) => isPos(d) && d.one === a.id && hqOpen(d)); if (twin) return 'asked';
     const q = posAskQ(a);
-    const why = h1Want(q, '', ''); if (why && !(why === 'no computer' && any)) return why;
+    const why = h1Want(q, {}); if (why && !(why === 'no computer' && any)) return why;
     return h1Send(q, a.level, { replace: !!a.replace, any: !!any, rv: window.BGP_RV }) ? 'sent' : 'no';
   }
   // The jobs of a position (or of all): what the page's list and its Explain show; the newest of the same question only
@@ -3445,15 +3645,13 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     return L.filter((d) => d.id !== me && d.fresh && !d.gone && d.x && d.x.ej === 1 && !verOlder(d.ver, verMax()) && !tried.includes(d.id)).sort(PG.rank).map((d) => ({ id: d.id, name: String(d.name || 'another device'), sc: +d.sc || 0, vis: d.vis }));
   }
   // ---- the device that sends: one that holds its work during a game (a phone, a tablet, a small computer)
-  const ejSends = () => { try { return EJ_ON && TARGET === 'tile' && !!Q.db && !!paMe() && !bgAny() && !verOld(); } catch (e) { return false; } };
-  function ejTo() { if (!ejSends()) return null; const c = ejCands()[0], me = PG.dev(); return c && (me.mob || c.sc > (PG.LEAD_X || 1.25) * (+me.sc || 0)) ? c : null; }
-  const ejCan = () => !!ejTo();
+  // (29 December 2026: route('score'), route('roll'))
   // A waiting job that nobody took in time, counted from when this device could first know, and never on what it knew before
   // it slept (K46): on a computer that is on screen H1_ON, else H1_OFF; a rollout the user waits for, EJ_TAKE
   function ejLate(d, lim) {
     const now = Date.now(); if (!EJ.first.has(d.id)) EJ.first.set(d.id, now);
     let v = null; try { v = PG.devs().find((x) => x.id === d.to) || null; } catch (e) { v = null; }
-    return now - hoFrom(EJ.first.get(d.id)) >= (lim || (d.what === 'roll' ? EJ_TAKE : v && v.vis === 'on' ? H1_ON : H1_OFF)) && hoSure(v);
+    return now - hoFrom(EJ.first.get(d.id)) >= (lim || routeWait(d.what, v && v.vis)) && hoSure(v);
   }
   // A game of Progress's queue handed to a computer: true while one has it, or will have; false: this device scores it.
   function ejGive(rec, mk) {
@@ -3461,7 +3659,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     if (EJ.mute.has(id)) return false;
     if (d && d.state === 'run') { if (d.took.dev === paMe()) return false; if (ejAlive(d)) { EJ.first.set(id, now); return true; } return !ejLate(d, H1_OFF); }          // (gone silent: another computer's first)
     if (d && d.state === 'wait') return !ejLate(d);
-    const on = d && d.state === 'failed' ? null : ejTo(); if (!on) return false;
+    const on = d && d.state === 'failed' ? null : route('score').dev; if (!on) return false;
     const j = ejMk('score', id, on, mk()); EJ.first.set(id, now); ejSee(j);
     // (written under the lease, as a claim is: a computer that has the game too, from its file, may be claiming it at this moment,
     // and its claim must not be written over; another copy's document that is there already: nothing to send)
@@ -3540,6 +3738,12 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     // a game that is no longer in Progress's queue here, or has its record: not in hand any more
     for (const id of [...EJ.hand]) if (/^s-/.test(id) && !EJ.run.has(id) && !PG._state.q.some((x) => x.job && 's-' + x.id === id)) EJ.hand.delete(id);
   }
+  // the second round's messages: the plays not rolled out that land within 0.08 of the rolled-out best; more: [{ post, e: [1- to 4-ply] }]
+  function ejSecond(msgs, res, more) {
+    if (!Array.isArray(more) || !msgs.every((m) => m.cmd === 'rollPlay')) return [];
+    const k = (b) => JSON.stringify(b), ro = new Map(msgs.map((m, i) => [k(m.post), res[i]])), m0 = msgs[0], RL = PG.ROLLOUT;
+    return RL.second(RL.order(more, (p, lv) => (lv === 5 ? (ro.get(k(p.post)) || {}).e : p.e[lv - 1]), 5), (x) => ro.has(k(x.p.post)), msgs.length).map((x) => ({ ...m0, post: x.p.post }));
+  }
   // one rollout job: claimed, its engine messages run (on workers of their own: app.js Pool.roll), how far it is written every EJ_PROG with
   // the beat; a job no longer this copy's (cancelled, taken back) stops there and nothing is written
   async function ejRollRun(j) {
@@ -3548,18 +3752,20 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
       c = await hqClaim(id, (d) => d.state === 'wait' || (d.state === 'run' && !!d.took && !ejAlive(d)), (d) => ({ state: 'run', to: v.id, toName: v.name || '', tried: d.state === 'run' && d.took.dev !== v.id ? hqUnion(d.tried, d.took.dev) : d.tried, took: { dev: v.id, name: v.name || '', at, beat: '', pg: HQ.tok } }), EJW);
       if (!c || c.state !== 'run') return;
       EJ.run.set(id, { id, at }); hoMark();
-      const P = ENG.pool, msgs = (JSON.parse(c.data).cmds || []).filter((m) => m && /^roll(Play|Cube)$/.test(m.cmd)).slice(0, 12), pc = msgs.map(() => 0), t0 = Date.now(); let o = null, said = -1;
+      const P = ENG.pool, D = JSON.parse(c.data), msgs = (D.cmds || []).filter((m) => m && /^roll(Play|Cube)$/.test(m.cmd)).slice(0, 12), pc = msgs.map(() => 0), t0 = Date.now(); let o = null, said = -1, add = [];
       if (!P || !msgs.length) throw new Error(P ? 'nothing to roll out' : 'the engine is not running');
-      const all = P.roll(msgs, (i, [d, t]) => { pc[i] = t ? d / t : 0; }).then((r) => { o = { r }; }, (e) => { o = { e }; });
+      // (29 December 2026) then the second round, as the page itself would make it (shared/rolls.js), from the plays' values that came along
+      const two = (r1) => { add = ejSecond(msgs, r1, D.more); if (!add.length) return r1; pc.push(...add.map(() => 0)); return P.roll(add, (i, [d, t]) => { pc[msgs.length + i] = t ? d / t : 0; }).then((r2) => r1.concat(r2)); };
+      const all = P.roll(msgs, (i, [d, t]) => { pc[i] = t ? d / t : 0; }).then(two).then((r) => { o = { r }; }, (e) => { o = { e }; });
       const still = (a) => !a.ok || !!(a.d && a.d.state === 'run' && a.d.took && a.d.took.dev === v.id && a.d.took.at === at);
       while (!o) {
         await Promise.race([all, new Promise((r) => later(r, EJ_PROG))]); if (o) break;
-        if (!still(await ejRead(id))) { P.dropRoll(msgs); return; }
+        if (!still(await ejRead(id))) { P.dropRoll(msgs); P.dropRoll(add); return; }
         const n = Math.round(100 * pc.reduce((a, b) => a + b, 0) / pc.length); if (o) break;
         await hqUp(c, { pc: Math.max(n, said), took: { beat: new Date().toISOString() } }, EJW).catch(() => {}); said = Math.max(n, said);
       }
       if (o.e) throw o.e;
-      if (still(await ejRead(id))) { await hqUp(c, { state: 'done', pc: 100, res: JSON.stringify(o.r), secs: Math.round((Date.now() - t0) / 100) / 10, end: new Date().toISOString() }, EJW); ejRing(id); }
+      if (still(await ejRead(id))) { await hqUp(c, { state: 'done', pc: 100, ...(add.length ? { add: JSON.stringify(add) } : {}), res: JSON.stringify(o.r), secs: Math.round((Date.now() - t0) / 100) / 10, end: new Date().toISOString() }, EJW); ejRing(id); }
     } catch (e) {
       if (!c || c.state !== 'run') return;
       const tried = hqUnion(c.tried, v.id), nx = tried.length < HO_TRIES ? ejCands(tried)[0] : null, why = xWhyShort((e && e.message) || e);
@@ -3601,13 +3807,13 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   // 'done' cmds and res; it answers true when the page still shows that decision.
   const ejRolls = (key) => [...EJ.m.values()].filter((d) => d.what === 'roll' && d.from === paMe() && d.key === key && /^(wait|run|done|failed)$/.test(d.state)).sort(hqOrder).pop() || null;
   function ejRoll(r, on) {
-    const op = r.op || 'send'; if (op === 'can') return ejCan();
+    const op = r.op || 'send'; if (op === 'can') return route('roll').to === 'job';
     const d = ejRolls(r.key); if (op === 'state') return d ? { names: d.names || [] } : null;
     if (op === 'cancel' || op === 'here') return d ? (op === 'here' && d.state === 'wait' ? ejRollHere(d, '', true) : ejRollOff(d, op)) : null;
     if (op === 'attach' || (op === 'send' && d && hqOpen(d))) { if (!d) return 'none'; ejRollOn(d, on); return 'sent'; }
     let j = null; const was = d && EJ.rolls.get(d.id), on1 = on || (was && { state: was.on });
-    if (op === 'retry') { if (!d) return 'none'; const to = ejCands()[0] || null; j = { ...ejMk('roll', 'r-' + hqId(), to, null), data: d.data, key: d.key, names: d.names || [] }; ejDel(d.id); }
-    else { const to = ejTo(); if (!to) return 'no computer'; j = { ...ejMk('roll', 'r-' + hqId(), to, { cmds: r.cmds }), key: String(r.key), names: (r.names || []).map(String) }; if (d) ejDel(d.id); }
+    if (op === 'retry') { if (!d) return 'none'; const to = route('roll', { again: true }).dev; j = { ...ejMk('roll', 'r-' + hqId(), to, null), data: d.data, key: d.key, names: d.names || [] }; ejDel(d.id); }
+    else { const to = route('roll').dev; if (!to) return 'no computer'; j = { ...ejMk('roll', 'r-' + hqId(), to, { cmds: r.cmds, ...(r.more ? { more: r.more } : {}) }), key: String(r.key), names: (r.names || []).map(String) }; if (d) ejDel(d.id); }
     if (d) EJ.rolls.delete(d.id);                                       // (the old one's end is no news to the page: this one takes its place)
     ejSee(j); ejRollOn(j, on1);
     ejPut(j).then(() => ejRing(j.id)).catch(() => { if (EJ.m.has(j.id)) { EJ.m.delete(j.id); ejRollTell(j, { ph: 'fell', why: 'It could not be sent. Rolling it out here.' }); } });
@@ -3635,7 +3841,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     if (d.state === 'run' && !E.tookT) E.tookT = now; if (d.state === 'wait') E.tookT = 0;
     E.ph = d.state === 'wait' ? 'wait' : d.state === 'failed' ? 'fail' : d.state === 'done' ? 'done' : d.state === 'run' ? (now - Math.max(Date.parse(d.took.beat || d.took.at) || 0, E.tookT) < EJ_DEAD || now - HO.wake < HO_GRACE ? 'run' : 'quiet') : 'gone';
     if (E.ph === 'wait' && ejLate(d)) return ejRollHere(d, `${d.toName || 'The computer'} didn't start it in ${Math.round(EJ_TAKE / 1000)} s. Rolling it out on ${h1Dev()} instead.`);
-    if (E.ph === 'done') { let c = [], res = []; try { c = JSON.parse(d.data).cmds; res = JSON.parse(d.res); } catch (e) { res = []; } if (ejRollTell(d, { ph: 'done', cmds: c, res, secs: d.secs })) { EJ.rolls.delete(E.id); ejDel(E.id); } else ejRollGone(E); return; }
+    if (E.ph === 'done') { let c = [], res = []; try { c = JSON.parse(d.data).cmds.concat(d.add ? JSON.parse(d.add) : []); res = JSON.parse(d.res); } catch (e) { res = []; } if (ejRollTell(d, { ph: 'done', cmds: c, res, secs: d.secs })) { EJ.rolls.delete(E.id); ejDel(E.id); } else ejRollGone(E); return; }
     if (E.ph === 'gone') { EJ.rolls.delete(E.id); ejRollTell2(E, { ph: 'gone' }); return; }
     if (!ejRollTell(d, { ph: E.ph, name: (d.took && d.took.name) || d.toName || '', line: ejRollLine(d, E), pc: d.state === 'run' ? +d.pc || 0 : 0 }) && E.ph === 'fail') ejRollGone(E);
   }
@@ -3744,7 +3950,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     if (window.BGP_LK_OFF) return;                      // (tests)
     let d = null; try { d = lkNow(); } catch (e) { d = null; }
     const k = d ? ahKey(d) : '', now = Date.now(); if (k !== LK.k) { LK.k = k; LK.t = now; LK.said = ''; if (!document.hidden) LK.d = null; }          // (opened again: named again; a computer that still holds it does nothing)
-    if (!k || LK.said === k || now - LK.t < LK_AFTER || !hoCands({ queue: true }).length) return;
+    if (!k || LK.said === k || now - LK.t < LK_AFTER || route('explain').to !== 'job') return;
     LK.said = k; LK.d = d; wkSay(true);
   }
   const lkRing = (at) => Q.db.doc('qexp/_hq').update({ w: new Date(at).toISOString() }).catch(() => {});          // (a merge: the bell's own at and id stay; no bell yet: the next tick)
@@ -3765,11 +3971,10 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     for (const [k, h] of AH.m) if (Date.now() - h.at >= AH_AGE) AH.m.delete(k);
     ahStep();
   }
-  // what the page asks its engine through (review.js SCREEN.jobs): get, put; secs: how long a rollout took when it was made,
-  // which the prompt names
+  // what the page asks its engine through (review.js SCREEN.jobs): get, put
   function ahStore() {
-    const m = new Map(), t = {};
-    return { fp: VERSION, done: false, hit: 0, miss: 0, get(k) { const v = m.get(k); if (v === undefined) this.miss++; else this.hit++; return v; }, put(k, v) { m.set(k, v); }, secs(k, s0) { t[k] = Math.max(+s0 || 0, t[k] || 0); return t[k]; }, size: () => [...m].reduce((a, [k, v]) => a + k.length + v.length, 0) };
+    const m = new Map();
+    return { fp: VERSION, done: false, hit: 0, miss: 0, get(k) { const v = m.get(k); if (v === undefined) this.miss++; else this.hit++; return v; }, put(k, v) { m.set(k, v); }, size: () => [...m].reduce((a, [k, v]) => a + k.length + v.length, 0) };
   }
   function ahRun(k, d) {
     const A = AH.run = { k, jobs: ahStore(), job: null, t: Date.now() }; AH.n++;
@@ -3927,7 +4132,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     if (on(x) || on(own && own.b)) return 'on screen';
     if (!(await hqFind(bell))) throw new Error('the database did not answer');
     hqKick();
-    for (const j of [...HQ.m.values()].filter((y) => y.from === d.from && hqOpen(y))) { const a = await hqRead(j.id); if (!a.ok) throw new Error('the database did not answer'); if (hqOpen(a.d)) return 'more to come'; }
+    for (const j of ibJobs().filter((y) => y.from === d.from && hqOpen(y))) { const a = await hqRead(j.id); if (!a.ok) throw new Error('the database did not answer'); if (hqOpen(a.d)) return 'more to come'; }
     return '';
   }
   // the jobs to tell of, the newest first, marked as told: [] when another computer has done so
@@ -3958,21 +4163,24 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   }
 
   // ------------------------------------------------------------- the morning quiz (U5, step 10, 11 December 2026)
-  // The user's decisions of 10 December 2026 (claude/step10-cards-2026-12-10.md): a chip in the focus panel, next to On
-  // Demand. Over the last WIN_N counted decisions, cut as Progress cuts them, your errors and blunders (the quiz's
-  // questions) are grouped by the quiz's own theme rule and ranked by the equity they lost, Cube included. Among the 4
-  // costliest themes, the theme of the day is the costliest not used in the last 3 morning quizzes (with k < 4 themes, the
-  // last k-1); no Cube questions in two quizzes in a row, the fill included. 5 of its mistakes (largest first; not
-  // mastered, not answered right today, at most 2 from one game), filled from the next themes when it has fewer. One
-  // Claude call (the High writer's model, high effort) writes the lesson from the theme's "At the table" line (pa/rules.md
-  // section 3) and its advice (morning-advice.json, the library researched on the web). One document, qexp/_morning. A
-  // new one is due at the first 10 pm Central after the last was made and reviewed (its essay opened and its questions
-  // answered once): the computer's open tile makes it on the clock, else the chip's first tap does.
+  // The user's decisions of 10 December 2026 (claude/step10-cards-2026-12-10.md) and of 29 December 2026: a chip in the
+  // focus panel, next to On Demand. The theme: your counted errors and blunders in the games of the last MQ_DAYS days are
+  // grouped by the quiz's own theme rule and ranked by the equity they lost, Cube included. Among the 4 costliest themes, the
+  // theme of the day is the costliest not used in the last 3 morning quizzes (with k < 4 themes, the last k-1); no Cube
+  // questions in two quizzes in a row, the fill included. The problems: 5 of its mistakes from all your games (Play From
+  // Position is none), not mastered, not answered right today, not in a morning quiz of the last 30 days (14 when missed
+  // there), at most 2 from one game. The code makes a short list, a short Claude call chooses the five; filled from the next
+  // themes when fewer fit. One Claude call (the High writer's model, high effort) writes the lesson from the theme's "At the
+  // table" line (pa/rules.md section 3) and its advice (morning-advice.json, the library researched on the web). One
+  // document, qexp/_morning. A new one is due at the first 10 pm Central after the last was made and reviewed (its essay
+  // opened and its questions answered once): the computer's open tile makes it on the clock, else the chip's first tap does.
   const MQ_PICKS = 5, MQ_TOP = 4, MQ_POS = 40, MQ_FRESH = 5 * 60000, MQ_HIST = 5, MQ_TZ = 'America/Chicago', MQ_HOUR = 22, MQ_NONE = 30 * 60000;
   const MQ_MODEL = { model: 'claude-opus-5-6', effort: 'high', modelTier: 'complex' };          // review.js DEEP_MODEL, at high effort
-  // (step 7.4c, fix B) the check of the picks' theme: a cheaper tier than the essay's, review.js QUICK_MODEL's (the
-  // platform's default model); up to MQ_CAND candidates checked beside the picks
-  const MQ_CHK_MODEL = { modelTier: 'default' }, MQ_CAND = 5;
+  // (29 December 2026) the short list: MQ_SHORT of the theme, MQ_UNDER of its places kept for errors (under BLUN); a theme with
+  // fewer than MQ_FEW is followed by the next themes' up to that number. A problem rests MQ_BACK days, MQ_MISSED when missed.
+  // The call that chooses: a cheaper tier than the essay's, review.js QUICK_MODEL's (the platform's default model)
+  const MQ_DAYS = 30, MQ_BACK = 30, MQ_MISSED = 14, MQ_SHORT = 25, MQ_UNDER = 8, MQ_FEW = 10, MQ_DAY = 86400000;
+  const MQ_CHK_MODEL = { modelTier: 'default' };
   const MQ = { doc: undefined, run: null, msg: '', busy: false, open: false, rules: '', advice: null, loading: null, ticking: false, noneAt: 0 };
   const MQ_RETRY = +window.BGP_MQ_RETRY || 5 * 60000;     // (bg-anywhere: a failed sample or sources load on the clock, tried again)
   // (bg-anywhere) the status record's x.mq: written only when it changes (PG.setX writes only a change)
@@ -3996,14 +4204,27 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   }
   // when the next one is due: never while this one is unreviewed (or not done)
   const mqDue = (d) => (d && d.state === 'done' && d.reviewed ? mqNext(Math.max(+d.at || 0, +d.reviewed || 0)) : Infinity);
-  // The window: Progress's records in its order (by date), their counted decisions, the last WIN_N (Progress's constant).
+  // The window: the counted decisions of the games of the last MQ_DAYS days, in Progress's order (by date).
   function mqWindow() {
-    const recs = window.PG && PG.recs ? PG.recs() : [], N = (window.PG && PG.WIN_N) || 0, ds = [];
-    for (const r of recs) for (const d of r.decs || []) if (d.n) ds.push([r, d]);
-    const w = N > 0 ? ds.slice(-N) : [];
-    return { n: w.length, from: w.length ? w[0][0].at : '', to: w.length ? w[w.length - 1][0].at : '', lost: w.reduce((a, [, d]) => a + Math.max(0, +d.c || 0), 0),
+    const recs = window.PG && PG.recs ? PG.recs() : [], t0 = mqNow() - MQ_DAYS * MQ_DAY, w = [], games = new Set();
+    for (const r of recs) if (Date.parse(r.at) >= t0) for (const d of r.decs || []) if (d.n) { w.push([r, d]); games.add(r.id); }
+    return { n: w.length, games: games.size, from: w.length ? w[0][0].at : '', to: w.length ? w[w.length - 1][0].at : '', lost: w.reduce((a, [, d]) => a + Math.max(0, +d.c || 0), 0),
       ids: new Set(w.map(([r, d]) => `p-${r.id}-${d.t}${d.k}`)) };
   }
+  // Which problem was in a morning quiz when (used: id -> time) and which were answered right there at the first try (right), of
+  // the last MQ_BACK days; d: the lesson that is there, its own five with it. One made before this was kept has no right: from the
+  // answers' own store
+  function mqMem(d) {
+    const m = { used: {}, right: {} }, now = mqNow(); if (!d || typeof d !== 'object') return m;
+    const U = { ...(d.used || {}) }; if (d.state === 'done') for (const id of mqPicked(d)) if (!U[id]) U[id] = +d.at;
+    for (const [id, t] of Object.entries(U)) {
+      if (!(now - t < MQ_BACK * MQ_DAY)) continue;
+      m.used[id] = +t; const s = d.right ? null : stOf(id);
+      if (d.right ? d.right[id] : s && s.lastOk && Date.parse(s.last || '') >= t) m.right[id] = 1;
+    }
+    return m;
+  }
+  const mqRested = (m, id, now) => !m.used[id] || now - m.used[id] >= (m.right[id] ? MQ_BACK : MQ_MISSED) * MQ_DAY;
   // The theme of the day. rank: the themes with mistakes, costliest first; hist: the last morning quizzes, newest first.
   function mqTheme(rank, hist) {
     const skip = !!(hist[0] && hist[0].cube), L = rank.filter((t) => !(skip && t === 'cube')), top = L.slice(0, MQ_TOP), k = top.length;
@@ -4011,48 +4232,71 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     const used = new Set(hist.slice(0, Math.min(MQ_TOP - 1, k - 1)).map((h) => h.theme));
     return { theme: top.find((t) => !used.has(t)) || top[0], skip };
   }
-  // The plan: the window, the sums by theme, the ranking, the theme of the day, the picks and the fill.
-  function mqPlan(hist = []) {
-    const W = mqWindow(), qs = questions().filter((q) => W.ids.has(q.id)), sums = {}, by = {};
+  // The plan: the window, the sums by theme, the ranking, the theme of the day; the problems that may be asked (pool: by theme, of
+  // all games, the costliest first), the short list, and the picks as the rule takes them (the call's choice comes later).
+  // prev: the lesson that is there (its history, its memory). n: a theme's mistakes in the window and the blunders among them;
+  // own: those of the theme of the day, the costliest, enough for the essay's list.
+  function mqPlan(prev = null) {
+    const hist = Array.isArray(prev) ? prev : prev && Array.isArray(prev.hist) ? prev.hist : [], mem = mqMem(prev);
+    const W = mqWindow(), all = questions().filter((q) => q.src !== 'pfp'), qs = all.filter((q) => W.ids.has(q.id)), sums = {}, by = {}, n = {}, day = today(), now = mqNow();
+    themesOf(all); const cost = (a, b) => b.c - a.c || (a.id < b.id ? -1 : 1);
     for (const q of qs) { const th = themeOf(q); sums[th] = (sums[th] || 0) + Math.max(0, q.c); (by[th] = by[th] || []).push(q); }
-    const all = Object.keys(sums).sort((a, b) => sums[b] - sums[a] || (a < b ? -1 : 1));
-    const rank = all.filter((t) => t !== 'other');           // Other is no theme: no advice, no "At the table" line
+    for (const th of Object.keys(by)) { by[th].sort(cost); n[th] = [by[th].length, by[th].filter((q) => q.c >= BLUN - 1e-9).length]; }
+    const ranks = Object.keys(sums).sort((a, b) => sums[b] - sums[a] || (a < b ? -1 : 1));
+    const rank = ranks.filter((t) => t !== 'other');           // Other is no theme: no advice, no "At the table" line
     const T = mqTheme(rank, hist);
-    const P = { window: { n: W.n, from: W.from, to: W.to }, lost: W.lost, ids: qs.map((q) => q.id), sums, all, rank, theme: T.theme, skip: T.skip, picks: [], fill: [], by };
+    const P = { window: { days: MQ_DAYS, games: W.games, n: W.n, from: W.from, to: W.to }, lost: W.lost, ids: qs.map((q) => q.id), sums, all: ranks, rank, theme: T.theme, skip: T.skip, picks: [], fill: [], by, n,
+      own: (by[T.theme] || []).slice(0, MQ_POS + MQ_SHORT), pool: {}, short: null };
     if (!T.theme) return P;
-    const S = mqSelect(P, MQ_PICKS);
-    P.picks = S.picks; P.fill = S.fill;
+    for (const q of all) if (!mqNot(q, day) && mqRested(mem, q.id, now)) { const th = themeOf(q); (P.pool[th] = P.pool[th] || []).push(q); }
+    for (const th of Object.keys(P.pool)) P.pool[th].sort(cost);
+    P.short = mqShort(P); mqTake(P, []);
     return P;
   }
-  // The picks in mqPlan's order: the theme of the day's mistakes largest first, then the next themes in the ranking (the
-  // fill); not mastered, not answered right today, at most 2 from one game. n: how many; skip(q, th) (fix B): left out.
-  // Returns { picks, fill, of: id -> the theme it was taken under }.
+  const mqNot = (q, day) => { if (retired(q.id)) return true; const s = stOf(q.id); return !!(s && s.lastDay === day && s.lastOk === true); };
   const mqThemes = (P) => [P.theme, ...P.rank.filter((t) => t !== P.theme && !(P.skip && t === 'cube'))];
-  function mqSelect(P, n, skip) {
-    const day = today(), per = {}, picks = [], fill = [], of = {};
-    const ok = (q, th) => { if (skip && skip(q, th)) return false; if (retired(q.id)) return false; const s = stOf(q.id); if (s && s.lastDay === day && s.lastOk === true) return false; return (per[q.rec] || 0) < 2; };
-    for (const th of mqThemes(P)) {
-      if (picks.length >= n) break;
-      const got = [];
-      for (const q of (P.by[th] || []).slice().sort((a, b) => b.c - a.c || (a.id < b.id ? -1 : 1))) {
-        if (picks.length >= n) break;
-        if (!ok(q, th)) continue;
-        per[q.rec] = (per[q.rec] || 0) + 1; picks.push(q.id); got.push(q.id); of[q.id] = th;
-      }
-      if (th !== P.theme && got.length) fill.push({ theme: th, ids: got });
-    }
-    return { picks, fill, of };
+  const mqGame = (q) => q.rec || `${q.rev || q.at} ${q.g}`;           // (an earlier review's position has no record)
+  // a list being taken: at most 2 from one game, none twice
+  function mqBag() {
+    const per = {}, of = {}, ids = [];
+    return { ids, of, add(q, th) { const g = mqGame(q); if (of[q.id] || (per[g] || 0) >= 2) return false; per[g] = (per[g] || 0) + 1; of[q.id] = th; ids.push(q.id); return true; } };
   }
-  // (step 7.4c, fix B; claude/morning-pick-theme-bug-2026-12-14.md) one short Claude call before the essay checks that
-  // each pick fits the theme it was taken under (a fill pick its own fill theme), with up to MQ_CAND candidates in the
-  // order mqPlan would take them next; a misfit is swapped for the next candidate that fits, and when none is left the fill
-  // from the next theme works as before (mqSelect again: the order of cost, 2 a game). Resolves to
-  // { chk, swapped, chkSecs, chkModel } and changes P (picks, fill, bad: the misfits, left out of the essay's list). A
-  // failed call, or one with no JSON: the picks stand and chk records why.
-  function mqCheckPrompt(P, ids, of) {
-    const byId = new Map(questions().map((q) => [q.id, q])), ths = [...new Set(ids.map((id) => of[id]))];
-    return `You check the picks of a backgammon player's morning quiz (the BG Play tile) before its lesson is written.
-The quiz files each mistake under a theme by a rough rule from the boards (what the best play does that the player's play didn't), which agrees with a careful reading about two times in three. For each position below, say whether the decision is really about the theme named on its line: would a lesson on that theme teach what the player got wrong here? If not, name the theme it fits.
+  // The short list { ids, of: id -> the theme it stands under }, the theme's first, each theme's costliest first
+  function mqShort(P) {
+    const B = mqBag(), L = P.pool[P.theme] || [], take = (l, th, n) => { for (const q of l) { if (B.ids.length >= n) break; B.add(q, th); } };
+    take(L, P.theme, MQ_SHORT - MQ_UNDER); take(L.filter((q) => q.c < BLUN - 1e-9), P.theme, MQ_SHORT); take(L, P.theme, MQ_SHORT);
+    const c = new Map(L.map((q, i) => [q.id, i])); B.ids.sort((a, b) => c.get(a) - c.get(b));
+    for (const th of mqThemes(P).slice(1)) { if (B.ids.length >= MQ_FEW) break; take(P.pool[th] || [], th, MQ_FEW); }
+    return { ids: B.ids, of: B.of };
+  }
+  // The five (P.picks, P.fill), n when more are wanted: of the short list the theme's, those the call chose (ask, in its order) before the others by
+  // cost; then, with fewer than five, the short list's of the next themes in the same way; then, unchecked, the next themes the
+  // short list did not reach, and last any left. bad: the misfits, never taken
+  function mqTake(P, ask, bad = new Set(), n = MQ_PICKS) {
+    const S = P.short, ths = mqThemes(P), B = mqBag(), by = new Map(ths.flatMap((th) => (P.pool[th] || []).map((q) => [q.id, q]))), seen = new Set(S.ids), last = Math.max(0, ...S.ids.map((id) => ths.indexOf(S.of[id])));
+    const add = (id, th) => { if (B.ids.length < n && !bad.has(id) && by.has(id)) B.add(by.get(id), th); };
+    const own = (id) => S.of[id] === P.theme;
+    for (const f of [own, (id) => !own(id)]) { for (const id of ask) if (seen.has(id) && f(id)) add(id, S.of[id]); for (const id of S.ids) if (f(id)) add(id, S.of[id]); }
+    for (const l of [ths.slice(last + 1), ths]) for (const th of l) for (const q of P.pool[th] || []) if (!seen.has(q.id)) add(q.id, th);
+    P.picks = B.ids; P.fill = [];
+    for (const id of B.ids) if (B.of[id] !== P.theme) { const f = P.fill.find((x) => x.theme === B.of[id]); if (f) f.ids.push(id); else P.fill.push({ theme: B.of[id], ids: [id] }); }
+    return P;
+  }
+  // (step 7.4c, fix B; claude/morning-pick-theme-bug-2026-12-14.md; 29 December 2026: it chooses too) one short Claude call before the
+  // essay: of each problem on the short list whether it fits the theme it stands under, and the five that teach the lesson best, in
+  // the order to ask them. Resolves to { chk, swapped, chkSecs, chkModel } and changes P (picks, fill, bad: the misfits, left out of
+  // the essay's list). A failed call, or one with no JSON: the rule's picks stand and chk records why; a poor answer (too few, ids
+  // that are not on the list, misfits): what is good of it, then the rule.
+  const mqGap = (q) => (q.nx !== undefined ? q.nx : q.k === 'M' && q.top && q.top[1] ? r3(q.top[1].c) : null);
+  function mqCheckPrompt(P) {
+    const { ids, of } = P.short, byId = mqById(P), ths = [...new Set(ids.map((id) => of[id]))], name = themeName(P.theme);
+    return `You check the picks of a backgammon player's morning quiz (the BG Play tile) and choose its ${MQ_PICKS} questions, before its lesson, on ${name}, is written.
+The quiz files each mistake under a theme by a rough rule from the boards (what the best play does that the player's play didn't), which agrees with a careful reading about two times in three. So first say of each position below whether the decision is really about the theme named on its line: would a lesson on that theme teach what the player got wrong here? If not, name the theme it fits.
+Then choose the ${MQ_PICKS} that teach the lesson on ${name} best, in the order to ask them (the plainest example first):
+- clearly about ${name};
+- a clear right answer: the best play well ahead of the second-best, for a reason a player can see at the table;
+- different causes among them, so that no two teach the same thing; where two do, the one that cost more.${ths.length > 1 ? `
+- a position under another theme only when fewer than ${MQ_PICKS} fit ${name}.` : ''}
 
 # The themes to check against, with the project's habit for each ("At the table")
 ${ths.map((t) => `- ${t}: ${themeName(t)}. At the table: ${mqTable(t) || '(none)'}`).join('\n')}
@@ -4061,39 +4305,31 @@ ${ths.map((t) => `- ${t}: ${themeName(t)}. At the table: ${mqTable(t) || '(none)
 ${THEMES.map(([k, n]) => `${k} (${n})`).join(', ')}
 
 # The positions
-Each line: the id, the theme to check it against, then the position as BG Play's XGID (the side on roll is Blue, the player, for a checker play or a double; for a take decision White, who doubled, is on roll), the game, the turn, the roll, Blue's play, the best play and the engine's top 3.
-${ids.map((id) => `- id ${id}; check against: ${themeName(of[id])} (${of[id]}). ${mqLine(byId.get(id)).replace(/^- /, '')}`).join('\n')}
+Each line: the id, the theme to check it against, what the mistake cost in equity (and how far the second-best play is behind the best), then the position as BG Play's XGID (the side on roll is Blue, the player, for a checker play or a double; for a take decision White, who doubled, is on roll), the game, the turn, the roll, Blue's play, the best play and the engine's top 3.
+${ids.map((id) => { const q = byId.get(id), g = mqGap(q); return `- id ${id}; check against: ${themeName(of[id])} (${of[id]}); cost ${r3(q.c)}${g === null ? '' : `, second-best ${g} behind`}. ${mqLine(q).replace(/^- /, '')}`; }).join('\n')}
 
 # Answer
-JSON only, one entry for every id above: {"<id>": {"fits": true}, "<id>": {"fits": false, "theme": "<key>"}}`;
+JSON only. "pick": the ${MQ_PICKS} ids in the order to ask them; "fits": one entry for every id above, true, or the key of the theme it fits: {"pick": ["<id>", "<id>"], "fits": {"<id>": true, "<id>": "<key>"}}`;
   }
   async function mqCheck(P, sample) {
-    const t0 = Date.now(), W = mqSelect(P, MQ_PICKS + MQ_CAND), ids = W.picks;       // the picks, then the candidates
+    const t0 = Date.now(), { ids, of } = P.short, was = P.picks;
     const out = { chk: null, swapped: [], chkSecs: 0, chkModel: MQ_CHK_MODEL.modelTier };
     let r = null, why = '';
-    try { r = await sample(mqCheckPrompt(P, ids, W.of), { ...MQ_CHK_MODEL }); } catch (e) { why = String((e && e.message) || e || 'It stopped'); }
+    try { r = await sample(mqCheckPrompt(P), { ...MQ_CHK_MODEL }); } catch (e) { why = String((e && e.message) || e || 'It stopped'); }
     out.chkSecs = Math.round((Date.now() - t0) / 1000);
-    let J = null;
-    if (!why) { const t = String((r && r.text) || ''), i = t.indexOf('{'), j = t.lastIndexOf('}'); try { J = i >= 0 && j > i ? JSON.parse(t.slice(i, j + 1)) : null; } catch (e) { J = null; } if (!J || typeof J !== 'object' || Array.isArray(J)) why = 'no JSON in the answer'; }
+    let J = null; const obj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+    if (!why) { const t = String((r && r.text) || ''), i = t.indexOf('{'), j = t.lastIndexOf('}'); try { J = i >= 0 && j > i ? JSON.parse(t.slice(i, j + 1)) : null; } catch (e) { J = null; } if (!obj(J)) why = 'no JSON in the answer'; }
     if (why) { out.chk = { failed: why }; return out; }
     if (r && r.modelApplied) out.chkModel = String(r.modelApplied);
-    const res = {}, bad = new Set();
+    const res = {}, bad = new Set(), F = obj(J.fits) ? J.fits : {}, ask = [...new Set(Array.isArray(J.pick) ? J.pick.map(String) : [])];
     for (const id of ids) {
-      const a = J[id]; if (!a || typeof a !== 'object') continue;                  // not answered: taken as it is
-      const fits = a.fits !== false && a.fits !== 'no';
-      res[id] = fits ? { fits: true, th: W.of[id] } : { fits: false, th: W.of[id], theme: THEMES.some((t) => t[0] === a.theme) ? a.theme : 'other' };
-      if (!fits) bad.add(id);
+      const a = F[id]; if (a === undefined || a === null) continue;                  // not answered: taken as it is
+      if (a === true || a === of[id]) { res[id] = { fits: true, th: of[id] }; continue; }
+      res[id] = { fits: false, th: of[id], theme: THEMES.some((t) => t[0] === a) ? a : 'other' }; bad.add(id);
     }
-    out.chk = { res };
-    if (bad.size) {
-      // a misfit out; in the themes the check reached, only what it checked (the next candidate that fits); after them, the
-      // fill as before (unchecked)
-      const ths = mqThemes(P), last = Math.max(...ids.map((id) => ths.indexOf(W.of[id])));
-      const S = mqSelect(P, MQ_PICKS, (q, th) => (W.of[q.id] ? bad.has(q.id) : ths.indexOf(th) <= last));
-      out.swapped = P.picks.filter((id) => !S.picks.includes(id));
-      P.picks = S.picks; P.fill = S.fill;
-    }
-    P.bad = bad;
+    mqTake(P, ask, bad); P.bad = bad;
+    out.chk = { res, pick: ask.filter((id) => ids.includes(id)).slice(0, MQ_PICKS) };
+    out.swapped = was.filter((id) => bad.has(id));
     return out;
   }
   // The sources the essay is given: the themes' "At the table" lines (pa/rules.md, section 3) and the advice library.
@@ -4118,7 +4354,10 @@ JSON only, one entry for every id above: {"<id>": {"fits": true}, "<id>": {"fits
     const m = /^[\s>*-]*\**At the table:?\**:?\s*(.+)$/im.exec(xShownMd(d));
     return m ? m[1].replace(/\*\*/g, '').trim() : '';
   }
+  // (29 December 2026) a plan that came with a job has its questions' lines with it (ln): morning-job.js
+  const mqById = (P) => P.q || new Map(questions().map((q) => [q.id, q]));
   function mqLine(q, mark) {
+    if (q.ln) return `- ${mark ? `**[${mark}]** ` : ''}${q.ln}`;
     const P = setup(q), opp = xOpp(q), M = q.k === 'M';
     const game = P.rules.type === 'match' ? `${P.rules.length}-point match against ${opp}, game ${q.g}, Blue ${P.score.me} White ${P.score.bot}${P.crawford ? ', Crawford' : ''}` : `cash game against ${opp}`;
     let h = `- ${mark ? `**[${mark}]** ` : ''}${q.x}; ${String(q.at || '').slice(0, 10)}, ${game}, turn ${q.t}; `;
@@ -4129,20 +4368,20 @@ JSON only, one entry for every id above: {"<id>": {"fits": true}, "<id>": {"fits
     return h;
   }
   function mqPrompt(P) {
-    const th = P.theme, name = themeName(th), adv = mqAdvice(th), byId = new Map(questions().map((q) => [q.id, q]));
+    const th = P.theme, name = themeName(th), adv = mqAdvice(th), byId = mqById(P);
     const fillOf = new Map(); for (const f of P.fill) for (const id of f.ids) fillOf.set(id, f.theme);
-    const mark = new Map(P.picks.map((id, i) => [id, fillOf.has(id) ? `Pick ${i + 1}, fill from ${themeName(fillOf.get(id))}` : `Pick ${i + 1}`]));
+    const mark = new Map(P.picks.map((id, i) => [id, `Pick ${i + 1}${fillOf.has(id) ? `, fill from ${themeName(fillOf.get(id))}` : ''}`]));
     // (step 7.4c) every mistake of the theme in the window, misfits found by the check left out (fix B), up to MQ_POS (change 2)
-    const all = (P.by[th] || []).filter((q) => !(P.bad && P.bad.has(q.id))).sort((a, b) => b.c - a.c), own = all.slice(0, MQ_POS);
-    const blun = (qs) => qs.filter((q) => q.c >= BLUN - 1e-9).length, nAll = P.all.reduce((a, t) => a + (P.by[t] || []).length, 0);
-    const list = own.concat(P.picks.map((id) => byId.get(id)).filter((q) => q && !own.includes(q)));
+    const inW = new Set(P.ids), gone = P.own.filter((q) => P.bad && P.bad.has(q.id)), own = P.own.filter((q) => !gone.includes(q)).slice(0, MQ_POS);
+    const nT = P.n[th][0] - gone.length, bT = P.n[th][1] - gone.filter((q) => q.c >= BLUN - 1e-9).length, nAll = P.all.reduce((a, t) => a + P.n[t][0], 0), span = `the last ${P.window.days} days`;
+    const list = own.concat(P.picks.map((id) => byId.get(id)).filter((q) => q && !own.includes(q))), old = P.picks.filter((id) => !inW.has(id));
     const srcs = adv && Array.isArray(adv.sources) ? adv.sources.filter((x) => x && /^https:\/\//.test(String(x.url || ''))) : [];
-    const ranks = P.all.map((t, i) => { const qs = P.by[t] || [], bl = qs.filter((q) => q.c >= BLUN - 1e-9).length; return `${i + 1}. ${themeName(t)}${t === 'other' ? ' (no theme found)' : ''}: ${plural(qs.length, 'mistake')}, ${bl} of them blunders`; });
+    const ranks = P.all.map((t, i) => `${i + 1}. ${themeName(t)}${t === 'other' ? ' (no theme found)' : ''}: ${plural(P.n[t][0], 'mistake')}, ${P.n[t][1]} of them blunders`);
     const fills = P.fill.map((f) => `${plural(f.ids.length, 'pick')} from ${themeName(f.theme)} (${f.ids.map((id) => mark.get(id).split(',')[0]).join(', ')})`);
     return `You write the morning lesson of a backgammon player's Blunder Quiz (the BG Play tile), in markdown.
 
 # The theme of the day: ${name}
-Of the player's recent mistakes, this theme lost the most equity among those not used in the last few morning lessons. The quiz files each mistake under a theme by a rough rule from the boards (what the best play does that the player's play didn't), which agrees with a careful reading about two times in three: some positions below may belong under another theme.
+Of the player's mistakes in ${span}, this theme lost the most equity among those not used in the last few morning lessons. The quiz files each mistake under a theme by a rough rule from the boards (what the best play does that the player's play didn't), which agrees with a careful reading about two times in three: some positions below may belong under another theme.
 
 ## "At the table" for ${name} (the project's habit for this theme)
 ${mqTable(th) || '(none)'}
@@ -4153,16 +4392,16 @@ ${adv ? adv.text : '(none)'}
 ## Its sources (the only ones you may name or link)
 ${srcs.length ? srcs.map((x) => `- [${String(x.title).replace(/[[\]]/g, '')}](${x.url}): ${x.author}${x.year ? `, ${x.year}` : ''}`).join('\n') : '(none)'}
 
-# The player's last ${P.window.n} decisions (${String(P.window.from).slice(0, 10)} to ${String(P.window.to).slice(0, 10)}): errors and blunders by theme, ranked by the equity they lost
+# The player's last ${P.window.days} days (${plural(P.window.games, 'game')}, ${P.window.n} decisions, ${String(P.window.from).slice(0, 10)} to ${String(P.window.to).slice(0, 10)}): errors and blunders by theme, ranked by the equity they lost
 ${ranks.join('\n')}
 
 # The positions
-Each line: the position as BG Play's XGID (the side on roll is Blue, the player, for a checker play or a double; for a take decision White, who doubled, is on roll), the game's date, the game, the turn, the roll, Blue's play, the best play and the engine's top 3. Marked **[Pick k]**: the ${plural(P.picks.length, 'question')} of today's quiz, which the player answers after reading this lesson. ${fills.length ? `Marked "fill": ${fills.join('; ')}, taken because ${name} had fewer than ${MQ_PICKS} questions left to give (not mastered, not answered right today, at most 2 from one game).` : ''} ${name}'s mistakes in the window: ${all.length} (${blun(all)} of them blunders), of the player's ${nAll} errors and blunders in the last ${P.window.n} decisions; ${all.length > own.length ? `the ${own.length} costliest are listed (the other ${all.length - own.length} are like them)` : 'all are listed'}, marked or not.
+Each line: the position as BG Play's XGID (the side on roll is Blue, the player, for a checker play or a double; for a take decision White, who doubled, is on roll), the game's date, the game, the turn, the roll, Blue's play, the best play and the engine's top 3. Marked **[Pick k]**: the ${plural(P.picks.length, 'question')} of today's quiz, which the player answers after reading this lesson. ${fills.length ? `Marked "fill": ${fills.join('; ')}, taken because ${name} had fewer than ${MQ_PICKS} questions left to give (not mastered, not answered right today, not in a morning quiz of the last weeks, at most 2 from one game).` : ''} ${name}'s mistakes in ${span}: ${nT} (${bT} of them blunders), of the player's ${nAll} errors and blunders in ${span}; ${nT > own.length ? `the ${own.length} costliest are listed (the other ${nT - own.length} are like them)` : 'all are listed'}, marked or not.${old.length ? ` The questions are chosen from all the player's games: ${old.map((id) => mark.get(id).split(',')[0]).join(', ')} ${old.length > 1 ? 'are' : 'is'} from before ${span} and ${old.length > 1 ? 'do' : 'does'} not count in "The pattern".` : ''}
 ${list.map((q) => mqLine(q, mark.get(q.id))).join('\n')}
 
 # Write the lesson
 800 to 1,200 words of markdown, under three headings (##):
-1. **The pattern**: the causes of these mistakes, as counts the player can follow without the boards: group ${name}'s ${all.length} mistakes by cause and write lines such as "x of your ${all.length} mistakes in this theme (z of them blunders) came from ...", then explain each cause in general terms; where it helps, set the theme against the whole window ("this theme holds ${all.length} of your ${nAll} errors and blunders in the last ${P.window.n} decisions"). Only counts you can make from the list above. No dates, turns, rolls, plays or roll counts in this section, and no single position; write "your" here as the player would ("your mistakes"), not the colours.
+1. **The pattern**: the causes of these mistakes, as counts the player can follow without the boards: group ${name}'s ${nT} mistakes of ${span} by cause and write lines such as "x of your ${nT} mistakes in this theme in ${span} (z of them blunders) came from ...", then explain each cause in general terms; where it helps, set the theme against all of them ("this theme holds ${nT} of your ${nAll} errors and blunders in ${span}"). Only counts you can make from the list above. No dates, turns, rolls, plays or roll counts in this section, and no single position; write "your" here as the player would ("your mistakes"), not the colours.
 2. **How to judge it at the table**: how to judge this kind of decision during a game, as counts and checks a player can make, building on the "At the table" line and the advice above. Name the teacher behind each point and link the source as a markdown link, [title](address), using as many of the sources listed above as fit; at most one short phrase quoted from a source; no source or link that is not in that list. End the section with a short "Sources" list of the ones you used, as markdown links.
 3. **Today's ${plural(P.picks.length, 'question')}**: one short line on each pick, in order, on what to look for, without giving away the best play.${fills.length ? ' Say which picks come from the fill, and from which theme.' : ''}
 Rules:
@@ -4194,7 +4433,7 @@ Rules:
   // what the chip says
   function mqState() {
     const d = MQ.doc, now = mqNow();
-    if (MQ.run) return 'being written here';
+    if (MQ.run) return 'being written here'; if (mqJobOn(d)) return `sent to ${MQ.job.name || 'a computer'}`;
     if (d === undefined) return '…';
     if (!d) return 'new';
     if (d.state === 'making') return now - (+d.upd || 0) < MQ_FRESH ? `being written on ${(d.by && d.by.name) || 'another device'}` : 'new';
@@ -4217,7 +4456,7 @@ Rules:
     if (MQ.doc && MQ.doc.at === d.at && (+MQ.doc.upd || 0) > (+d.upd || 0)) d = JSON.parse(JSON.stringify(MQ.doc));
     const ans = { ...(d.ans || {}) }; let ch = false;
     if (seen && !d.opened) { d.opened = mqNow(); ch = true; }
-    for (const id of mqPicked(d)) if (!ans[id] && mqDone(d, id)) { ans[id] = Date.parse(stOf(id).last); ch = true; }
+    for (const id of mqPicked(d)) if (!ans[id] && mqDone(d, id)) { ans[id] = Date.parse(stOf(id).last); if (stOf(id).lastOk) d.right = { ...(d.right || {}), [id]: 1 }; ch = true; }          // (right: it rests longer, mqMem)
     d.ans = ans;
     if (!d.reviewed && d.opened && mqPicked(d).length && mqPicked(d).every((id) => ans[id])) { d.reviewed = mqNow(); ch = true; }
     if (ch) { d.upd = mqNow(); await mqPut(d); } else mqPaint();
@@ -4231,40 +4470,52 @@ Rules:
     // (bg-anywhere, 12 December 2026) a failure says so in the status record (x.mq) and, on the clock, is tried again no
     // sooner than MQ_RETRY (it was every 15 s, with no record)
     const no = (why, msg) => { MQ.msg = msg; mqX(why); if (src === 'overnight') { MQ.failAt = Date.now() + MQ_RETRY; MQ.failWhy = why; } return mqPaint(); };
-    let sample = null; try { sample = window.claude && (await window.claude.use('sample')); } catch (e) { sample = null; }
+    let sample = null; try { sample = window.claude && claudeIn(await window.claude.use('sample')); } catch (e) { sample = null; }
     if (!sample) { pxVeto('sample'); return no('sample', 'Claude can\'t be reached from here.'); }
     if (!(await mqLoad())) return no('sources', 'The lesson\'s sources (the themes\' lines and the advice) could not be loaded: try again.');
     if (MQ.run) return;
-    const hist = prev && Array.isArray(prev.hist) ? prev.hist.slice(0, MQ_HIST) : [], P = mqPlan(hist);
+    const hist = prev && Array.isArray(prev.hist) ? prev.hist.slice(0, MQ_HIST) : [], P = mqPlan(prev);
     if (!P.picks.length) {
       MQ.noneAt = Date.now(); mqX('none');
-      MQ.msg = P.ids.length ? `Nothing to quiz: every error and blunder in your last ${P.window.n} decisions is mastered or was answered right today.` : `Nothing to quiz: no errors or blunders in your last ${P.window.n} decisions.`;
+      MQ.msg = P.theme ? 'Nothing to quiz: every error and blunder in your games is mastered, was answered right today, or was in a morning quiz of the last weeks.' : `Nothing to quiz: no errors or blunders in your games of the last ${MQ_DAYS} days.`;
       return mqPaint();
     }
+    if ((await mqWrite(P, { src, hist, mem: mqMem(prev), sample })) !== 'done') return;
+    if (MQ.open) mqMark(true);
+    mhGo('made');                    // (U5+) the 5 Highs, as part of the routine
+  }
+  // The lesson of a plan written on this copy: "making", the picks' check, the essay, then "done" (or "failed" with the reason).
+  // o: src, hist, mem (mqMem of the lesson before: its five counted in; this one's five join it once it is written), sample; for a job (morning-job.js) job (its id) and still() (asked before anything is kept). Resolves to 'done', 'failed' or
+  // 'stopped'
+  async function mqWrite(P, o) {
+    const { src, hist, mem, sample } = o;
     const me = PG.dev(), t0 = mqNow(), r3s = {}; for (const [k, v] of Object.entries(P.sums)) r3s[k] = r3(v);
     const base = { v: 1, kind: 'morning', at: t0, upd: t0, by: { id: String(me.id || ''), name: String(me.name || '') }, src, window: P.window, theme: P.theme, fill: P.fill,
-      sums: r3s, md: '', picks: P.picks, opened: 0, ans: {}, reviewed: 0, hist };
+      sums: r3s, md: '', picks: P.picks, opened: 0, ans: {}, reviewed: 0, hist, used: mem.used, right: mem.right, ...(o.job ? { job: o.job } : {}) };
     MQ.run = { at: t0, t0: Date.now(), src, step: 'check' }; MQ.failAt = 0; mqX(null);
     mqPut({ ...base, state: 'making' });
-    // (step 7.4c, fix B) the picks' theme checked, misfits swapped; the essay is told the picks after the swap
+    // (step 7.4c, fix B) the five chosen, the misfits out; the essay is told the picks after it
     const K = await mqCheck(P, sample);
     Object.assign(base, { fill: P.fill, picks: P.picks, chk: K.chk, swapped: K.swapped, chkSecs: K.chkSecs, chkModel: K.chkModel });
     const prompt = mqPrompt(P);
+    if (o.still && !(await o.still())) { MQ.run = null; return 'stopped'; }
     MQ.run.step = 'essay'; MQ.run.t1 = Date.now();
     let r = null, why = '';
     try { r = await sample(prompt, { ...MQ_MODEL }); if (!r || !String(r.text || '').trim()) why = 'Claude returned no text'; } catch (e) { why = e && e.code === 'not_granted' ? 'Claude isn\'t allowed here' : String((e && e.message) || e || 'It stopped'); if (e && e.code === 'not_granted') pxVeto('refused'); }
-    const secs = Math.round((Date.now() - (MQ.run.t1 || MQ.run.t0)) / 1000); MQ.run = null;       // (the essay's own seconds; the check's are chkSecs)
-    if (why) { await mqPut({ ...base, state: 'failed', why, secs, upd: mqNow() }); return; }
-    const qk = new Map(questions().map((q) => [q.id, q.k])), cube = P.picks.some((id) => qk.get(id) !== 'M');
-    await mqPut({ ...base, state: 'done', md: String(r.text), model: r.modelApplied || null, secs, upd: mqNow(), hist: [{ theme: P.theme, cube, at: t0 }, ...hist].slice(0, MQ_HIST) });
-    if (MQ.open) mqMark(true);
-    mhGo('made');                    // (U5+) the 5 Highs, as part of the routine
+    const secs = Math.round((Date.now() - (MQ.run.t1 || MQ.run.t0)) / 1000); 
+    if (o.still && !(await o.still())) { MQ.run = null; return 'stopped'; }
+    MQ.run = null;       // (the essay's own seconds; the check's are chkSecs)
+    if (why) { await mqPut({ ...base, state: 'failed', why, secs, upd: mqNow() }); return 'failed'; }
+    const qk = mqById(P), cube = P.picks.some((id) => (qk.get(id) || {}).k !== 'M');
+    const used = { ...mem.used }, right = { ...mem.right }; for (const id of P.picks) { used[id] = t0; delete right[id]; }
+    await mqPut({ ...base, used, right, state: 'done', md: String(r.text), model: r.modelApplied || null, secs, upd: mqNow(), hist: [{ theme: P.theme, cube, at: t0 }, ...hist].slice(0, MQ_HIST) });
+    return 'done';
   }
   // The chip: the current one (with its state), or a new one when it is due, or "being written" on another device.
   function mqEl() { css(); let el = $('bqMq'); if (!el) { el = document.createElement('div'); el.id = 'bqMq'; el.className = 'bqod'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', 'Morning quiz'); document.body.appendChild(el); } return el; }
   async function mqOpen() {
     const el = mqEl(); MQ.open = true; MQ.msg = ''; el.classList.add('open');
-    if (!MQ.ptick) MQ.ptick = setInterval(() => { const d = MQ.doc; if (MQ.run || MH.run || (d && d.state === 'making')) mqPaint(); }, 1000);     // the time so far (it only paints)
+    if (!MQ.ptick) MQ.ptick = setInterval(() => { const d = MQ.doc; if (MQ.job) mqJobStep(); if (MQ.job || MQ.run || MH.run || (d && d.state === 'making')) mqPaint(); }, 1000);     // the time so far (it only paints, and follows a lesson sent to a computer)
     if (TARGET !== 'tile' || !Q.db) { MQ.msg = 'The morning quiz needs the tile and its database.'; return mqPaint(); }
     MQ.busy = true; mqPaint();
     let d; try { d = await paGet('_morning'); } catch (e) { d = MQ.doc === undefined ? null : MQ.doc; }
@@ -4272,7 +4523,7 @@ Rules:
     if (MQ.run || !MQ.open) return mqPaint();
     const now = mqNow();
     if (d && d.state === 'making' && now - (+d.upd || 0) < MQ_FRESH) return mqPaint();          // being written elsewhere: the listener brings it
-    if (!d || d.state !== 'done' || (d.reviewed && now >= mqDue(d))) return mqMake('tap', d);
+    if (!d || d.state !== 'done' || (d.reviewed && now >= mqDue(d))) return mqAsk(d);
     mqMark(true);
     mhGo('open');                    // (U5+) Highs missing, stale or failed: written now (or by a computer that is ready)
   }
@@ -4300,8 +4551,9 @@ Rules:
     const d = MQ.doc, now = mqNow(), F = Q.F || DEF;
     let h = '<div class="bqodbox bqmq"><h3>Morning quiz</h3>';
     if (MQ.busy) h += '<p class="small muted">Looking for today\'s…</p>';
-    else if (MQ.run) h += `<div class="status run" id="bqMqRun">Writing your morning lesson${MQ.run.step === 'check' ? ' (checking the picks\' theme)' : ''} · ${Math.round((Date.now() - MQ.run.t0) / 1000)} s</div><p class="small muted">One Claude call (Opus 5.6, high effort), usually 1 to 2 minutes. Keep this window open.</p>`;
-    else if (d && d.state === 'making' && now - (+d.upd || 0) < MQ_FRESH) h += `<p class="status run" id="bqMqElse">Being written on ${esc((d.by && d.by.name) || 'another device')} · ${Math.max(0, Math.round((now - (+d.at || now)) / 1000))} s</p><p class="small muted">It appears here when it is done.</p>`;
+    else if (MQ.run) h += `<div class="status run" id="bqMqRun">Writing your morning lesson${MQ.run.step === 'check' ? ' (choosing the questions)' : ''} · ${Math.round((Date.now() - MQ.run.t0) / 1000)} s</div><p class="small muted">One Claude call (Opus 5.6, high effort), usually 1 to 2 minutes. Keep this window open.</p>`;
+    else if (mqJobOn(d) || (MQ.job && MQ.job.quiet)) h += mqJobHtml();
+    else if (d && d.state === 'making' && now - (+d.upd || 0) < MQ_FRESH) h += `<p class="status run" id="bqMqElse">Being written on ${esc((d.by && d.by.name) || 'another device')} · ${Math.max(0, Math.round((now - (+d.at || now)) / 1000))} s</p><p class="small muted">${d.job ? 'You can close this: it goes on there, and the chip says when it is ready.' : 'It appears here when it is done.'}</p>`;
     else if (MQ.msg) h += `<p class="small" id="bqMqMsg">${esc(MQ.msg)}</p>`;
     else if (d && d.state === 'failed') h += `<p class="small bad" id="bqMqFail">The morning lesson could not be written: ${esc(d.why || 'it stopped')}.</p>`;
     else if (d && d.state === 'done') {
@@ -4341,6 +4593,86 @@ Rules:
       .finally(() => { MQ.ticking = false; });
   }
 
+  // ---- the morning lesson tapped on a phone, written by a computer (29 December 2026; the owner's answer: overnight a computer goes on
+  // writing it on its clock; tapped, one that is ready is tried for 20 s, then the phone writes it, as before)
+  // A job of the queue (qexp/_hq-<id>, v 5, where 'lesson', one 'lesson', ref '_morning') with the phone's plan: the window, the sums, the
+  // theme, the short list, the picks, and of each question what the two prompts say of it, its line made on the phone. So a computer whose data is
+  // a little old writes the same lesson, with the same two calls. prev: the lesson that was there at the tap: another one there since
+  // (the computer's clock, a second phone) and the job is no longer wanted. The claim settles who writes: a computer that comes after
+  // the phone took it back finds it gone. The document it writes is qexp/_morning as always, with job, this job's id.
+  const MQ_WAIT = +window.BGP_MQ_WAIT || 20000, mqPrev = (d) => (d ? `${d.at} ${d.state}` : '');
+  // (v 5: the short list and the five chosen from it; a computer on an older version, which would choose another way, does not see it, nor
+  // this one a v 4.) The memory (mqMem) is not in the plan: the computer reads it in the lesson that is there, the same one (prev)
+  // the plan as text (no list inside a list in the database). Of the window's mistakes: counts, and
+  // the theme's costliest (own). Of the problems that may be asked (pool): the short list, and what would follow if it all were misfits
+  function mqPack(P, hist) {
+    const byId = mqById(P), next = mqTake({ ...P }, [], new Set(P.short.ids), 2 * MQ_PICKS).picks, may = new Set([...P.short.ids, ...next]), win = new Set(P.ids), th = {}; for (const t of Object.keys(P.pool)) for (const x of P.pool[t]) if (may.has(x.id)) th[x.id] = t;
+    const q = [...new Set([...P.own.map((x) => x.id), ...may])].map((id) => { const x = byId.get(id), g = mqGap(x); return { i: id, r: mqGame(x), c: x.c, k: x.k, l: mqLine(x).replace(/^- /, ''), ...(g === null ? {} : { g }), ...(win.has(id) ? { w: 1 } : {}), ...(th[id] ? { p: th[id] } : {}) }; });
+    return JSON.stringify({ window: P.window, lost: P.lost, sums: P.sums, all: P.all, rank: P.rank, theme: P.theme, skip: P.skip, picks: P.picks, fill: P.fill, short: P.short, n: P.n, own: P.own.map((x) => x.id), hist, q });
+  }
+  function mqUnpack(t) {
+    const o = JSON.parse(t), P = { ...o, ids: o.q.filter((x) => x.w).map((x) => x.i), pool: {}, q: new Map() };
+    for (const x of o.q) { const q = { id: x.i, rec: x.r, c: x.c, k: x.k, ln: x.l, nx: x.g === undefined ? null : x.g }; P.q.set(q.id, q); if (x.p) (P.pool[x.p] = P.pool[x.p] || []).push(q); }
+    for (const l of Object.values(P.pool)) l.sort((a, b) => b.c - a.c || (a.id < b.id ? -1 : 1));
+    P.own = o.own.map((id) => P.q.get(id)); return P;
+  }
+  // ---- the phone
+  // a lesson sent from here, or followed here, that is not in the lesson's own document yet
+  const mqJobOn = (d) => !!(MQ.job && hqOpen(HQ.m.get(MQ.job.id)) && !(d && d.job === MQ.job.id));
+  // a new one is wanted, by a tap; d: the lesson that is there
+  async function mqAsk(d) {
+    if (MQ.job && !hqOpen(HQ.m.get(MQ.job.id))) MQ.job = null;                              // (ended while the window was closed)
+    const open = [...HQ.m.values()].filter((j) => j.where === 'lesson' && hqOpen(j)).sort(hqOrder).pop();          // (one tapped before this window was opened again, or on another phone)
+    if (open && PG.dev().mob) return mqFollow(open);
+    const bad = [...HQ.m.values()].some((j) => j.where === 'lesson' && j.state === 'failed' && j.from === paMe() && Date.now() - (Date.parse(j.end) || 0) < 3600000), to = bad ? null : route('lesson');          // (a computer has just failed at it: here)
+    const hist = d && Array.isArray(d.hist) ? d.hist.slice(0, MQ_HIST) : [], P = to && to.to === 'job' && (await mqLoad()) && !MQ.run && !MQ.job ? mqPlan(d) : null;
+    if (!P || !P.picks.length || !MQ.open) return MQ.job || (P && !MQ.open) ? undefined : mqMake('tap', d);
+    const me = PG.dev(), at = new Date().toISOString(), on = to.dev;
+    const j = { v: 5, kind: 'queue-job', id: hqId(), at, upd: at, from: me.id, fromName: me.name || '', level: 'high', cmp: '', where: 'lesson', one: 'lesson', ref: '_morning', replace: false, title: 'The morning lesson', prev: mqPrev(d), plan: mqPack(P, hist),
+      state: 'wait', to: on.id, toName: on.name || '', took: null, tried: [], err: '', end: '', seenAt: '' };
+    hqSee(j); mqFollow(j);
+    try { await Q.db.doc('qexp/_hq-' + j.id).set(j); hqLog(j); hqRing(j.id); } catch (e) { HQ.m.delete(j.id); if (MQ.job && MQ.job.id === j.id) { MQ.job = null; mqMake('tap', d); } }
+  }
+  function mqFollow(j) { MQ.job = { id: j.id, t: Date.now(), name: (j.took && j.took.name) || j.toName || '', took: null, busy: false, at: 0 }; PG.setX('qj', j.id); mqPaint(); paint(); }
+  function mqJobOff() { MQ.job = null; h1X(); mqPaint(); paint(); }          // (h1X: x.qj, which named it for a computer's poll)
+  // once a second while the window is open: where it stands. In time: nothing; not taken: taken back and written here; failed there: here
+  async function mqJobStep() {
+    const W = MQ.job; if (!W || W.busy) return; const j = HQ.m.get(W.id), now = Date.now(); W.busy = true;
+    try {
+      if (now - W.at > HO_AGAIN) { W.at = now; hqRead(W.id).catch(() => {}); }          // (the listener may be late)
+      if (!j) return;
+      if (j.state === 'run') { W.took = j.took; W.name = (j.took && j.took.name) || W.name; W.quiet = !hqAlive(j); const d = MQ.doc; if (!(d && d.job === W.id) && now - (W.rd || 0) > HO_AGAIN) { W.rd = now; paGet('_morning').then((x) => { if (x && x.job === W.id) mqFromDb(x); }, () => {}); } return; }
+      if (j.state === 'wait') { W.took = null; if (now - hoFrom(W.t) >= routeWait('lesson') && !document.hidden) await mqBack(j); return; }
+      let d = null; try { d = await paGet('_morning'); } catch (e) { d = MQ.doc; } if (MQ.job !== W) return;
+      mqJobOff(); if (d) mqFromDb(d);
+      if (j.state === 'failed' && MQ.open && !MQ.run) return void mqMake('tap', d);          // (left meanwhile: the chip says it failed, and a tap writes it here)
+    } finally { W.busy = false; }
+  }
+  // taken back, as a computer claims it: whoever has it writes it. user: "Write it here", over a computer that went silent
+  async function mqBack(j, user) {
+    const c = await hqClaim(j.id, (x) => x.state === 'wait' || (!!user && x.state === 'run' && !hqAlive(x)), () => ({ state: 'here', cx: 1, end: new Date().toISOString(), plan: null })); if (!c) return;
+    hqLog(j, user ? 'fell' : 'not taken'); mqJobOff(); let d = null; try { d = await paGet('_morning'); } catch (e) { d = MQ.doc; } if (!MQ.run) mqMake('tap', d);
+  }
+  function mqHere() { const W = MQ.job, j = W && HQ.m.get(W.id); if (j) return mqBack(j, true); }
+  function mqJobHtml() {
+    const W = MQ.job, nm = esc(W.name || 'a computer'), s = Math.max(0, Math.round((Date.now() - (W.took ? Date.parse(W.took.at) || W.t : W.t)) / 1000));
+    return W.quiet ? `<p class="small bad" id="bqMqJob">${nm} stopped reporting.</p><div class="row">${btn('Write it here', 'BQ.mqHere()')}</div>`
+      : W.took ? `<p class="status run" id="bqMqJob">Being written on ${nm} · ${s} s</p><p class="small muted">You can close this: it goes on there, and the chip says when it is ready.</p>`
+        : `<p class="status run" id="bqMqJob">Sent to ${nm} · ${s} s</p><p class="small muted">If no computer starts it in ${Math.round(MQ_WAIT / 1000)} s, it is written here.</p>`;
+  }
+  // ---- the computer (handoff.js hoRun): the job J in hand
+  async function mqRunJob(J) {
+    const c = J.rq, R = J.R = { rq: c, q: null, stop: false, job: { cancel() { R.stop = true; } }, step: 'Writing the morning lesson…' }, none = (why) => { J.none = true; J.noneWhy = why; return { res: 'stopped', err: '', got: null }; };
+    const a = await hoGet({ path: '_morning' }, HO_GRACE); if (!a.ok) throw new Error('the database did not answer');
+    const was = (d) => mqPrev(d) === c.prev || (d && d.job === c.id); if (!was(a.d)) return none('another lesson has been written since');          // (its own: a computer that failed at it, or went silent)
+    if (MQ.run) return none('a lesson is being written here'); mqFromDb(a.d);
+    const sample = window.claude && claudeIn(await window.claude.use('sample')); if (!sample) { pxVeto('sample'); throw new Error('Claude can\'t be reached from here'); }
+    if (!(await mqLoad())) throw new Error('the lesson\'s sources could not be loaded');
+    if (J.stop || MQ.run) return { res: 'stopped', err: '', got: null };
+    let P; try { P = mqUnpack(c.plan); } catch (e) { throw Object.assign(new Error('its plan did not come with it'), { final: true }); }
+    const res = await mqWrite(P, { src: 'tap', hist: P.hist || [], mem: mqMem(a.d), sample, job: c.id, still: async () => { await hoAfter(J)({}); return !J.stop && !R.stop; } });
+    return { res, err: res === 'failed' ? (MQ.doc && MQ.doc.why) || 'it stopped' : '', got: { done: res === 'done' ? 1 : 0, failed: res === 'failed' ? 1 : 0, skip: 0 } };
+  }
   // ------------------------------------------------------------- the morning quiz's 5 Highs (U5+, 11 December 2026)
   // The user: "The morning quiz should proactively generate high explanations for each of the 5 problems as part of its
   // routine. That will save considerable time when I'm using it. If a high exists, but is 'stale' (i.e. the rules of themes
@@ -4414,10 +4746,7 @@ Rules:
       const L = mhList(d, how === 'open');
       if (L.kept.length) await mhMark(d.at, L.kept, 'kept');
       if (!L.need.length || mhOther(MQ.doc)) return;            // nothing to write, or another copy writes them
-      if (PG.dev().mob) {                                       // a phone: a computer that is ready writes them (the hand-off module's pick)
-        const on = hoPick(hoCands({ mq: d.at }));
-        if (on && !hoBusy(PA.req)) return mhSend(d, L.need, on);   // (another request in the one document: not overwritten)
-      }
+      const to = route('highs', { mq: d.at }); if (to.to === 'job') return mhSend(d, L.need, to.dev);          // (a phone: a computer that is ready writes them)
       if (await mhCan()) mhStart(L.need, { at: d.at });          // (not awaited: MH.run says it runs)
     } finally { MH.going = false; }
   }
@@ -4604,9 +4933,9 @@ Rules:
       const L = mhList(x, true);
       if (L.kept.length) await mhMark(x.at, L.kept, 'kept');
       if (!L.need.length) return;
-      if (H.try < HO_TRIES && !(PA.req && PA.req.id !== H.id && hoBusy(PA.req))) {
-        const on = hoPick(hoCands({ job: H.job, tried: H.tried, mq: H.at }));
-        if (on && await mhSend(x, L.need, on, { job: H.job, try: H.try + 1, tried: H.tried, prev: H.id })) return;
+      if (H.try < HO_TRIES) {
+        const to = route('highs', { job: H.job, tried: H.tried, mq: H.at, prev: H.id });
+        if (to.to === 'job' && await mhSend(x, L.need, to.dev, { job: H.job, try: H.try + 1, tried: H.tried, prev: H.id })) return;
       }
       MH.fell = why; mqPaint(); paint();
       if (await mhCan()) mhStart(L.need, { at: x.at, claim: H.id, over: true });
@@ -4645,6 +4974,7 @@ Rules:
   // its list `said`, counts as closed) and seen (opened here, not in the store yet).
   const KI = 'bq-ib', IB_WAIT = +window.BGP_IB_WAIT || 45000;
   const IB = { t: 0, ret: null, back: null, going: false, x: '', open: new Set(), toast: null, toastT: 0, placeT: 0, dock: '', sig: '', movedAt: 0, again: 0, saving: false, key: '', list: 0, bad: new Set(), sure: new Set(), pushed: '' };
+  const ibJobs = () => [...HQ.m.values()].filter((d) => d.where !== 'lesson');          // (the morning lesson is no explanation: its chip says when it is ready)
   const ibOn = () => TARGET === 'tile' && !!Q.db;
   function ibMem(f) { const m = jget(KI, {}); m.shut = Array.isArray(m.shut) ? m.shut : Array.isArray(m.said) ? m.said : []; m.seen = m.seen && typeof m.seen === 'object' ? m.seen : {}; if (f) { f(m); delete m.said; m.shut = m.shut.slice(-80); jset(KI, m); } return m; }
   const ibShutIds = (ids) => ibMem((m) => { for (const id of ids) if (!m.shut.includes(id)) m.shut.push(id); });
@@ -4652,13 +4982,13 @@ Rules:
   const ibUnsent = (d) => { const S1 = H1s.get(d.id); return !!(S1 && S1.unsent); };
   const ibEnded = (d) => d.state === 'done' || d.state === 'failed';
   const ibNew = (d, m) => ibEnded(d) && !d.seenAt && !(m || ibMem()).seen[d.id];
-  const ibFresh = () => { const m = ibMem(); return [...HQ.m.values()].filter((d) => ibNew(d, m)); };
-  function ibCount() { return ibOn() ? { n: ibFresh().length, any: HQ.m.size > 0 } : { n: 0, any: false }; }
+  const ibFresh = () => { const m = ibMem(); return ibJobs().filter((d) => ibNew(d, m)); };
+  function ibCount() { return ibOn() ? { n: ibFresh().length, any: ibJobs().length > 0 } : { n: 0, any: false }; }
   function ibLabel() { const n = ibCount().n; return `Explanations${n ? ` <span class="ibn">${n}</span>` : ''}`; }
   // the button: 'home' (the start screen and the menu: always), 'game' (only once there is a job)
-  function ibBtn(where) { return !ibOn() || (where === 'game' && !HQ.m.size) ? '' : btn(ibLabel(), 'BQ.ibOpen()', 'ibbtn', false, 'The Mediums and Highs you asked for'); }
+  function ibBtn(where) { return !ibOn() || (where === 'game' && !ibJobs().length) ? '' : btn(ibLabel(), 'BQ.ibOpen()', 'ibbtn', false, 'The Mediums and Highs you asked for'); }
   // the kept analysis of a job: written for it, or since it was asked for
-  function ibKept(d) { if (isPos(d)) return d.state === 'done' || d.state === 'here'; const k = xRaw(d.ref), alt = d.cmp ? null : xRaw(xAlt(d.ref)), ok = (x) => !!(x && x.kind === 'deeper' && x.md && (x.h1 === d.id || String(x.at || '') >= String(d.at))); return ok(k) ? k : ok(alt) ? alt : null; }
+  function ibKept(d) { if (isPos(d)) return d.state === 'done' || d.state === 'here'; if (d.ask) return ansAs(xRaw(d.ref), d.id); const k = xRaw(d.ref), alt = xRaw(xAlt(d.ref)), ok = (x) => !!(x && x.kind === 'deeper' && x.md && (x.h1 === d.id || String(x.at || '') >= String(d.at))); return ok(k) ? k : ok(alt) ? alt : null; }
   // ---- opened: seenAt, in the store at once or at the next chance
   function ibSee(d) {
     if (!d || !ibEnded(d) || d.seenAt) return;
@@ -4681,11 +5011,11 @@ Rules:
     } finally { IB.saving = false; }
   }
   // the older failures of a decision just sent again: no longer new
-  function ibOld(d) { for (const x of HQ.m.values()) if (x.id !== d.id && x.state === 'failed' && dkey(x.one) === dkey(d.one) && (x.cmp || '') === (d.cmp || '')) ibSee(x); }
+  function ibOld(d) { for (const x of HQ.m.values()) if (x.id !== d.id && x.state === 'failed' && jkey(x) === jkey(d)) ibSee(x); }
   // ---- what is on screen
   const ibListOn = () => { const el = $('ibOv'); return !!(el && el.classList.contains('open')); };
   function ibPage() { const X = window.BGP_RV; return X && !X.qx && X.ib && X.ib.page && $('rvFrame') ? X.ib : null; }          // the user's review page
-  function ibAt(H) { try { return JSON.parse(JSON.stringify(H.page.at())); } catch (e) { return { id: '' }; } }
+  function ibAt(H) { try { return JSON.parse(JSON.stringify(H.page.at())); } catch (e) { return { id: '', view: '', cmp: '', ans: [], bad: [] }; } }
   const ibCovered = () => !!document.querySelector('.ov.open, .pgov.open, .bqov.open:not(#ibOv), .bqod.open');
   // 2: the job's result is on screen; 1: its decision is; 0: neither
   function ibShown(d) {
@@ -4694,19 +5024,22 @@ Rules:
     const H = ibPage();
     if (H) {
       const a = ibAt(H), [g, t, k] = String(a.id || '').split(':'), rec = H.recs && H.recs[g];
-      if (d.cmp || !rec || dkey(d.one) !== `p-${rec}-${t}${k}`) return 0;
+      if ((d.cmp && d.where !== 'review') || !rec || dkey(d.one) !== `p-${rec}-${t}${k}` || (d.view || '') !== a.view) return 0;
+      if (d.ask && a.explain && (d.state === 'failed' ? a.bad : a.ans).includes(d.id)) return 2;          // (another play than the one on screen, or its question: not there)
+      if ((d.ask || d.cmp) && ((d.cmp || '') !== a.cmp || (d.ask && !a.explain))) return 0; if (d.ask) return 1;
       return a.explain && (d.state === 'failed' ? a.fail : String(a.kept || '') >= String(d.at)) ? 2 : 1;
     }
     const C = Q.cur, f = $('rvFrame');
     if ((f && !f.classList.contains('qx')) || !Q.open || !C || !C.q || dkey(C.q.id) !== dkey(d.one) || ibCovered()) return 0;
-    if (!['right', 'shown'].includes(C.state) || !C.xv || xViewOf(C).cmp !== (d.cmp || '')) return 1;
+    if (d.where === 'review' && !d.ask && (d.cmp || d.view)) return 0;
+    if (!['right', 'shown'].includes(C.state) || !C.xv || (!d.ask && xViewOf(C).cmp !== (d.cmp || ''))) return 1;
     return (d.state === 'failed' ? H1s.has(d.id) : !!ibKept(d)) ? 2 : 1;
   }
   // ---- one step after every change of a job, a repaint, the clock and the window shown
   function ibSoon() { if (IB.t || TARGET !== 'tile') return; IB.t = setTimeout(() => { IB.t = 0; try { ibStep(); } catch (e) { Q.err = 'The list of explanations: ' + ((e && e.message) || e); } }, 60); }
   function ibStep() {
     if (!ibOn()) return;
-    const J = [...HQ.m.values()], vis = !document.hidden, m = ibMem(), was = new Set(IB.open);
+    const J = ibJobs(), vis = !document.hidden, m = ibMem(), was = new Set(IB.open);
     for (const d of J) if (hqOpen(d)) IB.open.add(d.id);
     if (vis) {
       // seen here: its result is on screen; or it ended with its decision in the review page in front of the user (its mark)
@@ -4725,7 +5058,7 @@ Rules:
   async function ibSay() {
     const me = paMe(); if (!me || IB.x || IB.saying || IB.going) return;
     const T = IB.toast; if (T && !T.go) return;                              // (a short note first: ibHide comes back here)
-    const due = () => { const m = ibMem(); return [...HQ.m.values()].filter((d) => d.from === me && !m.shut.includes(d.id) && (ibNew(d, m) || ibUnsent(d)) && !ibShown(d)).sort(hqOrder); };
+    const due = () => { const m = ibMem(); return ibJobs().filter((d) => d.from === me && !m.shut.includes(d.id) && (ibNew(d, m) || ibUnsent(d)) && !ibShown(d)).sort(hqOrder); };
     let L = ibListOn() ? [] : due();                                         // (over the list: the list says it)
     // from this device's own old copy: each asked of the store first (another device may have opened it)
     if (L.length && !HQ.sure) {
@@ -4870,7 +5203,7 @@ Rules:
   const ibWhen = (at) => { const t = new Date(at); return isNaN(t) ? '' : t.toDateString() === new Date().toDateString() ? hhmm(t) : `${t.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}, ${hhmm(t)}`; };
   function ibList() {
     const el = $('ibBody'); if (!el || !ibListOn()) return;
-    const m = ibMem(), J = [...HQ.m.values()].sort((a, b) => hqOrder(b, a)), nNew = J.filter((d) => ibNew(d, m)).length, L = {};
+    const m = ibMem(), J = ibJobs().sort((a, b) => hqOrder(b, a)), nNew = J.filter((d) => ibNew(d, m)).length, L = {};
     const b = (label, fn, d, cls = '') => btn(label, `BQ.${fn}(${esc(JSON.stringify(d.id))})`, cls).replace('<button', `<button data-ib="${fn}"`);
     let h = nNew >= 2 ? `<div class="row" style="margin-bottom:8px">${btn('Mark all as opened', 'BQ.ibAll()').replace('<button', '<button id="ibAll"')}</div>` : '';
     if (!J.length) h += '<p id="ibNone">Nothing here yet. The Medium and High explanations you ask for on your phone are listed here.</p>';
@@ -4892,7 +5225,7 @@ Rules:
   function ibDismiss(id) { ibSee(HQ.m.get(id)); ibList(); }
   function ibCancel(id) { const d = HQ.m.get(id); if (!d || !hqOpen(d)) return; const S1 = H1s.get(id) || h1Mk(d); return Promise.resolve(h1Cancel(S1)).then(() => { ibList(); ibSoon(); }); }
   // an open job of the same decision, from any device
-  const ibTwin = (d) => [...HQ.m.values()].find((x) => x.id !== d.id && hqOpen(x) && !ibUnsent(x) && dkey(x.one) === dkey(d.one) && (x.cmp || '') === (d.cmp || ''));
+  const ibTwin = (d) => ibJobs().find((x) => x.id !== d.id && hqOpen(x) && !ibUnsent(x) && jkey(x) === jkey(d));
   function ibRetry(id, sure) {
     const d = HQ.m.get(id); if (!d) return;
     if (paOldHere()) return ibMsg('A newer version of BG Play is out: reload this page first');
@@ -4924,7 +5257,7 @@ Rules:
   // the job's analysis as the store has it, when this copy lacks it
   async function ibDoc(d) { if (d.state !== 'done' || ibKept(d) || !d.ref) return; const k = await paGetF(d.ref); if (k.ok && k.d && k.d.v === 1) Q.xd.set(d.ref, k.d); }
   const ibRec = (one) => /^[pd]-(.+)-(\d+)([MRDTPB])$/.exec(String(one));
-  const ibIsCard = (d) => !!d.cmp || (d.where !== 'review' && !/^d-/.test(d.one));
+  const ibIsCard = (d) => d.where !== 'review' && (!!d.cmp || !/^d-/.test(d.one));
   // how: 'kept' (its analysis), 'here' (to be written here next). Resolves to true once it is on screen.
   async function ibGo(id, how = 'kept') {
     if (IB.going) return false;
@@ -5059,7 +5392,7 @@ Rules:
     setBoard(q, P);
     if (q.k === 'M') { C.sel = d.cmp || q.p; S.ui.view = { board: P.board.slice(), arrows: [], dice: { roll: P.dice, mine: true } }; }
     warm(C); renderAll(); xScroll();
-    Promise.all([xLoadFile(), xGetP(q), xGetAlt(q), ...(d.cmp ? [xGetP(q, xid(q, d.cmp))] : [])]).then(() => { if (Q.cur === C) paint(); });
+    Promise.all([xLoadFile(), xGetP(q), xGetAlt(q), ansLoad(q), ...(d.cmp ? [xGetP(q, xid(q, d.cmp))] : [])]).then(() => { if (Q.cur !== C) return; paint(); if (d.ask) setTimeout(() => { const el = $(`bqA-${d.id}`); if (el) el.scrollIntoView({ block: 'start' }); }, 80); });
     ibRank(C);
     return true;
   }
@@ -5093,8 +5426,8 @@ Rules:
   // ---- a review's: its game's review at the decision, Explain open; else a review of that decision alone, from the job
   async function ibReview(d, how) {
     const m = ibRec(d.one); if (!m) return false;
-    const [, rec, t, k] = m, H = ibPage(), o = { how, job: d.id };
-    if (H) { const g = Object.keys(H.recs || {}).find((x) => H.recs[x] === rec); if (g != null) { const own = IB.ret.fresh; try { if (H.page.go(`${g}:${t}:${k}`, how, own) === true) { if (own) IB.ret.was = true; return true; } } catch (e) { /* another page for it */ } } }
+    const [, rec, t, k] = m, H = ibPage(), sel = d.cmp || d.view || d.ask ? { cmp: d.cmp || '', cmpB: d.cmpB || null, view: d.view || '', ask: d.ask ? d.id : '' } : null, o = { how, job: d.id, ...(sel ? { sel } : {}) };
+    if (H) { const g = Object.keys(H.recs || {}).find((x) => H.recs[x] === rec); if (g != null) { const own = IB.ret.fresh; try { if (H.page.go(`${g}:${t}:${k}`, how, own, sel) === true) { if (own) IB.ret.was = true; return true; } } catch (e) { /* another page for it */ } } }
     const S0 = PG._state && PG._state.docs; if (!(S0 && S0.has(rec)) && PG.need && !(d.item && d.item.pf)) await PG.need([rec]);
     if (ibBlock(false)) return false;
     ibLinkOff(); const had = ibRoom(true); let ok = await PG.review(rec, `${t}:${k}`, o) === true;
@@ -5152,10 +5485,12 @@ Rules:
     const m = ibRec(d.one), rec = !isPos(d) && !d.item && m && !questions().some((q) => q.id === d.one);
     const [k, r] = await Promise.all([get(isPos(d) ? 'pos/' + d.ref : 'qexp/' + d.ref), rec ? get('progress/' + m[1]) : null]); if (!k) return null;
     if (isPos(d)) { const e = [k.deep, ...Object.values(k.ans || {})].find((x) => x && x.md && x.h1 === d.id) || (k.deep && k.deep.sel === d.pos.sel ? k.deep : null); return e && k.xgid ? { d, k: { ...e, kind: 'deeper' }, pos: k } : null; }
-    if (k.v !== 1 || !k.md || k.kind !== 'deeper' || !(k.h1 === d.id || String(k.at || '') >= String(d.at))) return null;
+    if (d.view) return null;                          // (the cube before a roll: the review itself shows it)
+    const ans = d.ask ? ansAs(k, d.id) && { ...ansBy(k, d.id), kind: 'deeper' } : null; if (d.ask && !ans) return null;
+    if (!ans && (k.v !== 1 || !k.md || k.kind !== 'deeper' || !(k.h1 === d.id || String(k.at || '') >= String(d.at)))) return null;
     let q = questions().find((x) => x.id === d.one) || null; const dec = r && r.v === 1 && Array.isArray(r.decs) ? r.decs.find((x) => x.x && `${x.t}${x.k}` === `${m[2]}${m[3]}`) : null;
     if (!q && dec) q = { ...recQ(r, dec), id: d.one }; if (!q && d.item) q = xItemQ(d.one, d.item, d.item.opp);
-    return q ? { d, k, q } : null;
+    return q ? (ans ? { d, k: ans, doc: k, q } : { d, k, q }) : null;
   }
   function ibReader(r, o) {
     const d = r.d, D = r.pos; if (ibBlock(true, d) && !(o.cold && !busy && !$('rvFrame'))) return false;
@@ -5163,7 +5498,7 @@ Rules:
       if (D) q = { id: d.one, src: 'pos', rec: null, at: D.at, opp: '', g: 1, t: 0, k: D.dice ? 'M' : 'R', x: String(D.xgid), p: d.pos.sel || '', b: '', c: 0, top: null, eq: null };
       P = setup(q);
     } catch (e) { return false; }
-    if (!IB.ret) IB.ret = ibWhere(); ibEnter(); if (!D) Q.xd.set(d.ref, r.k);
+    if (!IB.ret) IB.ret = ibWhere(); ibEnter(); if (!D) Q.xd.set(d.ref, r.doc || r.k);
     const L = { d, k: r.k, pos: D || null, bot: !!(!D && q.it && q.it.who === 'bot' && !P.take), full: false, cold: !!o.cold, t0: o.t0, t: {}, done: false };
     const C = Q.cur = { q, P, base: baseOf(q, P), tries: [], state: 'shown', revealed: true, busy: false, sel: d.cmp || q.p || null, xv: true, look: { id: d.id, cmp: d.cmp || '', link: L, kept: !!D } };
     if (D) { C.res = ibKeptRes(D, C); ibLinkLook(D.view || {}); }
@@ -5199,7 +5534,7 @@ Rules:
   // Drawn once; what comes in later is put in its own place under the text (ibRdFill), so the reader's place stays
   function ibRdSide(C) {
     const L = C.look.link, d = L.d, el = $('ibRd'); if (el && el.dataset.id === d.id) { ibRdFill(C); return null; }
-    const t = String(d.title || ''), ask = isPos(d) && d.pos.q ? `your question: “${d.pos.q}”` : d.cmp ? `about your quiz play ${d.cmp}` : '';
+    const t = String(d.title || ''), ask = (isPos(d) && d.pos.q) || d.ask ? `your question: “${d.ask || d.pos.q}”` : d.cmp ? `about ${d.where === 'review' ? '' : 'your quiz play '}${d.cmp}` : '';
     return `<div id="ibRd" data-id="${esc(d.id)}"><div class="ibrdh"><div class="t"><b>${XLV[d.level] || 'High'}</b> · ${esc(t)}</div>${btn('', 'BQ.ibFullGo()', '', true).replace('<button', '<button id="ibFull"')}</div>
       <div class="small"><a href="#" id="ibRankTo" onclick="document.getElementById('ibRank').scrollIntoView({ block: 'start', behavior: 'smooth' });return false"></a></div>
       <div class="card bqx" id="bqX">${xKeptHtml(C.q, { ...L.k, kind: 'deeper' }, ask)}</div><div class="card bq" id="ibRank"></div></div>`;
@@ -5271,7 +5606,7 @@ Rules:
   function ibMarks(recs, items) {
     const out = {}; if (!ibOn() || !recs) return out;
     const J = new Map(), qs = new Map(questions().map((q) => [q.id, q]));
-    for (const d of HQ.m.values()) if (!d.cmp && d.state !== 'cancelled') { const k = dkey(d.one), o = J.get(k); if (!o || hqOrder(o, d) < 0) J.set(k, d); }
+    for (const d of HQ.m.values()) if (!d.cmp && !d.view && !d.ask && d.state !== 'cancelled') { const k = dkey(d.one), o = J.get(k); if (!o || hqOrder(o, d) < 0) J.set(k, d); }
     for (const it of items) {
       const [g, t, k] = String(it.id).split(':'), rec = recs[g]; if (!rec) continue;
       const id = `p-${rec}-${t}${k}`, d = J.get(id), X = xOf(qs.get(id) || { id: 'd' + id.slice(1), x: '' }), lv = X.kind === 'review' ? 'high' : X.kind === 'deeper' ? (X.level === 'medium' ? 'medium' : 'high') : '';
@@ -5284,7 +5619,7 @@ Rules:
   // ------------------------------------------------------------- the database
   function setDb(db) {
     if (!db || Q.db) return; Q.db = db; if (TARGET === 'tile') { css(); ibSoon(); if (window.PG && PG.dev && PG.dev().mob) LK.tm = setInterval(lkTick, 1000); }
-    for (const [id, d] of Object.entries(Q.xl)) if (d && d.unsaved) { const x = { ...d }; delete x.unsaved; xPut(id, x); }
+    for (const [id, d] of Object.entries(Q.xl)) if (d && d.unsaved) { if (d.kind === 'answers') { ansRest(id, d); continue; } const x = { ...d }; delete x.unsaved; xPut(id, x); }
     try {
       db.collection('quiz').onSnapshot((snap) => {
         if (window.startSee) startSee('quiz', snap);
@@ -5453,15 +5788,16 @@ Rules:
     paOpen, paInput, paClose, paStart, paStop, paEndOpen, paEndSave, paEndSkip, paEndClose, paEndHere, tick, devs, paRqShow, paRqHide, paRqWait, paRqCancel, paRqStop, paRqLost, paRqHere, _paRqState: () => paRqState(), _paWhy: () => paWhy(), _paTyped: (v) => { if (PA.end) PA.end.typed = v; }, _PA: PA, _HO: HO, _paCal: paCal, _paTodo: paTodo, _paOld: () => paOld(), _paTen: () => paTen(), paCopy10, _paSend: (ids, o, on) => { const m = new Map(questions().map((q) => [q.id, q])); return paSend(ids.map((id) => m.get(id)).filter(Boolean), o, on); }, _xHigh: xHigh,
     realGame, reviewGame, odOpen, odClose, odFind, odUse, odOff, odRecent, explain, xCancel, xRetry, xLevel, xCopy, xFold, xAsk, xAskOpen, _askDraft: xAskDraft, xQuizPlay, xSwitch, _xQp: () => xQp(Q.cur), _xid: (id, cmp) => xid({ id }, cmp), _xView: () => (Q.cur && Q.cur.q ? xViewOf(Q.cur) : null), _boardOf: boardOf, xSheetCopy, xSheetSelect, xSheetClose, keepFromReview, keptForReview,
     _stampLines: stampLines, _stampHtml: stampHtml, _stampEngine: stampEngine, _xStamp: xStamp,     // (2026-12-02) tests/regen
-    mqOpen, mqClose, mqStart, mqLeave, _MQ: MQ, _mqQs: (v) => { MQ.qsOpen = !!v; }, _mqMd: (d) => mqMd(d), _mqCheck: (P, f) => mqCheck(P, f), _mqSelect: (P, n) => mqSelect(P, n), _mqPlan: mqPlan, _mqTheme: mqTheme, _mqWindow: mqWindow, _mqNext: mqNext, _mqDue: mqDue, _mqState: () => mqState(), _mqPrompt: (p) => mqPrompt(p),
+    mqOpen, mqClose, mqHere, mqStart, mqLeave, _MQ: MQ, _mqQs: (v) => { MQ.qsOpen = !!v; }, _mqMd: (d) => mqMd(d), _mqCheck: (P, f) => mqCheck(P, f), _mqShort: (P) => mqShort(P), _mqTake: (P, ask, bad, n) => mqTake(P, ask, bad, n), _mqMem: (d) => mqMem(d), _mqPlan: mqPlan, _mqPack: () => mqPack(mqPlan([]), []), _mqTheme: mqTheme, _mqWindow: mqWindow, _mqNext: mqNext, _mqDue: mqDue, _mqState: () => mqState(), _mqPrompt: (p) => mqPrompt(p),
     ibOpen, ibClose, ibAll, ibGo: (id) => ibGo(id), ibCancel, ibRetry: (id) => ibRetry(id), ibHere, ibDismiss: (id) => ibDismiss(id), ibBack: ibReturn, ibFrame, ibLeave, ibToastGo, ibShut, ibLink, ibLinkFirst, _read: ibLinkRead, _reader: ibReader, ibFullGo, ibKey, ibBtn, ibHook, rvClosed: ibRvClosed, _IB: IB,      // (the inbox, 24 December 2026)
     pxVeto, _pxVeto: () => pxVetoOf(), busy: bqBusy,      // (the hand-off module: progress.js dvIdle and dvQuiet)
         // (bg-anywhere, 12 December 2026: app.js rvClaude, and tests)
-    ejCan, ejSends, ejGive, ejOwn, ejStill, ejOver, ejBack, ejBad, ejFree, ejWhere, ejRoll, _EJ: EJ, _ejKick: () => ejKick(), _ejCands: (t) => ejCands(t),      // (27 December 2026: progress.js kick, app.js showReview)
+    route, _RT: { short: RT_SHORT, jobs: RT, wait: routeWait }, _mqJob: () => MQ.job,      // (the router, 29 December 2026)
+    ejGive, ejOwn, ejStill, ejOver, ejBack, ejBad, ejFree, ejWhere, ejRoll, _EJ: EJ, _ejKick: () => ejKick(), _ejCands: (t) => ejCands(t),      // (27 December 2026: progress.js kick, app.js showReview)
     pfReadGo, pfReadHtml, pfHas, pfAdd, pfPast, pfDoc, pfRead,
     posSend, posJobs, posOp, posGone, posLook: () => ibSoon(),      // (positions in the queue, 24 December 2026: app.js posHost)
-    h1Cancel: () => h1Cancel(), h1ToHere: () => h1ToHere(), h1Retry: () => h1Retry(), h1Queue, h1Review, h1Goes, jobStore: () => (window.BGP_OWNQ !== 0 ? ahStore() : null), _H1: () => h1Cur(), _H1s: () => h1All(), _HQ: HQ, _WK: WK, _wkSay: (l) => wkSay(l), _AH: AH, _LK: LK, _DR: DR, drHold, pushRow, pushSet, _PU: PU, _puEnded: (d) => puEnded(d), _puLook: (d) => puLook(d), _hqNext: () => hqNext(), _hqKick: () => hqKick(), _h1Auto: () => { const S1 = h1Cur(); return S1 ? h1Here(S1, 'Written on this phone instead.') : null; }, _paRun: (l, o) => paRun(l, o), _hqWhy: () => hqWhy(), _H1R: () => H1R,     // (step 8, H1) tests/h1
-    _hoCands: (o) => hoCands(o), _h1Want: (id, cmp, ask) => { const q = questions().find((x) => x.id === id); return q ? h1Want(q, cmp || '', ask || '') : null; }, _h3: () => PA.h3 || 0, _paint: () => paint(),
+    h1Cancel: () => h1Cancel(), h1ToHere: () => h1ToHere(), h1Retry: () => h1Retry(), h1Queue, h1Op, h1Review, h1Goes, jobStore: () => (window.BGP_OWNQ !== 0 ? ahStore() : null), _H1: () => h1Cur(), _H1s: () => h1All(), _HQ: HQ, _WK: WK, _wkSay: (l) => wkSay(l), _AH: AH, _LK: LK, _DR: DR, drHold, pushRow, pushSet, _PU: PU, _puEnded: (d) => puEnded(d), _puLook: (d) => puLook(d), _hqNext: () => hqNext(), _hqKick: () => hqKick(), _h1Auto: () => { const S1 = h1Cur(); return S1 ? h1Here(S1, 'Written on this phone instead.') : null; }, _paRun: (l, o) => paRun(l, o), _hqWhy: () => hqWhy(), _H1R: () => H1R,     // (step 8, H1) tests/h1
+    _hoCands: (o) => hoCands(o), _h1Want: (id, cmp, ask) => { const q = questions().find((x) => x.id === id); return q ? h1Want(q, { cmp, ask }) : null; }, _ansOf: ansOf, _ansPut: ansPut, _h3: () => PA.h3 || 0, _paint: () => paint(),
     _hiOne: (id, on) => { const q = questions().find((x) => x.id === id); return q ? hiOne(q, { tq: Date.now() }, { paint: () => {}, ...(on || {}) }) : Promise.resolve('no'); },
     _MH: MH, _mhCur: (id) => { const q = questions().find((x) => x.id === id); return q ? mhCur(q) : null; }, _mhStale: (id) => { const q = questions().find((x) => x.id === id); return q ? mhStale(q) : null; }, _mhGo: (h) => mhGo(h), _mhChip: () => mhChip(MQ.doc),     // (U5+) tests/morning
     rdSet, rdKind, rdSide, rdFav, rdCheck, rdSkip, _rdFold: (f, on) => { if (f === 'all') Q.rd.all = !!on; else if (!Q.open && S.game && S.game.pfp && S.game.rd) S.game.rd.open = !!on; else if (Q.cur && Q.cur.rd) Q.cur.rd.open = !!on; }, _rdTally: rdTally, _rdOf: rdOf, _rdHtml: rdHtml, _rdDb: rdOnFromDb,      // (the reading drill, 24 December 2026)

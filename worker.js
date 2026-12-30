@@ -6,7 +6,7 @@
 // The engine: Open Sage 2.1.20261122 built for WebAssembly with the accurate hidden-layer sigmoid
 // (claude/engine-update.md). engine.js and engine.wasm are one pair: the ?v= keeps a cache from mixing an old one
 // with a new one. Change ENGINE_V with every new engine build.
-const ENGINE_V = '2.1.20261122.1';
+const ENGINE_V = '2.1.20261122.2';
 let M = null; const buf = { b: 0, c: 0 };
 function strArg(s) { const n = M.lengthBytesUTF8(s) + 1, p = M._malloc(n); M.stringToUTF8(s, p, n); return p; }
 function put(slot, b) { M.HEAP32.set(b, slot >> 2); return slot; }
