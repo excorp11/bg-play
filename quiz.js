@@ -628,7 +628,7 @@
   // `time` "21:09"), where, link (a review's), secs, by (the writer as recorded: "Opus 5.5, effort high"), effort (a
   // review's), check (the verifier's record), checks / tier / old (an engine explanation's), method, rules, engine (what
   // the analysis was built on), replaced ({ kind, at, method, rules }) }. Returns the lines: [{ k, t }], k names the line.
-  const TILE_RULES = '2026-12-29.1', TILE_RULES_LABEL = 'every cube decision with contact left is rolled out first; the 4-ply figure is named only where the rollout overturned it', TILE_RULES_AT = '2026-12-29T18:30:00Z';
+  const TILE_RULES = '2026-12-31.1', TILE_RULES_LABEL = 'the goalkeeper, the double hit with tests the page makes, prime against prime, gammons that count after a double; reasons only from counts a player can make; more plays at 4-ply', TILE_RULES_AT = '2026-12-31T05:25:00Z';
   const STAMP_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const STAMP_KIND = { high: 'High', medium: 'Medium', quick: 'Quick explanation', review: 'Full game review', engine: 'Engine explanation', study: 'Reply study' };
   const STAMP_WAS = { high: 'the High', medium: 'the Medium', review: 'the full game review\'s section', engine: 'the engine explanation' };
@@ -1173,7 +1173,7 @@
     if (rvBlock(false)) return toast('One moment: a review is open');
     // (step 8, H1; a queue job since 23 December 2026) on a phone, a Medium or High (every position's since then; a typed question's since the 29th)
     // goes to a computer; with none ready it is run here, with the offer to queue it; o.local: written here after all
-    let noPc = false;
+    let noPc = !!o.noPc;
     if (mode === 'deeper' && !o.local) {
       const why = h1Want(C.q, want); if (why === 'asked') return toast('It is in the queue already');
       if (!why && h1Send(C.q, XLV[level] ? level : 'high', { ...want, where: 'quiz', replace: !want.ask && xOf(C.q, xid(C.q, want.cmp)).kind !== 'none' })) { if (want.ask) { const A = xAskOf(xid(C.q, want.cmp)); A.open = false; A.draft = ''; A.err = null; paint(); } return xScroll(); }
@@ -2628,7 +2628,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   // v 1 alone: a computer on an older version never sees one, so it can't take it and fail it.
   // (29 December 2026) v 5: the morning lesson (where 'lesson': the part morning-job.js; v 4 was the one that chose its problems another way); not in the list of explanations. v 3, for the same reason: a job with ask (a typed question; said: { text, deep [{ q, text }] }, what the page had said before), view
   // 'cube', cmp from a review (cmpB: its board), or page.ro with results (h1About, h1V).
-  const HQ_NET = +window.BGP_HQ_NET || 5 * 60000, HQ_SECOND = +window.BGP_HQ_SECOND || 45000, HQ_TTL = 30000, HQ_KEEP = +window.BGP_HQ_KEEP || 40, HQ_LOOK = 5000;
+  const HQ_NET = +window.BGP_HQ_NET || 5 * 60000, HQ_SECOND = +window.BGP_HQ_SECOND || 45000, HQ_TTL = 30000, HQ_SOON = 2000, HQ_KEEP = +window.BGP_HQ_KEEP || 40, HQ_LOOK = 5000;
   const HQ = { held: new Map(), m: new Map(), snap: new Set(), job: null, going: null, tok: Math.random().toString(36).slice(2, 8), bell: '', askAt: 0, lookAt: 0, due: new Map(), heal: new Map(), healing: false, hint: '', lost: new Map(), log: null, n: { bell: 0, jobs: 0 } };
   const hqId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6).padEnd(4, '0')}`;
   const hqOpen = (d) => !!d && (d.state === 'wait' || d.state === 'run');
@@ -2667,8 +2667,10 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     if (lease) {
       try {
         const a = await D.acquire({ holder, ttlMs: HQ_TTL });
-        if (!a || !a.acquired) {          // (tried again as it runs out; expiresAt: an RFC 3339 string)
-          const x = a && (typeof a.expiresAt === 'number' ? a.expiresAt : Date.parse(a.expiresAt)); (W || HQ).lost.set(id, Math.min(t0 + HQ_TTL, x > t0 ? x : t0 + 2000)); if (x > t0) later(hqKick, Math.min(HQ_TTL, x - t0) + 200);
+        if (!a || !a.acquired) {          // (expiresAt: an RFC 3339 string. 30 December 2026: not waited for: the holder lets go as soon as its claim is written, and a phone
+          // that has just sent a game is about to. Asked again after HQ_SOON, then after as long as the lease has been held: at most 5 times in one)
+          const x = a && (typeof a.expiresAt === 'number' ? a.expiresAt : Date.parse(a.expiresAt)), left = x > t0 ? Math.min(HQ_TTL, x - t0) : HQ_SOON, wait = Math.min(left, Math.max(HQ_SOON, HQ_TTL - left));
+          (W || HQ).lost.set(id, t0 + wait); if (x > t0) later(hqKick, wait + 200);
           return null;
         }
       }
@@ -3451,18 +3453,22 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
       if (!c) { S1.again = Date.now() + HO_AGAIN; if (user) S1.want = why; return; }
       if (open) { hqLog(open, S1.fail ? 'failed' : S1.quiet ? 'lost' : user ? 'fell' : 'not taken', S1.fail || ''); if (S1.took) hqRing(S1.rq); }     // (fault 4)
       h1Drop(S1, 'fell');
-      if (host === 'card' && h1Host(S1) === 'card') xRun('deeper', S1.level, { cmp: S1.cmp, ask: S1.ask, local: true, note: why });
+      if (host === 'card' && h1Host(S1) === 'card') xRun('deeper', S1.level, { cmp: S1.cmp, ask: S1.ask, local: true, note: why, noPc: why === H1_NOPC });
       else h1Call(S1, { ph: 'fell', name: S1.toName || 'the computer', why });
     } finally { S1.stepping = false; }
   }
   const h1Item = (S1) => S1 || h1Of(Q.cur && Q.cur.q) || h1Bad(Q.cur && Q.cur.q);
-  function h1ToHere(S0) { const S1 = h1Item(S0); if (!S1) return; S1.again = 0; return h1Here(S1, S1.fail || S1.quiet ? `Written on ${h1Dev()}: keep this screen open.` : 'Written here, as you asked: keep this screen open.', true); }
-  // Retry, after it failed there: the same again, as a new job
+  // no: Retry with no computer to take it (h1Retry)
+  function h1ToHere(S0, no) { const S1 = h1Item(S0); if (!S1) return; S1.again = 0; return h1Here(S1, no && h1Mob() && route('explain').why === 'no computer' ? H1_NOPC : S1.fail || S1.quiet ? `Written on ${h1Dev()}: keep this screen open.` : 'Written here, as you asked: keep this screen open.', true); }
+  // Retry, after it failed there: the same again, as a new job, to a computer that is ready. (30 December 2026) With none ready it is
+  // written here, and says so: the only computer, just failed at it, offers itself again after PX_VETO alone, and a job for nobody (any)
+  // waited that long. Such a job is made by "Queue it for a computer instead" only.
   function h1Retry(S0) {
     const S1 = S0 || h1Bad(Q.cur && Q.cur.q); let q = null; if (!S1) return false;
     try { q = S1.pos ? posQ({ id: S1.rq, one: S1.qid, ref: S1.id, title: S1.title, pos: S1.pos }) : S1.item ? xItemQ(S1.qid, S1.item, S1.item.opp) : questions().find((x) => x.id === S1.qid); } catch (e) { q = null; }          // (part C: whole, as it was asked)
     if (!q) return false;
-    return h1Send(q, S1.level, { cmp: S1.cmp, cmpB: S1.cmpB, view: S1.view, ask: S1.ask, said: S1.said, where: S1.where, replace: S1.replace, any: true, on: S1.on, rv: S1.rv, page: S1.page });
+    if (route('explain').to === 'here') { h1ToHere(S1, true); return true; }
+    return h1Send(q, S1.level, { cmp: S1.cmp, cmpB: S1.cmpB, view: S1.view, ask: S1.ask, said: S1.said, where: S1.where, replace: S1.replace, on: S1.on, rv: S1.rv, page: S1.page });
   }
   // "Queue it for a computer instead", over a run here for want of a computer: that run stops, nothing of it is kept
   function h1Queue() {
@@ -3572,7 +3578,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   function posOp(op, id) {
     const d = HQ.m.get(id); if (!isPos(d)) return;
     if (op === 'cancel') return h1Cancel(H1s.get(id) || h1Mk(d));
-    if (op === 'retry') return ibRetry(id);
+    if (op === 'retry') return route('explain').to === 'here' ? h1ToHere(h1Take(d), true) : ibRetry(id);
     if (op === 'here') return h1ToHere(h1Take(d));
   }
   // a job of any device's, followed here (it is about to be written here)
@@ -3658,7 +3664,9 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     const id = 's-' + rec, d = EJ.m.get(id), now = Date.now();
     if (EJ.mute.has(id)) return false;
     if (d && d.state === 'run') { if (d.took.dev === paMe()) return false; if (ejAlive(d)) { EJ.first.set(id, now); return true; } return !ejLate(d, H1_OFF); }          // (gone silent: another computer's first)
-    if (d && d.state === 'wait') return !ejLate(d);
+    // (30 December 2026) put back by this phone as the next game began, or sent to a computer that has gone since: nobody is there to take it,
+    // so it is scored here as soon as it can be. One that comes first still takes it
+    if (d && d.state === 'wait') return !(!route('score').dev && hoSure(null)) && !ejLate(d);
     const on = d && d.state === 'failed' ? null : route('score').dev; if (!on) return false;
     const j = ejMk('score', id, on, mk()); EJ.first.set(id, now); ejSee(j);
     // (written under the lease, as a claim is: a computer that has the game too, from its file, may be claiming it at this moment,
@@ -3717,7 +3725,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   const ejStale = () => { for (const d of [...EJ.m.values()]) if (d.what === 'score' && !EJ.run.has(d.id) && !(d.state === 'run' && d.took && ejAlive(d)) && PG.recHas(d.id.slice(2))) { EJ.hand.delete(d.id); ejDel(d.id); } };
   function ejKick() {
     if (!EJ.m.size || !ejFit()) return;
-    ejStale();
+    ejStale(); ejHand();
     const me = paMe(), now = Date.now(), J = [...EJ.m.values()].filter(hqOpen).sort(hqOrder), given = { score: new Set(), roll: new Set() };
     for (const j of J) if (j.state === 'run' && j.took && ejAlive(j)) given[j.what].add(j.took.dev);
     for (const id of EJ.hand) given[/^s-/.test(id) ? 'score' : 'roll'].add(me);
@@ -3735,9 +3743,10 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
       if (j.what === 'roll') ejRollRun(j);
       else { let d = null; try { d = JSON.parse(j.data); } catch (e) { d = null; } if (d && d.g) PG.scoreJob(j.id.slice(2), d); else { EJ.hand.delete(j.id); ejBad(j.id.slice(2), 'the game did not come with it'); } }
     }
-    // a game that is no longer in Progress's queue here, or has its record: not in hand any more
-    for (const id of [...EJ.hand]) if (/^s-/.test(id) && !EJ.run.has(id) && !PG._state.q.some((x) => x.job && 's-' + x.id === id)) EJ.hand.delete(id);
+    ejHand();
   }
+  // a game that is no longer in Progress's queue here (its claim refused, say), or has its record: not in hand any more
+  function ejHand() { for (const id of [...EJ.hand]) if (/^s-/.test(id) && !EJ.run.has(id) && !PG._state.q.some((x) => x.job && 's-' + x.id === id)) EJ.hand.delete(id); }
   // the second round's messages: the plays not rolled out that land within 0.08 of the rolled-out best; more: [{ post, e: [1- to 4-ply] }]
   function ejSecond(msgs, res, more) {
     if (!Array.isArray(more) || !msgs.every((m) => m.cmd === 'rollPlay')) return [];
@@ -4415,16 +4424,40 @@ Rules:
 - Answer with the lesson only.`;
   }
   // the document: written by this page (the newest state at once), and as the listener has it
-  function mqPut(d) {
+  // (30 December 2026) was: the document as it was read, for a change of a lesson that is there: only what changed is written, as a merge
+  // (doc.update), so that a phone's marks (opened, ans) and a computer's (hi, hiRun), made at the same moment, both stay. Whole (no
+  // was) where the lesson is made, and where the platform cannot merge
+  function mqPut(d, was) {
     MQ.doc = JSON.parse(JSON.stringify(d)); mqPaint(); paint();
-    const copy = JSON.parse(JSON.stringify(d));
-    MQ.chain = (MQ.chain || Promise.resolve()).then(() => Q.db.doc('qexp/_morning').set(copy)).catch((e) => { Q.err = 'Saving the morning quiz: ' + (e.code || e.message || e); });
+    const copy = JSON.parse(JSON.stringify(d)), p = was && mqDiff(was, copy); MQ.out = (MQ.out || 0) + 1;
+    MQ.chain = (MQ.chain || Promise.resolve()).then(() => { const D = Q.db.doc('qexp/_morning'); return p && typeof D.update === 'function' ? D.update(p).catch((e) => { if (!noDoc(e)) throw e; return D.set(copy); }) : D.set(copy); }).catch((e) => { Q.err = 'Saving the morning quiz: ' + (e.code || e.message || e); }).then(() => { MQ.out--; });
     return MQ.chain;
   }
+  // what b has otherwise than a, map by map; a field that is gone: null (a merge takes none away)
+  function mqDiff(a, b) {
+    const p = {}, map = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+    for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) { const x = a[k] == null ? null : a[k], y = b[k] == null ? null : b[k]; if (JSON.stringify(x) !== JSON.stringify(y)) p[k] = map(x) && map(y) ? mqDiff(x, y) : y; }
+    return p;
+  }
+  // The lesson as the store has it (x), with the marks of this page's newer copy that it lacks (one not written yet, or not
+  // written for good). What both have is the store's: another device's word may be the later one
+  function mqBoth(x, c) {
+    if (!x || !c || x.at !== c.at || x.state !== 'done' || c.state !== 'done' || (+c.upd || 0) <= (+x.upd || 0)) return x;
+    const d = JSON.parse(JSON.stringify(x)), k = JSON.parse(JSON.stringify(c));
+    for (const m of ['ans', 'right', 'hi', 'hiTry']) if (k[m]) d[m] = { ...k[m], ...(d[m] || {}) };
+    for (const m of ['opened', 'reviewed']) d[m] = d[m] || k[m] || 0;
+    if (!d.hiRun && k.hiRun && MH.run && k.hiRun.id === paMe()) d.hiRun = k.hiRun;
+    return d;
+  }
+  // the time of a change goes forward, whatever this device's clock says (hqUp's rule)
+  const mqUpd = (d) => Math.max(mqNow(), (+d.upd || 0) + 1);
   function mqFromDb(d) {
     const x = d && d.v === 1 && d.kind === 'morning' ? JSON.parse(JSON.stringify(d)) : null, c = MQ.doc;
     if (MQ.run && (!x || x.at !== MQ.run.at)) return;                                                  // this page's own, being written
-    if (x && c && x.at === c.at && (+x.upd || 0) < (+c.upd || 0)) return;                              // an older copy of the same one
+    if (x && c && x.at === c.at && (+x.upd || 0) < (+c.upd || 0)) {                                    // an older copy of the same one
+      if (!MQ.out && x.state === 'done' && c.state === 'done') { MQ.doc = mqBoth(x, c); mqPaint(); }       // (... or two devices' changes that crossed: the store has both)
+      return;
+    }
     MQ.doc = x;
     if (x && x.state === 'done' && MQ.open && !MQ.busy) mqMark(true); else mqPaint();
   }
@@ -4450,16 +4483,17 @@ Rules:
     return (MQ.marking = (async () => { while (MQ.want) { const w = MQ.want; MQ.want = null; await mqMark1(w.seen); } })().catch(() => {}).finally(() => { MQ.marking = null; }));
   }
   async function mqMark1(seen) {
+    await MQ.chain;
     const d0 = MQ.doc; if (!Q.db || !d0 || d0.state !== 'done') return mqPaint();
     let d = null; try { d = await paGet('_morning'); } catch (e) { d = JSON.parse(JSON.stringify(d0)); }
     if (!d || d.at !== d0.at || d.state !== 'done') return mqPaint();
-    if (MQ.doc && MQ.doc.at === d.at && (+MQ.doc.upd || 0) > (+d.upd || 0)) d = JSON.parse(JSON.stringify(MQ.doc));
+    const was = JSON.parse(JSON.stringify(d)); d = JSON.parse(JSON.stringify(mqBoth(d, MQ.doc)));
     const ans = { ...(d.ans || {}) }; let ch = false;
     if (seen && !d.opened) { d.opened = mqNow(); ch = true; }
     for (const id of mqPicked(d)) if (!ans[id] && mqDone(d, id)) { ans[id] = Date.parse(stOf(id).last); if (stOf(id).lastOk) d.right = { ...(d.right || {}), [id]: 1 }; ch = true; }          // (right: it rests longer, mqMem)
     d.ans = ans;
     if (!d.reviewed && d.opened && mqPicked(d).length && mqPicked(d).every((id) => ans[id])) { d.reviewed = mqNow(); ch = true; }
-    if (ch) { d.upd = mqNow(); await mqPut(d); } else mqPaint();
+    if (ch) { d.upd = mqUpd(d); await mqPut(d, was); } else mqPaint();
   }
   function mqAnswer(id) { const d = MQ.doc; if (TARGET === 'tile' && d && d.state === 'done' && mqPicked(d).includes(id) && !(d.ans && d.ans[id])) mqMark(false); }
   // One morning quiz made: the plan, "making", one Claude call, then "done" (or "failed" with the reason). prev: the
@@ -4712,16 +4746,16 @@ Rules:
   const mhFresh = (d) => { const r = d && d.hiRun; return !!(r && Date.now() - (+r.upd || 0) < MQ_HI_FRESH); };
   const mhOther = (d) => mhFresh(d) && (d.hiRun.id !== paMe() || !!d.hiRun.wait);     // another copy writes them, or was asked to
   const mhWant = (d) => !mhOff() && !verOld() && !MH.run && !MH.rq && !MH.going && !PA.run && Date.now() >= MH.wait && paLoaded() && d && d.state === 'done' && !mhOther(d) && mhList(d, false).need.length > 0;
-  // qexp/_morning changed for the Highs: read fresh (another device's answers), this page's newer copy kept, then fn(d)
-  // (false: nothing written); resolves to false when the morning quiz is no longer this one. One at a time.
+  // qexp/_morning changed for the Highs: read fresh (another device's answers), what this page's newer copy has more kept, then fn(d)
+  // (false: nothing written), and only what fn changed is written (mqPut); resolves to false when the morning quiz is no longer this one. One at a time.
   function mhPatch(at, fn) {
     return (MH.chain = (MH.chain || Promise.resolve()).then(async () => {
       await MQ.chain;
       let d = null; try { d = await paGet('_morning'); } catch (e) { d = MQ.doc ? JSON.parse(JSON.stringify(MQ.doc)) : null; }
-      if (MQ.doc && d && MQ.doc.at === d.at && (+MQ.doc.upd || 0) > (+d.upd || 0)) d = JSON.parse(JSON.stringify(MQ.doc));
+      const was = d && JSON.parse(JSON.stringify(d)); d = d && JSON.parse(JSON.stringify(mqBoth(d, MQ.doc)));
       if (!d || d.v !== 1 || d.kind !== 'morning' || d.at !== at || d.state !== 'done') return false;
       if (fn(d) === false) return false;
-      d.upd = mqNow(); await mqPut(d); return true;
+      d.upd = mqUpd(d); await mqPut(d, was); return true;
     }).catch(() => false));
   }
   const mhMark = (at, ids, v) => (ids.length ? mhPatch(at, (x) => { x.hi = { ...(x.hi || {}) }; for (const id of ids) x.hi[id] = v; }) : Promise.resolve(true));
@@ -4763,7 +4797,7 @@ Rules:
       // (o.over: the phone writes them after it stopped its request to a computer that failed or went silent: that
       // computer's mark gives way; a computer that took a request late never takes over this phone's)
       if (mhOther(x) && !(claim && r.rq === claim && (r.wait || r.id === myId || o.over))) return false;
-      x.hi = { ...(x.hi || {}) }; x.hiBy = String(me.name || ''); x.hiRun = { id: myId, name: String(me.name || ''), upd: Date.now(), ...(claim ? { rq: claim } : {}) };
+      x.hi = { ...(x.hi || {}) }; x.hiBy = String(me.name || ''); x.hiRun = { id: myId, name: String(me.name || ''), upd: Date.now(), rq: claim || null, wait: null };          // (rq, wait: null, not left out: a merge would leave a request's mark standing)
     });
     if (!ok || MH.run !== R) { if (MH.run === R) MH.run = null; return; }
     MH.beat = Date.now();
@@ -4805,7 +4839,7 @@ Rules:
         if (!mine && !miss.length) return false;
         x.hi = { ...(x.hi || {}) }; for (const id of mine ? Object.keys(R.hi) : miss) x.hi[id] = R.hi[id];
         mhWhy(x, R);
-        if (mine) delete x.hiRun;
+        if (mine) x.hiRun = null;
       });
       // (bg-anywhere) every result failed: px withdrawn (hoVeto: here; a taken request's at hoEnd, which also marks it done)
       const rs = Object.values(R.hi), got = { done: rs.filter((v) => v === 'done').length, failed: rs.filter((v) => v === 'failed').length, skip: rs.filter((v) => v === 'kept').length };
@@ -5231,6 +5265,7 @@ Rules:
     if (paOldHere()) return ibMsg('A newer version of BG Play is out: reload this page first');
     if (ibTwin(d)) { ibSee(d); ibMsg('It is in the queue again already'); return ibList(); }
     if (isPos(d) && !sure) return posGetF(d.ref).then((a) => { if (a.ok && !a.d) { ibSee(d); ibMsg('That position was deleted, with its explanations'); return ibList(); } return ibRetry(id, true); });
+    if (route('explain').to === 'here') return ibHere(id, true);          // (no computer to take it: opened, and written here)
     const un = ibUnsent(d);
     if (!h1Retry(H1s.get(id) || h1Mk(d))) return ibMsg('It could not be sent again: its position is no longer in the quiz');
     if (un) HQ.m.delete(id);                            // (it never reached the store: the new one stands for it)
@@ -5443,7 +5478,7 @@ Rules:
     return ok;
   }
   // ---- Write it here, from the list, on whatever device: the decision opened, then the job taken back and written
-  async function ibHere(id) {
+  async function ibHere(id, no) {          // (no: Retry with no computer to take it)
     const d = HQ.m.get(id); if (!d || IB.going) return;
     const claude = await Promise.resolve().then(() => window.claude && window.claude.use && window.claude.use('sample')).then((x) => !!x, () => false);
     if (!claude) return ibMsg('It can\'t be written here: Claude can\'t be reached from this device');
@@ -5457,7 +5492,7 @@ Rules:
     if (IB.toast && !IB.toast.ids.length) ibHide();
     if (!still()) return;
     if (!h1Host(S1)) return ibMsg('It can\'t be written here now: the engine did not get ready');
-    return h1ToHere(S1);
+    return h1ToHere(S1, no);
   }
   // ---- #x-<job id>, a notification's link
   // (25 December 2026) First the reader (ibLinkFirst): the text, the board with the play marked and the Return bar from two reads,
@@ -5561,7 +5596,7 @@ Rules:
     const doc = { v: 2, state: 'done', at: new Date().toISOString(), tile: 'bgplay-link', level: 'link', kind: C.q.k === 'M' ? 'checker' : 'cube', total: Math.round(L.t.text / 100) / 10, steps: [], link: { ...L.t, cold: L.cold ? 1 : 0, how: isPos(L.d) ? 'position' : ibIsCard(L.d) ? 'quiz' : 'review' }, device: String(navigator.userAgent || '').slice(0, 160), cores: navigator.hardwareConcurrency || 0 };
     Promise.resolve().then(() => Q.db.doc(`timing/${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`).set(doc)).catch(() => {});
   }
-  function ibUnhash() { if (/^#x-/.test(location.hash)) try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { try { location.hash = ''; } catch (e2) { /* keep it */ } } }
+  const ibUnhash = () => hashOff(/^#x-/);
   async function ibLink(id, again) {
     if (TARGET !== 'tile' || IB.x === id) return;
     const d0 = HQ.m.get(id); if (!again && !(d0 && ibEnded(d0) && ibLinkCan(d0))) return void ibLinkFirst(id, Q.db || (window.claude && window.claude.use ? window.claude.use('db') : null));          // (everything here already: the full page at once)
@@ -5788,7 +5823,7 @@ Rules:
     paOpen, paInput, paClose, paStart, paStop, paEndOpen, paEndSave, paEndSkip, paEndClose, paEndHere, tick, devs, paRqShow, paRqHide, paRqWait, paRqCancel, paRqStop, paRqLost, paRqHere, _paRqState: () => paRqState(), _paWhy: () => paWhy(), _paTyped: (v) => { if (PA.end) PA.end.typed = v; }, _PA: PA, _HO: HO, _paCal: paCal, _paTodo: paTodo, _paOld: () => paOld(), _paTen: () => paTen(), paCopy10, _paSend: (ids, o, on) => { const m = new Map(questions().map((q) => [q.id, q])); return paSend(ids.map((id) => m.get(id)).filter(Boolean), o, on); }, _xHigh: xHigh,
     realGame, reviewGame, odOpen, odClose, odFind, odUse, odOff, odRecent, explain, xCancel, xRetry, xLevel, xCopy, xFold, xAsk, xAskOpen, _askDraft: xAskDraft, xQuizPlay, xSwitch, _xQp: () => xQp(Q.cur), _xid: (id, cmp) => xid({ id }, cmp), _xView: () => (Q.cur && Q.cur.q ? xViewOf(Q.cur) : null), _boardOf: boardOf, xSheetCopy, xSheetSelect, xSheetClose, keepFromReview, keptForReview,
     _stampLines: stampLines, _stampHtml: stampHtml, _stampEngine: stampEngine, _xStamp: xStamp,     // (2026-12-02) tests/regen
-    mqOpen, mqClose, mqHere, mqStart, mqLeave, _MQ: MQ, _mqQs: (v) => { MQ.qsOpen = !!v; }, _mqMd: (d) => mqMd(d), _mqCheck: (P, f) => mqCheck(P, f), _mqShort: (P) => mqShort(P), _mqTake: (P, ask, bad, n) => mqTake(P, ask, bad, n), _mqMem: (d) => mqMem(d), _mqPlan: mqPlan, _mqPack: () => mqPack(mqPlan([]), []), _mqTheme: mqTheme, _mqWindow: mqWindow, _mqNext: mqNext, _mqDue: mqDue, _mqState: () => mqState(), _mqPrompt: (p) => mqPrompt(p),
+    mqOpen, mqClose, mqHere, mqStart, mqLeave, _MQ: MQ, _mqQs: (v) => { MQ.qsOpen = !!v; }, _mqMd: (d) => mqMd(d), _mqCheck: (P, f) => mqCheck(P, f), _mqShort: (P) => mqShort(P), _mqTake: (P, ask, bad, n) => mqTake(P, ask, bad, n), _mqMem: (d) => mqMem(d), _mqPlan: mqPlan, _mqPack: () => mqPack(mqPlan([]), []), _mqTheme: mqTheme, _mqWindow: mqWindow, _mqNext: mqNext, _mqDue: mqDue, _mqState: () => mqState(), _mqMark: (seen) => mqMark(seen), _mhPatch: (at, fn) => mhPatch(at, fn), _mqPrompt: (p) => mqPrompt(p),
     ibOpen, ibClose, ibAll, ibGo: (id) => ibGo(id), ibCancel, ibRetry: (id) => ibRetry(id), ibHere, ibDismiss: (id) => ibDismiss(id), ibBack: ibReturn, ibFrame, ibLeave, ibToastGo, ibShut, ibLink, ibLinkFirst, _read: ibLinkRead, _reader: ibReader, ibFullGo, ibKey, ibBtn, ibHook, rvClosed: ibRvClosed, _IB: IB,      // (the inbox, 24 December 2026)
     pxVeto, _pxVeto: () => pxVetoOf(), busy: bqBusy,      // (the hand-off module: progress.js dvIdle and dvQuiet)
         // (bg-anywhere, 12 December 2026: app.js rvClaude, and tests)

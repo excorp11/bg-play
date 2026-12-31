@@ -62,12 +62,22 @@ const DEF = { type: 'cash', jacoby: true, beavers: true, length: 7, ply: 3, show
 const S = { set: { ...DEF }, sess: null, match: null, game: null, pf: null, saved: [], removed: [], kept: [], ui: { view: null, anim: null, menu: null, botOpen: false, toastT: 0 } };
 const KEY = 'bgplay-v1';
 const REMOVED_DAYS = 30;     // (S4, item 2) games removed from Full reviews: kept by id this long, so the database's copy can't bring one back
+// SAVED: what this window last read or wrote there. A position's link opens BG Play in a window of its own, over the game as it was kept at that
+// moment; while it is read there, the game may go on in the window it was played in. So when that page closes, what another window has kept since is
+// taken (30 December 2026), before anything here goes on with the older one and is written over it.
+let SAVED = null;
+function loadNewer() {
+  let t = null; try { t = localStorage.getItem(KEY); } catch (e) { return; }
+  if (!t || t === SAVED || busy || (window.BQ && BQ.on)) return;
+  driveToken++; S.pf = null; S.ui.view = null; load();
+}
 function save() {
   try {
     const G0 = window.BQ && BQ.on ? BQ.realGame() : S.game;     // the Blunder Quiz borrows the board: its game isn't kept
     const keep = (g) => (g ? { ...g, decisions: g.decisions.map(stripDec), takeDec: g.takeDec && stripDec(g.takeDec) } : null), F = S.pf;
     // (Play From Position) its game in a slot of its own (pf); game stays the cash game's or the match's that waits under it
-    localStorage.setItem(KEY, JSON.stringify({ set: S.set, sess: S.sess, match: S.match, game: keep(F && F.on ? F.real : G0), ...(F ? { pf: { on: !!F.on, g: keep(F.on ? G0 : F.g) } } : {}), saved: S.saved, removed: S.removed, ...(S.kept.length ? { kept: S.kept } : {}) }));
+    const t = JSON.stringify({ set: S.set, sess: S.sess, match: S.match, game: keep(F && F.on ? F.real : G0), ...(F ? { pf: { on: !!F.on, g: keep(F.on ? G0 : F.g) } } : {}), saved: S.saved, removed: S.removed, ...(S.kept.length ? { kept: S.kept } : {}) });
+    localStorage.setItem(KEY, t); SAVED = t;
   } catch (e) { saveFailed(e); }      // storage full or blocked: the game still runs, and the user is told once
   try { holdTick(); } catch (e) { /* (G1) checked again within half a second */ }
 }
@@ -80,7 +90,7 @@ function saveFailed() {
 const stripDec = (d) => { const { _p, ...rest } = d; return rest; };
 function load() {
   try {
-    const x = JSON.parse(localStorage.getItem(KEY) || 'null'); if (!x) return;
+    const t = localStorage.getItem(KEY), x = JSON.parse(t || 'null'); SAVED = t; if (!x) return;
     S.set = { ...DEF, ...(x.set || {}) }; S.sess = x.sess || null; S.match = x.match || null; S.game = x.game || null; S.saved = x.saved || []; S.kept = (x.kept || []).filter((e) => e && e.id && e.doc); S.removed = (x.removed || []).filter((r) => r && r.id && Date.now() - (r.at || 0) < REMOVED_DAYS * 864e5);
     if (x.pf && x.pf.g && x.pf.g.pfp) { S.pf = { on: !!x.pf.on, g: x.pf.g, real: null }; if (S.pf.on) { S.pf.real = S.game; S.game = S.pf.g; } }
   } catch (e) { /* unreadable: start fresh */ }
@@ -256,7 +266,7 @@ const ENG = { pool: null, state: 'loading', msg: 'Loading the engine…', weight
 // with ENG.pool (what Progress needs; on a device that never holds the pool stays up under a review page). A review page
 // is in front: rvFront() (what the screens need: the game underneath doesn't move and the start buttons stay off).
 const rvFront = () => { const f = $('rvFrame'); return !!(f && !f.classList.contains('qx')); };
-const engFree = () => ENG.state === 'ready' && !rvFront();
+const engFree = () => ENG.state === 'ready' && !rvFront() && !LINK.on;          // (LINK: a position's link is being opened)
 async function loadEngine() {
   try {
     ENG.manifest = await (await fetch('manifest.json')).json();
@@ -2160,11 +2170,76 @@ async function openReview(src, at) {
 // (owner only), one document each, its id made from the XGID; the list shows the last POS_N.
 const POS_N = 50, POS_MAX = 200000;       // (the database takes 256 KiB a document: the oldest answers go first)
 // start (Play From Position): the setup screen at once, {} a new position, else that one; in the offline app that screen is all there is.
-function openPositions(start) {
+// link (30 December 2026): a position from a link (posLink): set up and ranked at once
+function openPositions(start, link) {
   if (TARGET !== 'tile' && !start) return;
   if (rvBlock(false) || RVJOB) return toast('One moment: an analysis is being written on this device', 3000);
   if (!ENG.weights) return toast(ENG.state === 'error' ? 'The engine is not running: tap Retry first' : 'The engine is still loading: try again in a moment');
-  return showReview([], start ? 'Play from position' : 'Analyze a position', null, undefined, null, null, false, { pos: { ...(TARGET === 'tile' ? posHost() : { only: true }), play: pfPlay, ...(start ? { start, from: pfFrom() } : {}) } });
+  return showReview([], start ? 'Play from position' : 'Analyze a position', null, undefined, null, null, false, { pos: { ...(TARGET === 'tile' ? posHost() : { only: true }), play: pfPlay, ...(link ? { link } : {}), ...(start ? { start, from: pfFrom() } : {}) } });
+}
+// ---- shared/poslink.js: a position in a link to BG Play. Change it in shared/poslink.js only, then: python3 tools/build.py --write
+// claude.ai hands a page only a plain #name (letters, digits, hyphens), and nothing here rests on capitals: lower case and digits alone.
+//   BG Play's address, then #p- and 39 signs, each at its place:
+//   1-26  the board as the side on roll sees it: 0 the other side's bar, 1 to 24 the points, 25 its own bar. 0 none; a to o: 1 to 15
+//         checkers of the side on roll; 1 to 9, then p to u: 1 to 15 of the other side
+//   27    the cube: 0 for 1, 1 for 2, 2 for 4 ...       28  its owner: 0 in the middle, 1 the side on roll, 2 the other side
+//   29    the side on roll sits 0 at the bottom of the screen, 1 at the top (you are always at the bottom)
+//   30-31 the roll, the higher die first; 00: none, a cube decision
+//   32-35 the score, two digits each: the side on roll, the other side       36-37 the match's length, 00 for money
+//   38    in money 1 for the Jacoby rule and 2 for beavers, added up; in a match 1 for the Crawford game
+//   39    the check sign (ISO 7064, MOD 37,36): one sign mistyped is always found; a link cut short lacks its place
+// make(st) -> '#p-...', or '' for what BG Play can't analyze. read(text) -> st, or null for anything make did not write.
+// st, as BG Play's setup screen takes it: { board: 26 numbers, + the side on roll's, [25] and [0] the two bars; cube: { value, owner };
+// dice: [high, low] or null; game: { type: 'money', jacoby, beaver } or { type: 'match', len, me, opp, crawford }; flip }
+const POSLINK = (() => {
+  const SIGNS = '0123456789abcdefghijklmnopqrstuvwxyz', MEN = '0abcdefghijklmno123456789pqrstu', RE = /^#?p-([0-9a-z]{39})$/i;
+  function check(t) { let p = 36; for (const c of t) { p = (p + SIGNS.indexOf(c)) % 36 || 36; p = (p * 2) % 37; } return SIGNS[(37 - p) % 36]; }
+  const whole = (n, a, b) => Number.isInteger(n) && n >= a && n <= b;
+  // a position BG Play's engine takes: the checkers, the cube, the dice, a score at most 25 points from the end
+  function fits(st) {
+    const b = st.board, q = st.cube, g = st.game, d = st.dice; if (!Array.isArray(b) || b.length !== 26 || !b.every((n) => whole(n, -15, 15)) || b[0] < 0 || b[25] < 0) return false;
+    let me = b[25], op = b[0]; for (let p = 1; p <= 24; p++) if (b[p] > 0) me += b[p]; else op -= b[p];
+    if (!whole(me, 1, 15) || !whole(op, 1, 15) || !whole(Math.log2(q.value), 0, 9) || !whole(q.owner, 0, 2) || (d && !(whole(d[0], 1, 6) && whole(d[1], 1, 6)))) return false;
+    return g.type === 'money' || (g.type === 'match' && whole(g.len, 1, 99) && [g.me, g.opp].every((s) => whole(s, Math.max(0, g.len - 25), g.len - 1)));
+  }
+  function make(st) {
+    if (!fits(st)) return '';
+    const g = st.game, m = g.type === 'match', two = (n) => String(n).padStart(2, '0'), d = st.dice;
+    const t = st.board.map((n, p) => MEN[n > 0 && p ? n : n ? 15 + Math.abs(n) : 0]).join('') + Math.log2(st.cube.value) + st.cube.owner + (st.flip ? 1 : 0)
+      + (d ? `${Math.max(d[0], d[1])}${Math.min(d[0], d[1])}` : '00') + (m ? two(g.me) + two(g.opp) + two(g.len) : '000000') + (m ? (g.crawford ? 1 : 0) : (g.jacoby ? 1 : 0) + (g.beaver ? 2 : 0));
+    return `#p-${t}${check(t)}`;
+  }
+  function read(text) {
+    const x = RE.exec(String(text)); if (!x) return null; const s = x[1].toLowerCase(), t = s.slice(0, 38), n = (a, b) => Number(t.slice(a, b)), len = n(35, 37);
+    const board = [...t.slice(0, 26)].map((c, p) => { const i = MEN.indexOf(c); return i < 16 ? i : p ? 15 - i : i - 15; });
+    const st = { board, cube: { value: 2 ** n(26, 27), owner: n(27, 28) }, dice: t.slice(29, 31) === '00' ? null : [n(29, 30), n(30, 31)],
+      game: len ? { type: 'match', len, me: n(31, 33), opp: n(33, 35), crawford: n(37, 38) === 1 } : { type: 'money', jacoby: !!(n(37, 38) & 1), beaver: !!(n(37, 38) & 2) }, flip: t[28] === '1' };
+    return check(t) === s[38] && make(st) === `#p-${s}` ? st : null;          // (written again it must be the same link: no other sign at any place)
+  }
+  return { make, read };
+})();
+// ---- end of shared/poslink.js
+// ---- (30 December 2026) A link that holds a position, #p-...: the Opening Trainer's "Analyze in BG Play". "Analyze a position" opens with it, ranked
+// as after Analyze: no rollout and no call to Claude until a button is tapped. It waits for what that screen needs, the engine's file and the opening
+// book, and for nothing of the database. The game stands still from the start of the link on (LINK.on: engFree) and waits under the page, as it
+// always does there. LINK.n: the newest link; book: settled once the book is in, or can't be had.
+const LINK = { n: 0, on: false, book: null }, isPosLink = () => TARGET === 'tile' && /^#p-/i.test(location.hash);
+// the name off the address once it has done its work: the same link works again
+function hashOff(re) { if (re.test(location.hash)) try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { try { location.hash = ''; } catch (e2) { /* keep it */ } } }
+async function posLink() {
+  const st = POSLINK.read(location.hash), my = ++LINK.n, off = () => { LINK.on = false; hashOff(/^#p-/i); }; let book = false, seen = 0;
+  if (!st) { off(); toast('The position in that link can\'t be read: BG Play is open as usual', 8000); return drive(); }
+  LINK.on = true; toast('Opening the position…', 120000); rvSrc().catch(() => { /* said when the page is opened */ }); Promise.resolve(LINK.book).then(() => { book = true; });
+  while (my === LINK.n && !(ENG.weights && (book || Date.now() - (seen = seen || Date.now()) > 3000))) {
+    if (ENG.state === 'error' && !ENG.weights) { LINK.on = false; return toast('The engine did not load: tap Retry, and the position opens', 8000); }      // (Retry loads the page anew: the link is still in its address)
+    await sleep(50);
+  }
+  if (my !== LINK.n) return;
+  off(); const f = $('rvFrame'), p = f && !f.classList.contains('qx') ? window.BGP_RV : null; if (window.BQ && BQ.ibClose) BQ.ibClose();
+  if (p && !p.pos) return toast('A review is open: close it first, then open the link again', 6000);
+  if (p && (!p.pos.page || p.pos.page.at().run)) return toast('Something is being worked out or written here: open the link again when it is done', 6000);
+  if (p) p.pos.page.go({ link: st }); else await openPositions(null, st);
+  if ($('rvFrame') && window.BGP_RV && BGP_RV.pos) $('toast').classList.remove('show'); else drive();
 }
 // A position's document is written by several devices (the phone keeps a ranking, a computer the High it was sent), so a
 // change is one update with only the fields that changed: the store merges it, and refuses it when the document is gone (a
@@ -2251,7 +2326,7 @@ function posHost() {
       go();
       return () => { off = true; try { if (stop) stop(); } catch (e) { /* gone */ } };
     },
-    get: async (id) => { if (!CAP.db) return null; return posAns((await posRaw(id)).d); },
+    get: async (id) => { if (!CAP.db && CAP.wait) await Promise.race([CAP.wait, sleep(8000)]); if (!CAP.db) return null; return posAns((await posRaw(id)).d); },
     put: (id, f, ans, base) => posWrite(id, f, ans, base),
     del: (id) => (CAP.db ? posThen(id, () => CAP.db.doc(`pos/${id}`).delete().then(() => { if (jobs) BQ.posGone(id); return true; }, () => false)) : Promise.resolve(false)),
     // (the second half, 24 December 2026) the queue (quiz.js, "positions in the queue"): send(ask, any) -> 'sent', or why it is written here;
@@ -2621,7 +2696,7 @@ async function showReview(items, title, at, opp, qx, recs, bg, open) {
 }
 // The user's page closes. After "Play from here" the game begins under it (what it covered in the list of explanations is let go)
 async function pfClosed() {
-  const st = PF.next, rv = window.BGP_RV; PF.next = null;
+  const st = PF.next, rv = window.BGP_RV; PF.next = null; if (rv && rv.pos && rv.pos.link) loadNewer();
   if (st) { await pfStill(); if (window.BQ && BQ.ibLeave) BQ.ibLeave(); if (window.PG && PG.close) try { PG.close(); } catch (e) { /* not open */ } closeMenu(); pfPut(st, true); }
   closeReview(); if (window.BQ && BQ.rvClosed) BQ.rvClosed(!!st, rv); if (st) renderAll();
 }
@@ -2826,7 +2901,7 @@ async function saveForAnalysis() {
   else { e.status = 'local'; save(); prepareBundle(); toast('Saved for Claude\'s full review: it goes with your next Send to the tile.', 3500); }
 }
 // Tile: write the game to the page's database, then start the scheduled analysis. Offline or no database: queue it.
-let CAP = { db: null, mcp: null, dl: null };
+let CAP = { db: null, mcp: null, dl: null, wait: null };          // (wait: settled once the database is there, or can't be had)
 async function sendOne(e, note = '') {
   if (TARGET !== 'tile') return;
   if (!navigator.onLine || !CAP.db) { e.status = 'queued'; save(); renderAll(); if (S.ui.menu) renderMenu(); if (note !== null) toast((navigator.onLine ? 'Saved; it will be sent when the tile can reach Claude' : 'Saved; it will be sent when you\'re online') + note); return; }
@@ -3155,7 +3230,7 @@ function boot() {
   window.addEventListener('offline', () => renderAll());
   renderAll(); startSee('screen');
   const lk = linkId(), first = lk && dbP ? BQ.ibLinkFirst(lk, dbP.then((x) => (CAP.db = x))) : null, then = (f) => (first ? first.then(f) : f());
-  loadBook(); then(loadEngine); setupPwa();
+  LINK.book = loadBook(); then(loadEngine); setupPwa();
   setInterval(holdTick, 500);                       // (S4, G1) the hold of Progress's work during a game
   document.addEventListener('paste', (ev) => {      // a paste anywhere (Ctrl+V on a computer, or into a box)
     const t = ev.clipboardData && ev.clipboardData.getData('text');
@@ -3163,8 +3238,9 @@ function boot() {
     if (t && /BGPLAY-(GAMES|BOOK) /.test(t)) { ev.preventDefault(); importText(t); }
     else if (box && t) { ev.preventDefault(); pasteMsg(notOurs()); }
   });
-  // #paste: the paste screen (from the offline app); #quiz: straight into the Blunder Quiz; #x-<job id>: one explanation (claude.ai passes only a plain #name: letters, digits, hyphens)
-  const route = () => { if (TARGET === 'tile' && location.hash === '#paste' && S.ui.menu !== 'paste') openPaste('games'); else if (TARGET === 'tile' && location.hash === '#quiz' && window.BQ && !BQ.on) BQ.open(); else if (linkId()) BQ.ibLink(linkId()); };
+  // #paste: the paste screen (from the offline app); #quiz: straight into the Blunder Quiz; #x-<job id>: one explanation; #p-<39 signs>: a position (posLink) (claude.ai passes only a plain #name: letters, digits, hyphens)
+  const route = () => { if (TARGET === 'tile' && location.hash === '#paste' && S.ui.menu !== 'paste') openPaste('games'); else if (TARGET === 'tile' && location.hash === '#quiz' && window.BQ && !BQ.on) BQ.open(); else if (linkId()) BQ.ibLink(linkId()); else if (isPosLink()) posLink(); };
+  if (dbP) CAP.wait = dbP.then(() => {}, () => {});
   window.addEventListener('hashchange', route); route();
   if (TARGET === 'pwa' && toSend()) prepareBundle();
   if (TARGET === 'tile' && window.claude && typeof window.claude.use === 'function') {

@@ -605,7 +605,7 @@ function openMenu() {
     ${P ? `<h4>Checker colours</h4>
     <div class="field"><span><span class="chip" style="background:${P.dark.fill};border:1.5px solid ${edgeOf(hexRgb(P.dark.fill))}"></span> ${esc(P.dark.name)} &nbsp;<span class="chip" style="background:${P.light.fill};border:1.5px solid ${edgeOf(hexRgb(P.light.fill))}"></span> ${esc(P.light.name)} <span class="muted">${P.board ? 'and the board (from the photo)' : '(from the photo)'}</span></span><button onclick="resetColours()">Use my own</button></div>` : ''}
     <h4>Share</h4>
-    <div class="row"><button onclick="openExport()">Export (email the results and XGID)</button></div>
+    <div class="row"><button onclick="openExport()">Export (copy the results and XGID)</button></div>
     </section><section>
     <h4>Position</h4>
     <input type="text" id="xgidBox" value="${toXgid()}" onfocus="this.select()">
@@ -673,6 +673,7 @@ class Pool {
       delete this.cbs[m.id]; if (w.job === m.id) w.job = 0;
       // (S4, item 8b) a worker whose start failed is never idle: it is dropped, so it must hold no job
       const bootFailed = m.id === w.bootId && !m.ok; if (m.id === w.bootId) w.bootId = 0;
+      if (w.stale && !bootFailed) { w.stale = false; this.direct(w, { cmd: 'reset' }); if (cb) cb.res(m); return; }          // (fresh, below)
       if (!bootFailed && !this.idle.includes(w)) this.idle.push(w);
       this.pump(); if (cb) cb.res(m);
     };
@@ -722,6 +723,9 @@ class Pool {
     return new Promise((res) => { this.queue.push([msg, res, onProgress]); this.pump(); });
   }
   all(msg) { return Promise.all(this.workers.map((w) => this.direct(w, Object.assign({}, msg)))); }
+  // What every copy remembers of its evaluations emptied, as an analysis begins: the free ones now, one that still has a job (the background
+  // pass's, for the position before) as soon as it has done it, before it takes another
+  fresh() { this.workers.forEach((w) => { w.stale = !this.idle.includes(w); }); return Promise.all(this.idle.slice().map((w) => this.direct(w, { cmd: 'reset' }))); }
   pump() {
     while (this.idle.length && this.queue.length) {
       const w = this.idle.shift(), [msg, res, onProgress] = this.queue.shift();
@@ -937,13 +941,13 @@ let gen = 0;
 // (level 'rank'), written once: when the ranking ends, or with state 'left' when the player moves on before (a new
 // Analyze, the setup screen, an import, leaving the page). Never awaited. The analyzer's own pages only, not BG Play's.
 let RANK = null;
-// (K40) A checker play's record waits for the background pass (bgDeepen) and carries it as bg: {n plays taken to 3-ply,
-// secs of engine time, end 'done' or 'stopped'}; null where there was none (a cube decision, the book, a ranking left).
+// (K40) A checker play's record waits for the background pass (bgDeepen) and carries it as bg: {n plays taken to 3-ply, secs of
+// engine time; n4, secs4: the same at 4-ply; end 'done' or 'stopped'}; null where there was none (a cube decision, the book, a ranking left).
 function rankLog(state) {
   const r = RANK; RANK = null; if (!r) return;
   if (r.end != null) state = 'done';                  // the ranking ended; only its background pass was cut short
   const res = S.res && S.res.run === r.gen ? S.res : null, t = (res && res.t) || [], s = (ms) => (ms == null ? null : Math.round((ms + r.off) / 100) / 10);
-  const bg = r.bg ? { n: r.bg.n, secs: Math.round(r.bg.ms / 100) / 10, end: r.bg.end || 'stopped' } : null;
+  const bg = r.bg ? { n: r.bg.n, secs: Math.round(r.bg.ms / 100) / 10, n4: r.bg.n4, secs4: Math.round(r.bg.ms4 / 100) / 10, end: r.bg.end || 'stopped' } : null;
   if (!/^analyzer/.test(timingTile())) return;
   try {
     timingDb({ v: 1, level: 'rank', state, kind: r.kind, tile: timingTile(), at: new Date().toISOString(), xgid: r.xgid, workers: r.workers, plays: res && res.plays ? res.plays.length : null,
@@ -952,59 +956,102 @@ function rankLog(state) {
   } catch (e) { /* never in the way of the ranking */ }
 }
 function rankDone(my, t0, wait) { if (POS) POS.fin = posFinish(my); if (RANK && RANK.gen === my && S.res) { RANK.end = performance.now() - t0; if (!wait) rankLog('done'); } }
-// (K40, the user's idea of 17 December 2026) After the ranking, the engine takes every listed play that has no 3-ply value
-// to 3-ply in the background, one job at a time (the selected play first, then by its last value), updating the list as
-// it goes. Never in the way: it waits while an explanation is open or anything else has the engine, stops for a
-// rollout, a new Analyze or the setup screen (bgHalt lets its one job finish instead of restarting the engine), and the
-// selected row stays on its play. BG Play's review page and hidden quiz pages run it too. (29 December 2026) After a rollout
-// it goes on (bgOn): a rollout used to end it, and Claude was told other levels for the plays it had not reached than after a
-// Medium or High that rolls out by itself.
+// The background pass. (K40, the user's idea of 17 December 2026) After the ranking the engine goes on with the plays the ranking cut:
+// first every listed play without a 3-ply value to 3-ply (the selected one first, then by its last value), then (30 December 2026, the
+// user: "any move within .1 of my move, and all moves better than it, to 4-ply") every play whose 3-ply cost is at most BG_NEAR, or my
+// play's cost and BG_NEAR more, to 4-ply, the closest first (bgTodo). Several jobs at a time, on free engine copies only, so that no job
+// of the pass ever stands in the queue before another's; the 4-ply part leaves some copies free (bgSpare).
+// Never in the way: it waits while an explanation is open or anything else has the engine, and the 4-ply part starts only once the
+// position has stood for BG_STAND with its ranking up, so that a run of swipes never meets it. A new Analyze, a rollout and the setup
+// screen stop it (bgHalt) and do not wait for its jobs: those end on their copies, their results are dropped, and the engine is not
+// restarted for them (bgOnly; Pool.fresh). The selected row stays on its play. BG Play's review page and hidden quiz pages run it too.
+// (29 December 2026) After a rollout it goes on (bgOn), so that Claude is told the same levels whoever asked for the rollout.
+// What it adds is marked on the play (p.bg: the first level that is the pass's, 3 or 4): the plays to roll out are chosen without it
+// (mainAt), so that a Medium or High rolls out the same plays however far the pass came.
 // (Hand-off chat 4, the user's decision of 18 December 2026: "pass the 3-ply results") Every prompt built from the ranking
 // waits for the pass to end (bgWait: Explain, and so Medium, High, Ask and the deep pass, which build on its prompt; BG
 // Play's hidden quiz pages in rvQx), so Claude is told the same rows each time. At most BG_CAP ms: then the pass is
 // halted and the rows stay as they are (the explanation's timing record says bgCut). While waited for, the pass runs
-// with the explanation open (BG.want).
-const BG = { run: null, job: null, pool: null, want: false };
-const BG_CAP = 3000;
+// with the explanation open (BG.want), and starts no 4-ply job that would not be done in time. A chat has no such limit
+// (bridge/bridge.py sets BG_CAP): nobody waits there, and its computer is slow.
+const BG = { run: null, want: false, until: 0 };
+let BG_CAP = 3000, BG_STAND = 1000;
+const BG_NEAR = 0.10, BG_DRAW = 60;
+// BG Play's review page (its own script sets these): mine(), the board after the play made in the game; picked(), a row of the list was tapped
+const BG_HOST = { mine: null, picked: null };
 const bgSleep = (ms) => new Promise((res) => setTimeout(res, ms));
-async function bgHalt() { if (BG.run) BG.run.stop = true; if (BG.job && BG.pool === pool) await Promise.race([BG.job, bgSleep(5000)]); }
-// the engine busy with anything but the background pass's one job (that job is let finish, not restarted for)
-const bgOnly = () => !!(BG.job && pool && BG.pool === pool && !pool.queue.length && pool.idle.length >= pool.workers.length - 1);
+function bgHalt() { if (BG.run) BG.run.stop = true; }
+// How many engine copies its 4-ply part leaves free for what the player does next: half (one copy alone: it runs only while an explanation waits
+// for it). A job is 0.8 s on a phone, 3 s at worst, and cannot be stopped: with all six copies taken the next position's first list would come up to
+// 1.6 s later, with half of them 0.02 s; the pass takes as long for most positions (docs/tests/2026-12-31-more-plays-at-4-ply.md)
+const bgSpare = (n) => Math.ceil(n / 2);
+// the engine busy with the pass's jobs alone (pool.bg counts them): nothing to restart it for
+const bgOnly = () => !!(pool && pool.bg && !pool.queue.length && pool.workers.length - pool.idle.length <= pool.bg);
 const bgRolls = () => !!(S.res && S.res.rollout && !S.res.rollout.done);          // (a rollout under way)
-const bgFree = () => engineState === 'ready' && pool && !pool.busy() && (!S.explain || BG.want) && S.mode === 'results' && !bgRolls();
+const bgFree = () => engineState === 'ready' && pool && (!pool.busy() || bgOnly()) && (!S.explain || BG.want) && S.mode === 'results' && !bgRolls();
+// What is left to do: { ply, plays }, in order. Costs at 3-ply against the ranking's best play; my play: the one made in the game (BG
+// Play's review), else the selected one, its cost the larger of its 3- and 4-ply cost.
+function bgTodo(r) {
+  const row = ranked()[S.sel], low = r.plays.filter((p) => p.e3 == null), v = (p) => (p.e2 != null ? p.e2 : p.e1), on = (p) => !!row && p === row.ref;
+  if (low.length) return { ply: 3, plays: low.sort((a, b) => on(b) - on(a) || v(b) - v(a)) };
+  const top = rankedBare()[0].ref, b = BG_HOST.mine ? BG_HOST.mine() : null, me = (b && r.plays.find((p) => sameB(p.b, b))) || (row && row.ref) || top;
+  const cost = (p) => top.e3 - p.e3, mine = Math.max(cost(me), me.e4 != null && top.e4 != null ? top.e4 - me.e4 : 0), lim = Math.max(BG_NEAR, mine + BG_NEAR) + 1e-9;
+  return { ply: 4, plays: r.plays.filter((p) => p.e4 == null && cost(p) <= lim).sort((a, b2) => cost(a) - cost(b2)) };
+}
 async function bgDeepen(my, board, g) {
-  const R = RANK && RANK.gen === my ? RANK : null, st = { n: 0, ms: 0, end: '' }, run = { my, stop: false };
+  const R = RANK && RANK.gen === my ? RANK : null, st = { n: 0, ms: 0, n4: 0, ms4: 0, end: '' }, run = { my, stop: false, low: true, over: false, wake: () => {} };          // low: at its 3-ply part; over: nothing more in the time an explanation gives it
   if (R) R.bg = st;
   if (BG.run) BG.run.stop = true;
   BG.run = run;
+  const t0 = performance.now(), res = S.res, on = new Set(), got = []; let going = 0, bad = false, drawn = 0;          // on: the plays being worked on; got: answers not in the list yet
+  const live = () => !run.stop && my === gen && S.res === res && res.run === my && !bgRolls();
+  const nap = (ms) => Promise.race([new Promise((ok) => { run.wake = ok; }), bgSleep(ms)]);
+  const start = (p, ply) => {
+    const at = pool, t1 = performance.now(); at.bg = (at.bg || 0) + 1; on.add(p); going++;
+    job({ cmd: 'eval', board, cand: p.b, ply, g }).catch(() => null).then((r) => {
+      at.bg--; going--; if (!r) bad = true; else { got.push([p, ply, r]); st[ply === 3 ? 'ms' : 'ms4'] += performance.now() - t1; }
+      run.wake();
+    });
+  };
+  // the answers into the list, several at once: the values and the drawing together, so that a tapped row is the row that was seen
+  const put = () => {
+    const now = (ranked()[S.sel] || {}).name;
+    for (const [p, ply, r] of got.splice(0)) { p['e' + ply] = r.e; p['p' + ply] = r.p; p.bg = p.bg || ply; on.delete(p); st[ply === 3 ? 'n' : 'n4']++; }
+    const el = document.querySelector('#side .list'), top = el ? el.scrollTop : 0;
+    selKeep(now); pickPreview(); render(); drawn = performance.now();
+    const el2 = document.querySelector('#side .list'); if (el2 && top) el2.scrollTop = top;     // the list keeps its scroll
+  };
+  // may a 4-ply job start now? With an explanation waiting: only one that will be done in time (by the last ones' time, at first the ranking's own)
+  const ms4 = () => (st.n4 ? st.ms4 / st.n4 : res.ms4 || 0);
+  const may = () => (BG.want ? performance.now() + ms4() <= BG.until : performance.now() - t0 >= BG_STAND);
   try {
-    for (;;) {
-      if (run.stop || my !== gen || !S.res || S.res.run !== my || bgRolls()) break;
-      const todo = S.res.plays.filter((p) => p.e3 == null);
-      if (!todo.length) { st.end = 'done'; break; }
-      if (!bgFree()) { await bgSleep(300); continue; }
-      const sel = (ranked()[S.sel] || {}).name, v = (p) => (p.e2 != null ? p.e2 : p.e1);
-      const c = todo.find((p) => p.name === sel) || todo.reduce((a, b) => (v(b) > v(a) ? b : a));
-      const t1 = performance.now();
-      BG.pool = pool; BG.job = job({ cmd: 'eval', board, cand: c.b, ply: 3, g }).catch(() => null);
-      const r = await BG.job; BG.job = null; st.ms += performance.now() - t1;
-      if (!r || my !== gen || run.stop || !S.res || S.res.run !== my) break;
-      const now = (ranked()[S.sel] || {}).name;        // the row selected now (it may have changed during the job)
-      c.e3 = r.e; c.p3 = r.p; st.n++;
-      const el = document.querySelector('#side .list'), top = el ? el.scrollTop : 0;
-      selKeep(now); pickPreview(); render();
-      const el2 = document.querySelector('#side .list'); if (el2 && top) el2.scrollTop = top;     // the list keeps its scroll
+    while (live()) {
+      if (got.length && (!going || performance.now() - drawn >= BG_DRAW)) { put(); continue; }
+      const { ply, plays } = bgTodo(res), next = plays.filter((p) => !on.has(p)); run.low = ply === 3;
+      if (!plays.length) { st.end = 'done'; break; }
+      if (bad && !going) break;
+      const ok = !bad && bgFree() && (ply === 3 || may()), spare = ply === 4 && !BG.want ? bgSpare(pool.workers.length) : 0;
+      if (ok) for (const p of next) { if (pool.queue.length || pool.idle.length <= spare) break; start(p, ply); }
+      else if (BG.want && !bad && ply === 4 && !going && bgFree()) run.over = true;                          // (nothing more in the time that is left)
+      await nap(got.length ? BG_DRAW : ply === 4 && !BG.want && performance.now() - t0 < BG_STAND ? BG_STAND - (performance.now() - t0) + 1 : 300);
     }
   } finally { if (BG.run === run) BG.run = null; if (R && RANK === R) rankLog('done'); }
 }
-const bgLive = () => !!(BG.run && !BG.run.stop);
-function bgOn(r) { if (r && S.res === r && r.kind === 'checker' && r.done && !r.book && !r.frozen && !bgRolls() && r.plays.some((p) => p.e3 == null)) { r.run = gen; bgDeepen(gen, S.pos.board, S.pos.g); } }
-// Waits for the pass to end, BG_CAP ms at most; then halts it (the job running is let finish and its result dropped).
-// null when there was no pass to wait for (a cube decision, the book, nothing left below 3-ply, the pass already over).
+const bgLive = () => !!(BG.run && !BG.run.stop && BG.run.my === gen);
+// The pass (again) on a ranking that has something left for it: a decision opened again, after a rollout or an explanation, another row selected
+function bgOn(r) {
+  if (!r || S.res !== r || r.kind !== 'checker' || !r.done || r.book || r.frozen || r.plays.length < 2 || S.mode !== 'results' || bgRolls()) return;
+  if (bgLive() && r.run === gen) return BG.run.wake();
+  if (bgTodo(r).plays.length) { r.run = gen; bgDeepen(gen, S.pos.board, S.pos.g); }
+}
+// A row of the list tapped: my play may be another now, and with it what is worth 4-ply
+function rowPick(i) { if (BG_HOST.picked) BG_HOST.picked(); S.sel = i; pickPreview(); render(); bgOn(S.res); }
+// Waits for the pass to end, BG_CAP ms at most; then halts it (the jobs running are let finish and their results dropped).
+// null when there was no pass to wait for (a cube decision, the book, nothing left for it, the pass already over).
 async function bgWait() {
   if (!bgLive()) return null;
-  const t0 = performance.now(); BG.want = true;
-  try { while (bgLive() && performance.now() - t0 < BG_CAP) await bgSleep(25); } finally { BG.want = false; }
+  const t0 = performance.now(), run = BG.run; BG.want = true; BG.until = t0 + BG_CAP; run.wake();
+  try { while (bgLive() && !run.over && performance.now() - t0 < BG_CAP) await bgSleep(25); } finally { BG.want = false; }
   const cut = bgLive(); if (cut) BG.run.stop = true;
   return { s: Math.round((performance.now() - t0) / 10) / 100, cut };
 }
@@ -1012,8 +1059,8 @@ const LEVELS = [{ ply: 2, keep: 16, margin: 0.20 }, { ply: 3, keep: 8, margin: 0
 async function analyze() {
   if (engineState !== 'ready') return;
   const tap = performance.now(); rankLog('left');
-  await bgHalt();                                     // (K40) the background pass's one job finishes: no engine restart for it
-  if (pool.busy()) { await restartPool(); if (engineState !== 'ready') return; }
+  bgHalt();                                           // the background pass's jobs end by themselves, on their copies: no wait and no engine restart for them
+  if (pool.busy() && !bgOnly()) { await restartPool(); if (engineState !== 'ready') return; }
   const my = ++gen, g = gameG(), t0 = performance.now();
   impAnalyzed();                                      // an import's record, when still open (U6)
   S.mode = 'results'; S.sel = 0; S.explain = (POS && POS.hold) || null; S.preview = null;
@@ -1021,7 +1068,7 @@ async function analyze() {
   S.res = { kind: S.decision === 'checker' ? 'checker' : 'cube', depth: 0, t: [], plays: [], levels: {}, rollout: null, run: my };
   saveState(); saveLast(); saveLastLook(); render();
   RANK = { id: timingId(), gen: my, off: t0 - tap, kind: S.res.kind, xgid: toXgid(S.pos), workers: S.workers || 0 };
-  await pool.all({ cmd: 'reset' });
+  await pool.fresh();
   try {
     if (S.decision === 'checker') await analyzeChecker(my, g, t0); else await analyzeCube(my, g, t0);
   } catch (e) { if (my === gen) { S.res && (S.res.error = e.message); render(); } }
@@ -1058,12 +1105,13 @@ async function analyzeChecker(my, g, t0) {
   // 4-ply: the best four first, then every other play that reached 3-ply.
   const first = cur.slice(0, 4), rest = cur.slice(4);
   S.res.pending = rest.length;
-  await evalAll(first, 4); if (my !== gen) return;
+  const t3 = performance.now(); await evalAll(first, 4); if (my !== gen) return;
+  S.res.ms4 = (performance.now() - t3) / Math.ceil(first.length / Math.max(1, pool.workers.length));      // about one 4-ply job (bgDeepen's guess)
   S.res.depth = 4; S.res.t[3] = S.res.t4 = performance.now() - t0; pickPreview(); render();
   if (rest.length) { await evalAll(rest, 4); if (my !== gen) return; }
   S.res.pending = 0; S.res.done = true; S.res.t[3] = performance.now() - t0; pickPreview(); render();
   rankDone(my, t0, true);
-  bgDeepen(my, board, g);                             // (K40) the plays left at 1- or 2-ply, to 3-ply in the background
+  bgDeepen(my, board, g);                             // (K40) the plays the ranking cut, in the background
 }
 async function analyzeCube(my, g, t0) {
   const board = S.board.slice();
@@ -1097,12 +1145,15 @@ function ranked() {
   if (r.book && !r.plays.some((p) => p.ro)) return bookRanked(r);
   return rankRows(r.plays, 5);
 }
-// the engine's levels alone (top 4), or a rollout above them (5): shared/rolls.js, ROLLOUT.order
-const rankRows = (plays, top) => ROLLOUT.order(plays, (p, k) => (k === 5 ? (p.ro ? p.ro.e : null) : p['e' + k]), top)
+// A play's value at a level as the main ranking has it: nothing the background pass added
+const mainAt = (p, k) => (p.bg && k >= p.bg ? null : p['e' + k]);
+// the engine's levels alone (top 4), or a rollout above them (5): shared/rolls.js, ROLLOUT.order. at: how a level is read (mainAt), or all of them
+const rankRows = (plays, top, at = (p, k) => p['e' + k]) => ROLLOUT.order(plays, (p, k) => (k === 5 ? (p.ro ? p.ro.e : null) : at(p, k)), top)
   .map(({ p, lv, own, err, e }) => ({ ...p, ref: p, lv, own, probs: lv === 5 ? p.ro.p : p['p' + lv] || p.p1, err, e }));
-// The ranking as it is without any rollout, whatever has been rolled out: the book's or a stored third-roll list, else the engine's levels.
-// What a Medium or High rolls out goes by it, and what it says of the order before the rollout.
-function rankedBare() { const r = S.res; return !r || r.kind !== 'checker' || !r.plays.length ? [] : r.book ? bookRanked(r) : rankRows(r.plays, 4); }
+// The ranking as it is without any rollout, whatever has been rolled out: the book's or a stored third-roll list, else the engine's levels,
+// without what the background pass added. What is rolled out goes by it, and what a Medium or High says of the order before the rollout.
+// top 5: the same with the rollouts above it, for the second round (ROLLOUT.second).
+function rankedBare(top = 4) { const r = S.res; return !r || r.kind !== 'checker' || !r.plays.length ? [] : r.book && top < 5 ? bookRanked(r) : rankRows(r.plays, top, mainAt); }
 // (K34) the selected row stays on its play when the ranking changes under it (a rollout, the background pass of K40)
 function selKeep(name) { if (!name) return; const i = ranked().findIndex((p) => p.name === name); if (i >= 0) S.sel = i; }
 function pickPreview() { if (S.rvItem && RV.follow) rvSync(); const r = ranked()[S.sel]; S.preview = r ? { after: r.b, name: r.name } : null; }
@@ -1247,13 +1298,13 @@ const roBtn = (r, p, off) => (roDone(r, p) ? `<button style="flex:1.3" disabled 
   : `<button style="flex:1.3" ${off ? 'disabled' : ''} onclick="startRollout()">Roll out</button>`);
 async function startRollout() {
   if (RO_HOST.ready && !(await RO_HOST.ready())) return;
-  const at = gen; await bgHalt();                     // (K40) the background pass stops, its one job let finish
+  const at = gen; await bgHalt();                     // (K40) the background pass stops; its jobs end by themselves, the rollout takes the copies as they come free
   if (gen !== at) return;                             // (29 December 2026) the decision was left meanwhile: no rollout
   const r = S.res, g = S.pos.g, P = roAt(r), cube = r.kind !== 'checker', selName = cube ? '' : (ranked()[S.sel] || {}).name;
   // (23 December 2026) `my` is read after the restart: restartPool raises gen, so with a busy pool every result was
   // dropped and the panel said "Rolling out" for ever. Anything else that raised gen meanwhile (the user left): no rollout.
   let my = gen; const away = RO_HOST.away ? RO_HOST.away() : null, run = away ? away.job : job;
-  if (!away && (!pool || pool.busy())) { await restartPool(); if (engineState !== 'ready' || gen !== my + 1) return; my = gen; }
+  if (!away && (!pool || (pool.busy() && !bgOnly()))) { await restartPool(); if (engineState !== 'ready' || gen !== my + 1) return; my = gen; }
   const t0 = performance.now(), had = r.rollout && r.rollout.done && r.rollout.preset === P.preset ? r.rollout : null;
   r.rollout = { done: false, prog: {}, label: cube ? P.cubeLabel : P.label, preset: P.preset, had, ...(away ? { away } : {}) };      // had: the rollout this one adds a play to (Cancel goes back to it)
   render();
@@ -1267,7 +1318,7 @@ async function startRollout() {
       const round = (L) => Promise.all(L.filter((x) => !roDone(r, x)).map((x) => { const i = n++; return run(ROLLOUT.play(x.b, P, g), far(i))      // (rolled out already at this setting: the same figures, not run again)
         .then((res) => { if (my !== gen) return; x.ref.ro = ROLLOUT.got(res); x.ref.roPreset = P.preset; r.rollout.prog[i] = 1; tick(); }); }));
       await round(pick); if (my !== gen) return;
-      if (P === RO_PRESETS.standard) { await round(ROLLOUT.second(ranked(), (x) => roDone(r, x), pick.length)); if (my !== gen) return; roRound(r, P, [], []); }          // (what stood there at Quick, or from another engine build, goes)
+      if (P === RO_PRESETS.standard) { await round(ROLLOUT.second(rankedBare(5), (x) => roDone(r, x), pick.length)); if (my !== gen) return; roRound(r, P, [], []); }          // (what stood there at Quick, or from another engine build, goes)
       Object.assign(r.rollout, { done: true, secs: secs() }); r.rollout.label += ` · ${r.rollout.secs.toFixed(0)} s`;
     } else {
       const out = await Promise.all(ROLLOUT.cube(S.pos.board, P, g).map((m, i) => run(m, far(i))));
@@ -1308,7 +1359,7 @@ function sideResults() {
   const busyRO = r.rollout && !r.rollout.done;
   if (r.kind === 'checker') {
     const list = ranked();
-    const rows = list.map((p, i) => `<tr class="${i === S.sel ? 'sel' : ''} ${i === 0 ? 'first' : ''}" onclick="RV.follow=false;S.sel=${i};pickPreview();render()"${DESKTOP ? ` onmouseenter="hoverPlay(${i})"` : ''}><td class="n">${i + 1}</td><td class="mv">${p.name}${rvTag(p)}${p.book ? (p.book.models || []).map((m) => `<span class="mdl">${{ xg: 'XG', sage: 'Sage', gnu: 'GNU' }[m]}</span>`).join('') + (p.book.rule ? '<span class="mdl rl">Rule</span>' : '') + (p.book.tag ? `<small class="btag">${p.book.tag}</small>` : '') : ''}</td><td class="eq">${(r.book ? p.unlisted : p.lv < Math.max(...list.map((x) => x.lv))) ? `<i>${eqs(p.e)}</i>` : eqs(p.e)}</td><td class="err${rvMine(p) ? ' rvmine' : i ? ' ' + errBand(p.err) : ''}"${rvMine(p) ? ' title="4-ply. Your error was counted from the rollout above."' : ''}>${i ? '−' + Math.max(0, p.err).toFixed(3) : 'best'}</td><td class="d">${lvTxt(p, true)}</td></tr>`).join('');
+    const rows = list.map((p, i) => `<tr class="${i === S.sel ? 'sel' : ''} ${i === 0 ? 'first' : ''}" onclick="rowPick(${i})"${DESKTOP ? ` onmouseenter="hoverPlay(${i})"` : ''}><td class="n">${i + 1}</td><td class="mv">${p.name}${rvTag(p)}${p.book ? (p.book.models || []).map((m) => `<span class="mdl">${{ xg: 'XG', sage: 'Sage', gnu: 'GNU' }[m]}</span>`).join('') + (p.book.rule ? '<span class="mdl rl">Rule</span>' : '') + (p.book.tag ? `<small class="btag">${p.book.tag}</small>` : '') : ''}</td><td class="eq">${(r.book ? p.unlisted : p.lv < Math.max(...list.map((x) => x.lv))) ? `<i>${eqs(p.e)}</i>` : eqs(p.e)}</td><td class="err${rvMine(p) ? ' rvmine' : i ? ' ' + errBand(p.err) : ''}"${rvMine(p) ? ' title="4-ply. Your error was counted from the rollout above."' : ''}>${i ? '−' + Math.max(0, p.err).toFixed(3) : 'best'}</td><td class="d">${lvTxt(p, true)}</td></tr>`).join('');
     const sel = list[S.sel];
     $('side').innerHTML = `${head}${rvRoBlock()}<div class="list"><table${DESKTOP ? ' onmouseleave="hoverPlay(-1)"' : ''}>${rows}</table>${bookNotes(r)}${posNote(r)}</div>
       ${sel && sel.probs ? probTable(sel.probs, `after #${S.sel + 1}`) : ''}
@@ -1780,6 +1831,9 @@ async function quickAsk(mine, ask) {
 async function openExplain() {
   // (hand-off chat 4) the background pass ends first, so the prompt's rows are the same each time (bgWait)
   let w = null, bgw = null;
+  // (31 December 2026) ... and takes in what this play asks for, also where its row was selected without a tap (a kept position's, a chat's): without
+  // that a rollout by hand, which sets the pass going again, led to other rows than a High that rolls out by itself
+  if (!xcache[explainTarget().key]) bgOn(S.res);
   if (bgLive()) { w = S.explain = { t: explainTarget(), text: '', deep: [], check: null, state: 'run', step: 'Finishing the engine’s list…', err: '' }; render(); bgw = await bgWait(); if (S.explain !== w) return; }
   if (POS) { const g0 = gen; await posSettled(); if (gen !== g0 || S.mode !== 'results' || (w && S.explain !== w)) return; }
   const t = explainTarget();
@@ -1944,7 +1998,7 @@ const METHOD_VERSION = '2026-11-29.3';
 // `time` "21:09"), where, link (a review's), secs, by (the writer as recorded: "Opus 5.5, effort high"), effort (a
 // review's), check (the verifier's record), checks / tier / old (an engine explanation's), method, rules, engine (what
 // the analysis was built on), replaced ({ kind, at, method, rules }) }. Returns the lines: [{ k, t }], k names the line.
-const TILE_RULES = '2026-12-29.1', TILE_RULES_LABEL = 'every cube decision with contact left is rolled out first; the 4-ply figure is named only where the rollout overturned it', TILE_RULES_AT = '2026-12-29T18:30:00Z';
+const TILE_RULES = '2026-12-31.1', TILE_RULES_LABEL = 'the goalkeeper, the double hit with tests the page makes, prime against prime, gammons that count after a double; reasons only from counts a player can make; more plays at 4-ply', TILE_RULES_AT = '2026-12-31T05:25:00Z';
 const STAMP_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const STAMP_KIND = { high: 'High', medium: 'Medium', quick: 'Quick explanation', review: 'Full game review', engine: 'Engine explanation', study: 'Reply study' };
 const STAMP_WAS = { high: 'the High', medium: 'the Medium', review: 'the full game review\'s section', engine: 'the engine explanation' };
@@ -2283,19 +2337,17 @@ function reasonNotes(d) {
   if (d.declared.accepted) return [];
   return d.declared.reasons.filter((x) => x.status === 'no_test' || x.status === 'rejected').map((x) => `Declared reason '${x.reason}' (${x.basis}): ${x.status}. It may not be given as a reason unless a gap test supports it.`);
 }
-const SWAP_FACT = "The swap test: write each reason the analysis gives again for the other play, with that play's own rolls and points, and check that version against the data. If it is true as well (both plays keep White out with as many rolls, say, and each has its own list of rolls that now play well for White), the sentence describes both plays and explains nothing: report it as \"unsupported\", give the swapped sentence as the evidence, and as the fix leave it out, or give only the difference between the two sides and what the tests show makes it. Do the same where a Why group is given as the reason and groups that favour the other play give half of it or more back without the text setting one against the other.";
+const SWAP_FACT = "The swap test: write each reason the analysis gives again for the other play, with that play's own rolls and points, and check that version against the data. If it is true as well (both plays keep White out with as many rolls, say, and each has its own list of rolls that now play well for White), the sentence describes both plays and explains nothing: report it as \"unsupported\", give the swapped sentence as the evidence, and as the fix leave it out, or give only the difference between the two sides and what the tests show makes it. Fewer shots at one blot, given without the total of rolls that hit after each play beside it, is reported the same way. Do the same where a Why group is given as the reason and groups that favour the other play give half of it or more back without the text setting one against the other.";
 const GAP_FACT = "List every reason the analysis gives for why one play is better. A reason must be a Why group or a count from the engine's tables above, or have a test behind it. A count the writer made from the board (which numbers get out from a point, how many points are open to land on) is a difference between the plays, not a reason. If such a count is given as a reason and the writer's tests below hold no test of it, run the test yourself in one call: `variants` with `versus`, with the one small change that takes that difference away (a point or a checker of either side moved; the same change is made after both plays). If less than a quarter of the gap goes, report the reason as \"unsupported\", give the gap before and after as the evidence, and as the fix leave the reason out or say that it was tested and the gap stayed. If no small change takes the difference away, report it as \"unsupported\" and say it could not be tested. A difference that is only named, with the words that it wasn't tested, is not a reason: leave it.";
 function reasonsBlock(d) {
   const f3 = (x) => (x == null ? 'null' : x.toFixed(3)), f2 = (x) => (x == null ? 'null' : x.toFixed(2)), dc = d && d.declared, gs = (d && d.gaps) || [];
   const dl = dc ? [`Declared (the writer's last call of \`reasons\`; accepted: ${dc.accepted ? 'yes' : 'no'}):`, ...dc.reasons.map((x) => `- "${x.reason}" (basis ${x.basis}; source: ${x.source ? `"${x.source}"` : 'none given'}): ${x.status}. ${x.message}`)] : ['Declared reasons: none declared.'];
-  const tl = gs.length ? ['Tests (every gap figure of the writer\'s `variants` calls, in order):', ...gs.map((x) => `- "${x.label}": after ${x.after}, versus ${x.versus} (${x.kind === 'gap' ? 'gap test' : 'share of the gap between the compared plays'}): gap ${f3(x.gap_unchanged)} unchanged, ${f3(x.gap)} with the change; share of the gap ${x.kind === 'gap' ? 'removed' : 'accounted for'} ${f2(x.share)}`)] : ['Tests: no tests run.'];
+  const tl = gs.length ? [`Tests (every gap figure of ${gs.some((x) => x.page) ? 'the tests the page made for the rules above, and then of ' : ''}the writer\'s \`variants\` calls, in order):`, ...gs.map((x) => `- "${x.label}": after ${x.after}, versus ${x.versus} (${x.kind === 'gap' ? `gap test${x.page ? ', made by the page' : ''}` : 'share of the gap between the compared plays'}): gap ${f3(x.gap_unchanged)} unchanged, ${f3(x.gap)} with the change; share of the gap ${x.kind === 'gap' ? 'removed' : 'accounted for'} ${f2(x.share)}`)] : ['Tests: no tests run.'];
   return `# The writer's declared reasons and tests\n${dl.join('\n')}\n${tl.join('\n')}`;
 }
 // The timing record's `reasons`, by the run's record id (timingLog's callers pass no more than they did before).
 const timingReasons = {};
-// (S5, P2) the pay now or pay later step of a run's deep pass, by timing id: { paynow: its seconds, parts and engine copies,
-// or its error }, and { paynow_burst: { copies, used: false } } when extra copies started for a test that then did not run;
-// (S5, N2) { nextturn: the next-turn table's seconds and engine copies, or its error }
+// the rules' part of a run's record, by timing id (rulesRecord, rules-list.js): { paynow: its seconds, parts and engine copies, or its error }, ...
 const timingPayNow = {};
 // (the analyzer speed build, 2026-12-17) each Claude call of a run, by timing id, for the record's `calls` beside `steps`:
 // [{n: quick|writer|verifier|revision, first: seconds to its first text (null: none yet), p: the prompt's characters,
@@ -2307,28 +2359,58 @@ const timingBg = {};          // (hand-off chat 4) a Medium's or High's run id -
 function callNote(list, n, prompt) { const c = { n, t0: performance.now(), f: null, p: String(prompt || '').length, r: null }; if (list) list.push(c); return c; }
 const callText = (c) => { if (c && c.f == null) c.f = performance.now(); };
 const callsRec = (list) => (Array.isArray(list) ? list.map((c) => ({ n: c.n, first: c.f == null ? null : Math.round((c.f - c.t0) / 100) / 10, p: c.p, r: c.r })) : null);
+// The budget of a step's tools, said once to the writer (deepPrompt) and once to the fact verifier (factPrompt), and nowhere else.
+const TOOL_CALLS = 10;
+const TOOL_BUDGET = (writer) => (S.res && S.res.kind !== 'checker' ? 'ten calls in all; one call of `blue_roll` takes all 21 rolls, one of `evaluate_xgid` up to 8 positions' : `ten calls in all; one call of \`variants\` takes up to 8 positions${writer ? ', and `reasons` does not count' : ''}`);
+// Blue's rolls for the tool blue_roll. One roll: its row as it is; several, or all: a line of text for each, so that all 21 arrive whole
+// (deepTools cuts an answer at 6,000 characters).
+function rollRows(rows, ask) {
+  const t = String(ask == null ? '' : ask), all = /\ball\b|\bevery\b/i.test(t), two = t.replace(/\D/g, ''), names = [], bad = [];
+  for (const m of all ? [] : two.length === 2 ? [[two, two]] : t.matchAll(/(\d+)(?:\s*[-\/x]\s*(\d+))?/gi)) {          // (two digits in all are one roll, however it is written)
+    const x = m[1] + (m[2] || ''), k = /^[1-6][1-6]$/.test(x) && `${Math.max(+x[0], +x[1])}-${Math.min(+x[0], +x[1])}`;
+    if (!k) bad.push(m[0]); else if (!names.includes(k)) names.push(k);
+  }
+  if (bad.length || (!all && !names.length)) throw new Error(`roll like 6-5${bad.length ? ` (cannot read ${bad.map((x) => `"${x}"`).join(', ')})` : ''}; several separated by commas; or all`);
+  const got = all ? rows : names.map((k) => rows.find((x) => x.roll === k)).filter(Boolean); if (!got.length) throw new Error('roll not found');
+  if (!all && names.length === 1) return got[0];
+  const f = (x) => (x == null ? '-' : (+x).toFixed(3));
+  return { columns: 'roll | rolls of 36 | Blue\'s best play | what it does | Blue\'s equity with no double | after double, take | Blue wins | Blue\'s gammons | White\'s replies of 36 that leave a pass | White\'s shots | notes',
+    rolls: got.map((r) => [r.roll, r.w, r.play, r.tags, f(r.nd), f(r.dt), f(r.win), f(r.gammon), r.white_replies_leaving_a_pass, r.white_shots,
+      [r.ends_game ? 'ends the game' : '', r.white_rolls_ending_the_game ? `White would bear off with ${r.white_rolls_ending_the_game} of 36, not with ${(r.white_rolls_not_ending_it || []).join(' ') || 'none'}` : '', r.white_cashes ? 'White doubles, Blue passes' : '', r.white_cashes_after_take ? 'after a take White redoubles, Blue passes' : ''].filter(Boolean).join('; ') || '-'].join(' | ')) };
+}
+// The tool evaluate_xgid: one position's answer as it always was; several: the same figures, a line of text for each position
+async function evalXgids(text) {
+  const t = String(text == null ? '' : text), L = t.match(/XGID=[^\s;,|]+/g) || (/\s/.test(t.trim()) ? t.trim().split(/[\s;,|]+/) : [t]);
+  if (L.length === 1) return evalXgid(L[0]);
+  if (L.length > 8) throw new Error(`xgid: give 1 to 8 positions in a call, not ${L.length}. Nothing was valued.`);
+  const bad = L.map((x, i) => { try { xgidStrict(x); return ''; } catch (e) { return `position ${i + 1}: ${e.message}`; } }).filter(Boolean); if (bad.length) throw new Error(bad.join('; ') + '. Nothing was valued.');
+  const n = (x) => (x < 0 ? '' : '+') + x.toFixed(3), out = await Promise.all(L.map(evalXgid));
+  return { positions: out.map((r, i) => `${i + 1}. pips ${(r.pips || []).join('-')} | ${r.verdict ? `${r.verdict}: no double ${n(r.no_double)}, double/take ${n(r.double_take)}, double/pass ${n(r.double_pass)}`
+    : r.plays.length && r.plays[0].play !== '?' ? `${r.dice}: ${r.plays.map((p) => `${p.play} ${n(p.equity_2ply)}${p.error ? ` (costs ${p.error.toFixed(3)})` : ''}`).join('; ')}` : 'no legal play'}`), figures: 'in the order given; equities at 2-ply for the side on roll in each XGID' };
+}
+async function evalXgid(xgid) {
+  xgidStrict(xgid);
+  const x = parseXgid(xgid), gx = gameG(x.game, x.cube);
+  if (x.dice) {
+    const ms = await job({ cmd: 'moves', board: x.board, d1: x.dice[0], d2: x.dice[1], g: gx });
+    if (!ms.length) return { plays: [], note: 'no legal play' };
+    const top = ms.slice(0, 8), ev = await Promise.all(top.map((m) => job({ cmd: 'eval', board: x.board, cand: m.b, ply: 2, g: gx })));
+    const rows = top.map((m, i) => ({ play: m.name, equity_2ply: +ev[i].e.toFixed(3) })).sort((a, b) => b.equity_2ply - a.equity_2ply);
+    return { dice: x.dice.join('-'), pips: pips(x.board), plays: rows.map((r) => ({ ...r, error: +(rows[0].equity_2ply - r.equity_2ply).toFixed(3) })) };
+  }
+  const c = await job({ cmd: 'cube', board: x.board, ply: 2, g: gx }), v = cubeVerdict(c, x.cube, x.game);
+  return { verdict: v.title, no_double: +c.equity_nd.toFixed(3), double_take: +(c.is_beaver ? c.equity_dt / 2 : c.equity_dt).toFixed(3), double_pass: +c.equity_dp.toFixed(3), pips: pips(x.board) };
+}
 function deepTools(log, writer) {
-  log.names = log.names || []; log.gaps = log.gaps || []; if (writer) writer.gaps = log.gaps;     // writer: the deep answer (d) whose writer step this is
+  log.names = log.names || []; log.gaps = log.gaps || (writer && S.explain && S.explain.pageTests ? S.explain.pageTests.map((t) => ({ ...t, label: nameSwap(t.label) })) : []); if (writer) writer.gaps = log.gaps;     // writer: the deep answer (d) whose writer step this is; the page's own tests (rules-list.js, pageTests) count as made
   const g = S.pos.g, out = (name, input, r) => { const t = nameSwap(JSON.stringify(r)); log.push(`${name} ${JSON.stringify(input)} -> ${t}`); return t.length > 6000 ? t.slice(0, 6000) + '…' : t; };
-  let calls = 0;
+  let calls = 0;          // (30 December 2026) `reasons` is a declaration, not a question to the engine: the one call outside the count (TOOL_BUDGET says so)
   const T = (name, description, props, run, optional = []) => ({ name, description, inputSchema: { type: 'object', properties: props, required: Object.keys(props).filter((k) => !optional.includes(k)) },
-    execute: async (input) => { if (++calls > 10) throw new Error('Tool budget used (10 calls): write the answer now.'); log.names.push(name); const t0 = performance.now(); try { return out(name, input, await Promise.race([run(input || {}), new Promise((_, rej) => setTimeout(() => rej(new Error('This engine tool took too long on this device (over 20 s): write the answer without it.')), TOOL_MAX))])); } finally { log.ms = (log.ms || 0) + performance.now() - t0; } } });
+    execute: async (input) => { if (name !== 'reasons' && ++calls > TOOL_CALLS) throw new Error(`Tool budget used (${TOOL_CALLS} calls): write the answer now.`); log.names.push(name); const t0 = performance.now(); try { return out(name, input, await Promise.race([run(input || {}), new Promise((_, rej) => setTimeout(() => rej(new Error('This engine tool took too long on this device (over 20 s): write the answer without it.')), TOOL_MAX))])); } finally { log.ms = (log.ms || 0) + performance.now() - t0; } } });
   const tools = [];
-  const evalX = T('evaluate_xgid', 'Analyse a different position given as an XGID (to test a what-if: a checker moved, a different roll, a different cube). With dice in the XGID: the top 8 plays by 1-ply, each valued at 2-ply. Without dice: the cube decision at 2-ply. The side on roll in the XGID is the one deciding.',
-    { xgid: { type: 'string', description: 'XGID=... ; the board part in the standard 26-character form' } },
-    async ({ xgid }) => {
-      xgidStrict(xgid);
-      const x = parseXgid(xgid), gx = gameG(x.game, x.cube);
-      if (x.dice) {
-        const ms = await job({ cmd: 'moves', board: x.board, d1: x.dice[0], d2: x.dice[1], g: gx });
-        if (!ms.length) return { plays: [], note: 'no legal play' };
-        const top = ms.slice(0, 8), ev = await Promise.all(top.map((m) => job({ cmd: 'eval', board: x.board, cand: m.b, ply: 2, g: gx })));
-        const rows = top.map((m, i) => ({ play: m.name, equity_2ply: +ev[i].e.toFixed(3) })).sort((a, b) => b.equity_2ply - a.equity_2ply);
-        return { dice: x.dice.join('-'), pips: pips(x.board), plays: rows.map((r) => ({ ...r, error: +(rows[0].equity_2ply - r.equity_2ply).toFixed(3) })) };
-      }
-      const c = await job({ cmd: 'cube', board: x.board, ply: 2, g: gx }), v = cubeVerdict(c, x.cube, x.game);
-      return { verdict: v.title, no_double: +c.equity_nd.toFixed(3), double_take: +(c.is_beaver ? c.equity_dt / 2 : c.equity_dt).toFixed(3), double_pass: +c.equity_dp.toFixed(3), pips: pips(x.board) };
-    });
+  const evalX = T('evaluate_xgid', 'Analyse a different position given as an XGID, or up to 8 in one call (to test a what-if: a checker moved, a different roll, a different cube). With dice in the XGID: the top 8 plays by 1-ply, each valued at 2-ply. Without dice: the cube decision at 2-ply. The side on roll in the XGID is the one deciding.',
+    { xgid: { type: 'string', description: 'XGID=... ; the board part in the standard 26-character form. Several: separated by spaces, at most 8' } },
+    ({ xgid }) => evalXgids(xgid));
   if (S.res.kind === 'checker') {
     tools.push(T('ranking', 'The engine ranking of the plays for this roll: name, equity, error against the best, analysis depth.', {}, async () =>
       ranked().slice(0, 15).map((p) => ({ play: p.name, equity: +p.e.toFixed(3), error: +Math.max(0, p.err).toFixed(3), depth: lvTxt(p) }))));
@@ -2348,15 +2430,12 @@ function deepTools(log, writer) {
         return { better: a.name, worse: b.name, ...(await job({ cmd: 'whyGroup', A, B, ply: 3 })) }; }));
     tools.push(variantsTool(T, g, log));
     if (writer) tools.push(reasonsTool(T, log, writer));          // the writer only, a checker play only
-    if (S.explain && S.explain.scorecard) tools.push(scorecardTool(T, g));      // (step 7.3a) only where rule 9(c) fires
+    tools.push(...rulesTools('checker', T, g));                  // the structure table's, only where that rule fired (rules-list.js)
   } else {
     const rows = (S.res.c21 || {}).rows || [];                       // (this decision's own, also when another is opened before a call)
-    if (S.explain && S.explain.toogood && !S.explain.toogood.error) tools.push(cubeVariantsTool(T, g));      // (step 7.3c) only where rule 7 fires
-    tools.push(T('blue_roll', 'For one of Blue\'s 21 rolls in this cube decision: Blue\'s best play, what it does, White\'s cube action afterwards (2-ply), White\'s replies that would leave a pass, bear-off details.',
-      { roll: { type: 'string', description: 'for example 6-5 or 3-3' } }, async ({ roll }) => {
-        const m = String(roll).match(/([1-6])\D*([1-6])/); if (!m) throw new Error('roll like 6-5');
-        const k = `${Math.max(+m[1], +m[2])}-${Math.min(+m[1], +m[2])}`, r = rows.find((x) => x.roll === k);
-        if (!r) throw new Error('roll not found'); return r; }));
+    tools.push(...rulesTools('cube', T, g));                         // cube_variants, only where rule 7 fired
+    tools.push(T('blue_roll', 'For Blue\'s rolls in this cube decision, one, several or all 21 in one call: Blue\'s best play, what it does, White\'s cube action afterwards (2-ply), White\'s replies that would leave a pass, bear-off details.',
+      { roll: { type: 'string', description: 'for example 6-5; several: 6-5, 3-3, 2-1; or all' } }, async ({ roll }) => rollRows(rows, roll)));
   }
   tools.push(evalX);
   return tools;
@@ -2426,7 +2505,7 @@ function payNowFits(before, a, b, shotsA, shotsB) {
 // ---- end of shared/paynow.js
 // The rule's text (rules/cards/paynow.md, and tests/analyzer/later/tile_paynow_block.md word for word), added once, after the test's figures, only
 // to the deep data of a position where the test ran; nothing in rules/ (decision 3).
-const PN_RULES = "# Pay now or pay later: the rule (it applies to this position: the test above ran because the two compared plays fit it)\n- **Pay now or pay later** (the user's rule, 2026-12-01: \"Explanations should analyze the position to see if it fits a pay now or later theme, and consider that in replies\"). The two compared plays fit when one leaves a shot that buys only movement (it makes no point and hits nothing that the safe play does not: it pays now, to bring its checkers past White sooner) and the other is safe for the roll. Name the theme in the summary and answer these questions in this order, each with its count from the section \"Pay now or pay later\" above; they are the bullets, after the summary, one bullet a question, each opening with its bold label below or that label turned into its answer (\"**Blue pays later, not now**\"), and the analysis may run to about 400 words (about 450 to 500 where the structure table is in the data):\n  1. **The price now:** the shots, the rolls on which the best reply hits, hits two, or makes a point on a blot (part 1 and the Why section).\n  2. **Must Blue pay later, and when?** The rolls Blue can still play safely and the rolls that get away with no shot (part 2); next turn, the sequences in which Blue's best play gives the point up and the shots it then leaves (part 3).\n  3. **Whose game is getting better?** The home points of each side next turn (part 3), whether the safe play builds or only buries checkers, and White's spare moves: the replies that give up a point, leave a blot or take a checker off its anchor.\n  4. **The boards when the hit comes:** each side's home points now (part 1) and at a later hit (part 4).\n  5. **The race and the cube:** the lead after the roll; with the cube in the centre, paying now wins only the one point a safe play could also win.\n- **The playouts are the engine's own play, not counts a player can make.** They go in one sentence, after the counts, introduced as \"in the engine's playouts\", as games of 100 and never as rolls.\n- **The three premises of waiting are tested one by one**, whether or not the player named them, each with its line in the section above: who gives up the point first (part 4's \"still holds its anchor at that moment\"); White's board when the first hit comes (part 4's \"White has 3 or more home points\"); White's spare moves (part 3's \"a checker leaves its anchor on\"). Say which hold, with the figure, and then why the verdict follows from them or doesn't. After the five, the bullet on why <the play in question> is tempting states the reasoning for paying now (or later) in the player's own terms, and the sentence after it answers that reasoning.\n- **What a hit costs, now and later,** goes into questions 1 and 4: White's home points now and after its best reply, and Blue's entering rolls after each kind of hit (part 1), then White's home points at a later hit (part 4). In rolls and points, never an equity. \"More home points than now\" counts any point White makes: the count for one named point is another count, taken from White's replies.\n- **Where the pay play gives up no point** (part 3 then opens with the checkers still to come past White), question 2 is about those checkers: the sequences in which Blue's best play takes one off its rearmost point with no shot left, with a shot left, or leaves them all there. Say whether paying now ends the risk (part 4: the games hit later after each play). The premise \"who gives up the point first\" does not arise: leave it out.\n- **Test the board's part** (`variants` with `versus`): one of White's home points opened after both plays, and one more made after both plays. Say in words what each does to the gap.\n- **The questions take the place of the Why bullets only:** the table, the bullet on why <the play in question> is tempting, \"At the table\" and the confidence line stay.\n- **\"At the table\"** turns the questions into a habit: the shots now, the rolls that get away free next turn, whose spare moves run out first, the two boards.\n- **Reading the section:** every point is numbered from Blue's side, except White's replies in part 3, which are in White's own numbering. Parts 1 to 3 are counts of 36 and of 1,296 sequences (White's roll, then Blue's). Part 4 is playouts: \"61 of 100\" is 61 games, not rolls; \"the first hit\" is the first time any Blue checker is hit in a game. \"Gives up point 20\" includes moving both checkers to another point together (2-2 played 20/18(2) moves the anchor; it is not a run home).";
+const PN_RULES = "# Pay now or pay later: the rule (it applies to this position: the test above ran because the two compared plays fit it)\n- **Pay now or pay later** (the user's rule, 2026-12-01: \"Explanations should analyze the position to see if it fits a pay now or later theme, and consider that in replies\"). The two compared plays fit when one leaves a shot that buys only movement (it makes no point and hits nothing that the safe play does not: it pays now, to bring its checkers past White sooner) and the other is safe for the roll. Name the theme in the summary and answer these questions in this order, each with its counts of rolls from the section \"Pay now or pay later\" above; they are the bullets, after the summary, one bullet a question, each opening with its bold label below or that label turned into its answer (\"**Blue pays later, not now**\"), and the analysis may run to about 400 words (about 450 to 500 where the structure table is in the data):\n  1. **The price now:** the shots, the rolls on which the best reply hits, hits two, or makes a point on a blot (part 1 and the Why section).\n  2. **Must Blue pay later, and when?** The rolls Blue can still play safely and the rolls that get away with no shot (part 2); then in words whether Blue's best play next turn seldom, often or mostly gives the point up, and with or without a shot (part 3).\n  3. **Whose game is getting better?** Whose board grows first next turn, in words (part 3), whether the safe play builds or only buries checkers, and White's spare moves: the replies that give up a point, leave a blot or take a checker off its anchor.\n  4. **The boards when the hit comes:** each side's home points now (part 1) and, in words, at a later hit (part 4).\n  5. **The race and the cube:** the lead after the roll; with the cube in the centre, paying now wins only the one point a safe play could also win.\n- **Parts 3 and 4 are the engine's own play, not counts a player can make** (White's replies of 36 in part 3 are). The bullets say in words what they show (\"Blue seldom has to give the point up next turn\"); the two to four figures behind those words stand in one line after the last bullet, opening \"Evidence, the engine's own play:\", as sequences of 1,296 and as games of 100, never as rolls.\n- **The three premises of waiting are tested one by one**, whether or not the player named them, each with its line in the section above: who gives up the point first (part 4's \"still holds its anchor at that moment\"); White's board when the first hit comes (part 4's \"White has 3 or more home points\"); White's spare moves (part 3's \"a checker leaves its anchor on\"). Say which hold, in words, and then why the verdict follows from them or doesn't. After the five, the bullet on why <the play in question> is tempting states the reasoning for paying now (or later) in the player's own terms, and the sentence after it answers that reasoning.\n- **What a hit costs, now and later,** goes into questions 1 and 4: White's home points now and after its best reply, and Blue's entering rolls after each kind of hit (part 1), then White's home points at a later hit (part 4). In rolls and points, never an equity. \"More home points than now\" counts any point White makes: the count for one named point is another count, taken from White's replies.\n- **Where the pay play gives up no point** (part 3 then opens with the checkers still to come past White), question 2 is about those checkers: whether Blue's best play next turn mostly takes one off its rearmost point with no shot left, with a shot left, or leaves them all there. Say whether paying now ends the risk (part 4: whether Blue is hit later about as often after each play). The premise \"who gives up the point first\" does not arise: leave it out.\n- **Test the board's part** (`variants` with `versus`): one of White's home points opened after both plays, and one more made after both plays. Say in words what each does to the gap.\n- **The questions take the place of the Why bullets only:** the table, the bullet on why <the play in question> is tempting, \"At the table\" and the confidence line stay.\n- **\"At the table\"** turns the questions into a habit: the shots now, the rolls that get away free next turn, whose spare moves run out first, the two boards.\n- **Reading the section:** every point is numbered from Blue's side, except White's replies in part 3, which are in White's own numbering. Parts 1 to 3 are counts of 36 and of 1,296 sequences (White's roll, then Blue's). Part 4 is playouts: \"61 of 100\" is 61 games, not rolls; \"the first hit\" is the first time any Blue checker is hit in a game. \"Gives up point 20\" includes moving both checkers to another point together (2-2 played 20/18(2) moves the anchor; it is not a run home).";
 let PN_GAMES = 100;
 // The longest the step waits for its extra copies to start (counted from the step's start; they began starting during
 // the Why step). A copy starts in about 1-3 s (the sizing's estimate, not measured on the user's devices); 20 s is many
@@ -2662,13 +2741,43 @@ async function nextTurnStep(x, step, best, cmp, why, g, because) {
     return '';
   }
 }
+// The entries of the two rules (rules-list.js). Pay now or pay later: the trigger's board-only part before the Why step, then the two plays'
+// real shots (one facts job, milliseconds: K30), so that the extra engine copies start only on a real fit and their start-up is hidden.
+const PAYNOW_RULE = { name: 'paynow', kind: 'checker', cards: { 'paynow.md': { PN_RULES } }, keeps: { paynow: 'payNow', paynow_burst: 'payNowBurst' }, failed: 'the pay now or pay later test failed',
+  stands: 'last', off: ['p2', 'the pay-now test'],
+  early: async (c) => {
+    const f = (a, b) => payNowFits(c.pre, c.best.b, c.cmp.b, a, b);
+    if (c.opening || !(f(0, 1) || f(1, 0))) return null;
+    const fit = f(...(await c.shots())); if (fit) c.start('paynow');
+    return fit;
+  },
+  fits: (c) => c.early.paynow,
+  run: async (c) => {        // the whole trigger again, with the facts' shots; when it fires, the step and its section
+    const fb = await c.factsOf(c.best), fc = await c.factsOf(c.cmp), fit = payNowFits(c.pre, c.best.b, c.cmp.b, fb.shots, fc.shots), copies = c.take('paynow');
+    if (!fit) { if (copies) copies.pool.terminate(); return copies ? { rec: { paynow_burst: { copies: copies.n, used: false } } } : null; }      // (since K30 only if the two fits disagree: never expected)
+    const block = await payNowStep(c.x, c.step, fit, c.best, c.cmp, c.rows3, (p) => (p === c.best ? fb : fc), copies, c.g);
+    return { block, words: c.x.payNow.error ? 'the pay now or pay later test failed' : `pay now or pay later, ${PN_GAMES} games a play` };
+  } };
+// The next-turn table, only where White's quiet rolls carry four fifths of the gap (and not beside the ace point's, which has its own).
+const NEXTTURN_RULE = { name: 'nextturn', kind: 'checker', cards: { 'nextturn.md': { NT_RULES } }, keeps: { nextturn: 'nextTurn' }, failed: 'the next-turn table failed',
+  stands: 'last', off: ['n2', 'the next-turn table'],
+  fits: (c) => !c.opening && !c.early.acepoint && nextTurnFits(c.why),
+  run: async (c) => ({ block: await nextTurnStep(c.x, c.step, c.best, c.cmp, c.why, c.g), words: c.x.nextTurn.error ? 'the next-turn table failed' : 'the next-turn table' }) };
 // ------------------------------------------------------------- (step 7.3b-2) rule 2: bearing off against the ace point
 // rules/cards/acepoint.md. Where aceFits holds (White holds Blue's 1 or 2 point, Blue bears in or off, neither compared play
 // leaves a shot now): the next-turn table for both plays (N2's, by this trigger) and the playouts' "a Blue checker is hit at
 // some time" after each (P2's part 4, play A and play B in place of wait and pay), on the pay-now step's copies, which start
 // only when this trigger fires (K30). The toolkit's figures: bgx.py nextturn and bgx.py later (tests/analyzer/tempo).
 // The rule's text (rules/cards/acepoint.md, between its marker lines, word for word; tests/build checks it).
-const ACEPOINT_RULES = "# Bearing off against the ace point: the rule (it applies to this position: White holds Blue's 1 or 2 point, Blue is bearing in or off, and neither compared play leaves a shot now; the figures are above)\n- **Safe on this roll against safe over the bear-off** (flaw report 2, the user's of 2026-12-04): neither play leaves a shot now, so the difference comes later. The next-turn table above says how Blue's next roll goes after each play (the shots its best play leaves, the points it gives up, the safe plays), with White's checkers where they are; the playouts say how often a Blue checker is hit at some time in the bear-off. The bullets carry both, the next turn first.\n- **Name the published rule this position follows or breaks, with its source by name and its link as given here, in the bullet it explains** (the user's of 2026-12-13), and say whether this position follows it or is an exception:\n  1. Clear the back point first when it can be done smoothly, ahead of odd and even concerns; strip it so it can be cleared on the next roll ([Woolsey, \"Do You Know Your Ace-Point Game?\"](https://bkgm.com/articles/Woolsey/AcePoint-DoYouKnowYourAcePoint/)).\n  2. No tall stack on the top point with stripped points behind it: a smooth position is much safer; a gap next to the outer point is mild, one two points away is serious (Woolsey, the same article).\n  3. Safety first, then gammons ([Robertie, The Gammon Press, \"Bearing Off Against the Ace-Point\"](https://thegammonpress.com/june-15-2019-bearing-off-against-the-ace-point/)). Bearing in, look at the gammon chances first (outside roughly 15 to 40%, play safe), then don't volunteer shots, keep 6-6 and 5-5 safe, strip the 6 point with spares on the 3, 4 and 5 points, and avoid gaps (the 3 and 4 points worst, the 2 and 5 mildest) ([Robertie, \"Bearing In Against the Ace-Point\"](https://thegammonpress.com/july-01-2022-bearing-in-against-the-ace-point/)).\n  4. The exception: clearing the rear point is usually safest, but not when it leaves the position odd-ended (a stripped 3 point); in Robertie's 3-1 problem bearing a checker off is right (Robertie, \"Bearing Off Against the Ace-Point\").\n  5. Don't overdo safety when White's board is crumbling ([Goldfarb, \"Bear Essentials\"](https://www.bkgm.com/articles/Goldfarb/AcePointGame-BearEssentials/index.html)).\n- **Reading the figures:** the next-turn table is read as its own note above says. The playouts are the engine's own play, not counts a player can make: one sentence, introduced as \"in the engine's playouts\", as games of 100 and never as rolls. Their counts go into the bullets; a table of them, if it helps, comes after the bullets and the table of plays.";
+const ACEPOINT_RULES = "# Bearing off against the ace point: the rule (it applies to this position: White holds Blue's 1 or 2 point, Blue is bearing in or off, and neither compared play leaves a shot now; the figures are above)\n- **Safe on this roll against safe over the bear-off** (flaw report 2, the user's of 2026-12-04): neither play leaves a shot now, so the difference comes later. The next-turn table above says how Blue's next roll goes after each play (the shots its best play leaves, the points it gives up, the safe plays), with White's checkers where they are; the playouts say how often a Blue checker is hit at some time in the bear-off. The bullets carry both, the next turn first.\n- **Name the published rule this position follows or breaks, with its source by name and its link as given here, in the bullet it explains** (the user's of 2026-12-13), and say whether this position follows it or is an exception:\n  1. Clear the back point first when it can be done smoothly, ahead of odd and even concerns; strip it so it can be cleared on the next roll ([Woolsey, \"Do You Know Your Ace-Point Game?\"](https://bkgm.com/articles/Woolsey/AcePoint-DoYouKnowYourAcePoint/)).\n  2. No tall stack on the top point with stripped points behind it: a smooth position is much safer; a gap next to the outer point is mild, one two points away is serious (Woolsey, the same article).\n  3. Safety first, then gammons ([Robertie, The Gammon Press, \"Bearing Off Against the Ace-Point\"](https://thegammonpress.com/june-15-2019-bearing-off-against-the-ace-point/)). Bearing in, look at the gammon chances first (outside roughly 15 to 40%, play safe), then don't volunteer shots, keep 6-6 and 5-5 safe, strip the 6 point with spares on the 3, 4 and 5 points, and avoid gaps (the 3 and 4 points worst, the 2 and 5 mildest) ([Robertie, \"Bearing In Against the Ace-Point\"](https://thegammonpress.com/july-01-2022-bearing-in-against-the-ace-point/)).\n  4. The exception: clearing the rear point is usually safest, but not when it leaves the position odd-ended (a stripped 3 point); in Robertie's 3-1 problem bearing a checker off is right (Robertie, \"Bearing Off Against the Ace-Point\").\n  5. Don't overdo safety when White's board is crumbling ([Goldfarb, \"Bear Essentials\"](https://www.bkgm.com/articles/Goldfarb/AcePointGame-BearEssentials/index.html)).\n- **Reading the figures:** the next-turn table is read as its own note above says. The playouts are the engine's own play, not counts a player can make: the bullets say in words what they show (\"over the bear-off Blue is hit clearly less often\"), and their figures stand in one line after the last bullet, opening \"Evidence, the engine's own play:\", as games of 100 and never as rolls.";
+// Rule 2's trigger: White holds 2 or more checkers on Blue's 1 or 2 point; Blue is bearing in or off (no checker on either
+// bar, every Blue checker past every White checker but those on that anchor); neither compared play leaves a shot now.
+function aceBoardFits(pre) {
+  const anch = [1, 2].filter((q) => pre[q] <= -2); if (!anch.length || pre[0] || pre[25]) return false;
+  let hi = 0, lo = 25; for (let q = 1; q <= 24; q++) { if (pre[q] > 0) hi = Math.max(hi, q); if (pre[q] < 0 && !anch.includes(q)) lo = Math.min(lo, q); }
+  return hi < lo;
+}
+const aceFits = (pre, A, B, sA, sB, opening) => !opening && !!A && !!B && !sA && !sB && aceBoardFits(pre);
 async function aceStep(x, step, best, cmp, why, burst, g) {
   const t0 = performance.now(), plays = [best, cmp];
   let copies = pool ? pool.workers.length : 0;
@@ -2703,6 +2812,16 @@ async function aceStep(x, step, best, cmp, why, burst, g) {
     if (burst) burst.pool.terminate();
   }
 }
+// The rule's entry (rules-list.js): the trigger's board part and the two plays' real shots before the Why step, so that its engine copies
+// start only when it fits
+const ACEPOINT_RULE = { name: 'acepoint', kind: 'checker', cards: { 'acepoint.md': { ACEPOINT_RULES } }, keeps: { ace: 'ace' }, failed: 'the ace-point test failed',
+  early: async (c) => {
+    if (c.opening || !aceBoardFits(c.pre)) return false;
+    const [a, b] = await c.shots(), fit = aceFits(c.pre, c.best.b, c.cmp.b, a, b, c.opening); if (fit) c.start('acepoint');
+    return fit;
+  },
+  fits: (c) => c.early.acepoint,
+  run: async (c) => ({ block: await aceStep(c.x, c.step, c.best, c.cmp, c.why, c.take('acepoint'), c.g), words: c.x.ace.error ? 'the ace-point test failed' : `the ace-point test (the next-turn table, ${PN_GAMES} games a play)` }) };
 // (step 7.3a, rule 9(c)) The structure table (flaw report 9, version c): rows a to k of rules/cards/structure.md for the two
 // compared plays, counted from the board and from White's 3-ply replies (rows3); no engine call of its own. The toolkit's
 // twin is bgx.py scorecard (scorecard_rows, score_fits); tests/analyzer/scorecard compares the two. Keep both in step with
@@ -2831,6 +2950,14 @@ function scorecardTool(T, g) {
       if (!A || !B) return { plays: [a.name, b.name], not_ready: "White's 3-ply replies after these plays are still being worked out on the device: call scorecard again in a little while, or write without the full table" };
       return { plays: [a.name, b.name], ...scorecard(S.pos.board, a.b, b.b, A, B) }; }, ['play_a', 'play_b']);
 }
+// The rule's entry (rules-list.js): board arithmetic and the 3-ply replies, no engine call; the tool gives the full table
+const STRUCTURE_RULE = { name: 'structure', kind: 'checker', cards: { 'structure.md': { STRUCTURE_RULES, STRUCTURE_SAME } }, keeps: { scorecard: 'scorecard' }, failed: 'the structure table failed',
+  tool: scorecardTool, timing: (r) => ({ y: r.y, shown: r.shown, tally: r.tally, secs: r.secs }),
+  fits: (c) => scoreFits(c.pre, c.best.b, c.cmp.b, c.opening),
+  run: async (c) => {
+    const names = [c.best.name, c.cmp.name], sc = scorecard(c.pre, c.best.b, c.cmp.b, c.rows3.get(names[0]), c.rows3.get(names[1])), block = scText(names, sc);
+    return { block, rec: { scorecard: { plays: names, rows: sc.rows, y: sc.y, tally: sc.tally, shown: sc.rows.filter((r) => r.marks[0] !== r.marks[1]).map((r) => r.row), secs: c.secs() } } };
+  } };
 // ------------------------------------------------------------- (step 7.3b-2) rules 1 and 3: the tempo hit and the blitz
 // rules/cards/tempo.md and blitz.md. The toolkit's twin is bgx.py tempo (tempo_fits, blitz_fits, the threats, the tempo
 // test, the zone and builder counts, the point-value test, the back-checker shape); tests/analyzer/tempo compares the two.
@@ -2851,14 +2978,6 @@ function blitzFits(pre, A, B, opening) {
   if (opening || !A || !B) return [];
   return [A, B].map((x, i) => ((x[0] >= 2 && x[0] > pre[0]) || (tpLoose(pre, x) && ![1, 2, 3, 4, 5, 6].some((q) => x[q] <= -2)) ? i : -1)).filter((i) => i >= 0);
 }
-// Rule 2's trigger: White holds 2 or more checkers on Blue's 1 or 2 point; Blue is bearing in or off (no checker on either
-// bar, every Blue checker past every White checker but those on that anchor); neither compared play leaves a shot now.
-function aceBoardFits(pre) {
-  const anch = [1, 2].filter((q) => pre[q] <= -2); if (!anch.length || pre[0] || pre[25]) return false;
-  let hi = 0, lo = 25; for (let q = 1; q <= 24; q++) { if (pre[q] > 0) hi = Math.max(hi, q); if (pre[q] < 0 && !anch.includes(q)) lo = Math.min(lo, q); }
-  return hi < lo;
-}
-const aceFits = (pre, A, B, sA, sB, opening) => !opening && !!A && !!B && !sA && !sB && aceBoardFits(pre);
 // Checkers back: [Blue's on its bar or in White's home board (19-24), White's on its bar or in Blue's home board (1-6)].
 const tpBack = (x) => { let b = x[25], w = x[0]; for (let q = 19; q <= 24; q++) if (x[q] > 0) b += x[q]; for (let q = 1; q <= 6; q++) if (x[q] < 0) w -= x[q]; return [b, w]; };
 // The board after White's reply to one roll, from the reply row's move (Blue's numbering; worker.js is left unchanged, so the
@@ -2884,13 +3003,13 @@ const tpLead = (x) => { const [m, o] = pips(x); return o - m; };
 const tpRolls = (rows, f) => { const ks = Object.keys(rows).filter((k) => f(rows[k], k)); return { n: ks.reduce((s, k) => s + rows[k].w, 0), rolls: ks }; };
 // Rule 1's facts: the threats after the quiet play and the return hits after the hit (from the 3-ply reply rows), the
 // tempo test (3 positions, White on roll, variants' values), the back-checker shape over White's 36 replies.
-async function tempoFacts(pre, H, Q, rowsH, rowsQ, g) {
+async function tempoFacts(pre, H, Q, rowsH, rowsQ, g, known) {
   const t0 = performance.now(), ex = (after, rows) => Object.fromEntries(Object.entries(rows).map(([k, r]) => [k, { ...r, ...tpRowExtras(after, r) }]));
   const RQ = ex(Q.b, rowsQ), RH = ex(H.b, rowsH), key = (r) => r.makes.filter((q) => TP_KEY_WHITE.includes(q));
   const thr = { hits: tpRolls(RQ, (r) => r.hits.length), key: tpRolls(RQ, (r) => key(r).length), either: tpRolls(RQ, (r) => r.hits.length || key(r).length) };
   const ret = { hits: tpRolls(RH, (r) => r.hits.length), key: tpRolls(RH, (r) => key(r).length), dance: tpRolls(RH, (r) => r.dance) };
   const q0 = [1, 2, 3, 4, 5, 6].find((q) => pre[q] === -1 && H.b[q] === 1), Qbar = Q.b.slice(); Qbar[q0]++; Qbar[0]++;
-  const cubes = await varValues([Q.b, Qbar, H.b], g, VARIANTS_PLY), v = cubes.map((c) => -c.equity_nd);
+  const { cubes } = await valuesKnown([Q.b, Qbar, H.b], g, known || new Map()), v = cubes.map((c) => -c.equity_nd);
   const shape = (R, f) => tpRolls(R, (r) => f(r.back));
   const s3 = (b) => b[0] >= 3 && b[1] <= 1, s2 = (b) => b[0] >= 2 && b[1] >= 2;
   const out = { hit: H.name, quiet: Q.name, point: q0, threats: thr, returns: ret, values: { quiet: v[0], quiet_bar: v[1], hit: v[2] },
@@ -2898,8 +3017,6 @@ async function tempoFacts(pre, H, Q, rowsH, rowsQ, g) {
     shape: { now: { [H.name]: tpBack(H.b), [Q.name]: tpBack(Q.b) }, lead: { [H.name]: tpLead(H.b), [Q.name]: tpLead(Q.b) },
       blue3: { [H.name]: shape(RH, s3).n, [Q.name]: shape(RQ, s3).n }, both2: { [H.name]: shape(RH, s2).n, [Q.name]: shape(RQ, s2).n } } };
   out.secs = Math.round(performance.now() - t0) / 1000;
-  Object.defineProperty(out, 'cubes', { value: cubes, enumerable: false }); Object.defineProperty(out, 'qbar', { value: Qbar, enumerable: false });   // (the rules build) for the lost-turn test; not in any record
-  Object.defineProperty(out, 'boards', { value: [Q.b, Qbar, H.b], enumerable: false });     // (the rules build) and for the hit checker's test
   return out;
 }
 // Rule 3's facts for one play: the zone count (Blue's ammunition), the builders on each open home point, the home points
@@ -2959,19 +3076,142 @@ function blitzText(names, cs, pv) {
 }
 // (step 7.3b-2) the rules' texts (rules/cards/tempo.md and blitz.md, between their marker lines, word for word; tests/build
 // checks them), added once, after the figures, only to the deep data of a position where rule 1 or 3 fires; nothing in rules/.
-const TEMPO_RULES = "# The tempo hit: the rule (it applies to this position: one compared play hits loose in Blue's home board and the other doesn't hit; the figures are above)\n- **A tempo hit** (flaw report 1, the user's of 2026-12-04) takes half of White's next roll away, to stop what White would do with the whole roll. It is right only against serious threats that need White's whole roll. A loose hit deep in Blue's home board is costly when it is hit back (a checker hit on Blue's 1, 2 or 3 point loses 22 to 24 pips) and a liability when it isn't; a loose hit on the ace point is almost always wrong, and right by a lot when it is right. Name the idea where it decides the play.\n- **Weigh the threats against the price, each a set of rolls from the figures above:** the threats are White's rolls on which its best reply after the quiet play hits or makes a key point (its 4, 5 or bar point, or an anchor on Blue's 4 or 5 point), not every roll that makes some point; the price is the return hits after the hit, the entering rolls like with like, and Blue's home points. Say what the hit does to the threat rolls: often the half roll still hits back with the same numbers.\n- **The tempo test above splits the hit in two:** the tempo alone (the quiet play with White's checker put on the bar) and its price (the real hit against that position). Use both figures, in coarse words (\"the tempo is worth a lot, but the blot on the ace point gives back more\"), in the bullet they support.\n- **When would the hit be right?** One `variants` call with `versus` that gives Blue a third home point after both plays (choose it from Blue's builders), declared with `reasons`, says whether the hit's case is only a board away.\n- **The back-checker shape** (the user's of 2026-12-13): when the hit is hit back, Blue can end with 3 or more checkers back against White's 1 or fewer, the race lead gone and the game plans swapped. The count above is how often that happens on White's next roll after each play; where the hit's count is clearly larger, say so in the bullet on the price.\n- **Sources**, to name an idea, not to quote: [Robertie, \"The Tempo Hit\"](https://bkgm.com/articles/Robertie/MasteringBackgammon-22/) (Mastering Backgammon); The Gammon Press, [\"The Tempo Hit\"](https://thegammonpress.com/feb-01-2022-the-tempo-hit/) and [\"Hit Loose or Play Quietly?\"](https://thegammonpress.com/oct-15-2021-hit-loose-or-play-quietly/); [Magriel (NYT, 1977)](https://bkgm.com/articles/Magriel/NYTimes/column001.html); [Woolsey and O'Hagan (annotated matches)](https://backgammon.substack.com/p/kit-woolsey-vs-john-ohagan-annotated).";
-const BLITZ_RULES = "# The blitz: the rule (it applies to this position: a compared play puts a second White checker on the bar, or hits loose in Blue's home board while White has no anchor there; the figures are above)\n- **A blitz** (flaw report 3, the user's of 2026-12-05, and the user's frame of 2026-12-13) keeps taking risks while it builds Blue's board, with White stuck on the bar. It ends when Blue runs out of ammunition, or when no White checker is left worth hitting. So the bullets weigh two things, each with its count from the figures above: **Blue's ammunition** (its checkers on its 1 to 11 points, and the builders bearing on each open home point) and **the value of the point being hit on** (the point-value test, and the White blots left to hit).\n- **The point-value test says which reason is stronger:** if moving White's blot to a better point of Blue's home board turns the choice to the hit, the value of the point hit on drives this decision, so lead with it; if the choice stays, Blue's ammunition and the two boards are the stronger reason. Name the blitz in the summary where it decides the play.\n- **The rules of thumb, each a first filter, never a verdict by itself:**\n  1. Ammunition: 10 or 11 of Blue's checkers on its 1 to 11 points make a strong blitz, 9 an acceptable one, 8 a weak one (Backgammon Galaxy; Robertie's zone, the ace to the 11 point). Count the builders that bear on the open points: n spares in direct range make n x (n - 1) non-double rolls, plus doubles (Townsend).\n  2. Home points first: two isn't a blitz, three is borderline, four make loose hits much better (Robertie; Ortega).\n  3. Blitz a weak, shapeless defender: each White home point or anchor makes Blue's blots dearer (Robertie, \"Blitz or Consolidate?\"; Simborg).\n  4. One front at a time: if the attack costs Blue an anchor or leaves its own back checkers loose, secure them first while White is still on the bar (Simborg; Woolsey).\n  5. Hit loose to stop an anchor when the anchor is worth more to White than a return hit costs Blue: the numbers that hit back are the numbers that would otherwise anchor. An advanced anchor (Blue's 4 or 5 point) usually is, a deep one (Blue's 1 or 2 point) usually isn't (Townsend; Ortega).\n  6. Gammons count for more with the cube turned (Robertie).\n  7. The blitz is over once White anchors (Townsend).\n- **The gap tests**, each made with `variants` and `versus` (the same change after both plays) and declared with `reasons`: a fourth Blue home point; Blue's back checkers anchored; one more White home point; Blue's ammunition up by one and down by one. Try first the one the point-value test points to: the ammunition when the point's value did not turn the choice, a home point or the anchor when the boards decide.\n- **Sources**, to name an idea, not to quote: [Backgammon Galaxy (learn)](https://www.backgammongalaxy.com/learn); Robertie, The Gammon Press ([\"Blitz or Consolidate?\"](https://thegammonpress.com/aug-01-2022-blitz-or-consolidate/), [\"Playing a Blitz\" part 1](https://thegammonpress.com/jan-01-2021-playing-a-blitz/) and [part 2](https://thegammonpress.com/jan-15-2021-playing-a-blitz-part-2/), [\"Playing a middle game blitz\"](https://thegammonpress.com/aug-15-2019-playing-a-middle-game-blitz), [\"Doubling an early position\"](https://thegammonpress.com/oct-01-2021-doubling-an-early-position/)); [Simborg, \"The Backgammon Blitz\"](https://bkgm.com/articles/Simborg/Blitz/); [Ortega, \"The Blitz\"](https://bkgm.com/articles/Ortega/TheBlitz/); [Townsend, \"Basics of Backgammon\" part 4](https://bkgm.com/articles/Townsend/BasicsOfBackgammon4.html); [Woolsey (match notes with Bagai)](https://bkgm.com/matches/woba-1.html).";
+const TEMPO_RULES = "# The tempo hit: the rule (it applies to this position: one compared play hits loose in Blue's home board and the other doesn't hit; the figures are above)\n- **A tempo hit** (flaw report 1, the user's of 2026-12-04) takes half of White's next roll away, to stop what White would do with the whole roll. It is right only against serious threats that need White's whole roll. A loose hit deep in Blue's home board is costly when it is hit back (a checker hit on Blue's 1, 2 or 3 point loses 22 to 24 pips) and a liability when it isn't; a loose hit on the ace point is almost always wrong, and right by a lot when it is right. Name the idea where it decides the play.\n- **Weigh the threats against the price, each a set of rolls from the figures above:** the threats are White's rolls on which its best reply after the quiet play hits or makes a key point (its 4, 5 or bar point, or an anchor on Blue's 4 or 5 point), not every roll that makes some point; the price is the return hits after the hit, the entering rolls like with like, and Blue's home points. Say what the hit does to the threat rolls: often the half roll still hits back with the same numbers.\n- **The tempo test above splits the hit in two:** the tempo alone (the quiet play with White's checker put on the bar) and its price (the real hit against that position). Use both figures, in coarse words (\"the tempo is worth a lot, but the blot on the ace point gives back more\"), in the bullet they support.\n- **When would the hit be right?** The page's test of one more Blue home point (\"The tests the page made\", above) says whether the hit's case is only a board away.\n- **The back-checker shape** (the user's of 2026-12-13): when the hit is hit back, Blue can end with 3 or more checkers back against White's 1 or fewer, the race lead gone and the game plans swapped. The count above is how often that happens on White's next roll after each play; where the hit's count is clearly larger, say so in the bullet on the price.\n- **Sources**, to name an idea, not to quote: [Robertie, \"The Tempo Hit\"](https://bkgm.com/articles/Robertie/MasteringBackgammon-22/) (Mastering Backgammon); The Gammon Press, [\"The Tempo Hit\"](https://thegammonpress.com/feb-01-2022-the-tempo-hit/) and [\"Hit Loose or Play Quietly?\"](https://thegammonpress.com/oct-15-2021-hit-loose-or-play-quietly/); [Magriel (NYT, 1977)](https://bkgm.com/articles/Magriel/NYTimes/column001.html); [Woolsey and O'Hagan (annotated matches)](https://backgammon.substack.com/p/kit-woolsey-vs-john-ohagan-annotated).";
+const BLITZ_RULES = "# The blitz: the rule (it applies to this position: a compared play puts a second White checker on the bar, or hits loose in Blue's home board while White has no anchor there; the figures are above)\n- **A blitz** (flaw report 3, the user's of 2026-12-05, and the user's frame of 2026-12-13) keeps taking risks while it builds Blue's board, with White stuck on the bar. It ends when Blue runs out of ammunition, or when no White checker is left worth hitting. So the bullets weigh two things, each with its count from the figures above: **Blue's ammunition** (its checkers on its 1 to 11 points, and the builders bearing on each open home point) and **the value of the point being hit on** (the point-value test, and the White blots left to hit).\n- **The point-value test says which reason is stronger:** if moving White's blot to a better point of Blue's home board turns the choice to the hit, the value of the point hit on drives this decision, so lead with it; if the choice stays, Blue's ammunition and the two boards are the stronger reason. Name the blitz in the summary where it decides the play.\n- **The rules of thumb, each a first filter, never a verdict by itself:**\n  1. Ammunition: 10 or 11 of Blue's checkers on its 1 to 11 points make a strong blitz, 9 an acceptable one, 8 a weak one (Backgammon Galaxy; Robertie's zone, the ace to the 11 point). Count the builders that bear on the open points: n spares in direct range make n x (n - 1) non-double rolls, plus doubles (Townsend).\n  2. Home points first, with one White checker on the bar: two isn't a blitz, three is borderline, four make loose hits much better (Robertie; Ortega). Two on the bar against two points is counted, not dismissed (the double hit's rule).\n  3. Blitz a weak, shapeless defender: each White home point or anchor makes Blue's blots dearer (Robertie, \"Blitz or Consolidate?\"; Simborg).\n  4. One front at a time: if the attack costs Blue an anchor or leaves its own back checkers loose, secure them first while White is still on the bar (Simborg; Woolsey).\n  5. Hit loose to stop an anchor when the anchor is worth more to White than a return hit costs Blue: the numbers that hit back are the numbers that would otherwise anchor. An advanced anchor (Blue's 4 or 5 point) usually is, a deep one (Blue's 1 or 2 point) usually isn't (Townsend; Ortega).\n  6. Gammons count for more with the cube turned (Robertie).\n  7. The blitz is over once White anchors (Townsend).\n- **The gap tests** are the page's (\"The tests the page made\", above). Look first at the one the point-value test points to: the ammunition when the point's value did not turn the choice, a home point or the anchor when the boards decide.\n- **Sources**, to name an idea, not to quote: [Backgammon Galaxy (learn)](https://www.backgammongalaxy.com/learn); Robertie, The Gammon Press ([\"Blitz or Consolidate?\"](https://thegammonpress.com/aug-01-2022-blitz-or-consolidate/), [\"Playing a Blitz\" part 1](https://thegammonpress.com/jan-01-2021-playing-a-blitz/) and [part 2](https://thegammonpress.com/jan-15-2021-playing-a-blitz-part-2/), [\"Playing a middle game blitz\"](https://thegammonpress.com/aug-15-2019-playing-a-middle-game-blitz), [\"Doubling an early position\"](https://thegammonpress.com/oct-01-2021-doubling-an-early-position/)); [Simborg, \"The Backgammon Blitz\"](https://bkgm.com/articles/Simborg/Blitz/); [Ortega, \"The Blitz\"](https://bkgm.com/articles/Ortega/TheBlitz/); [Townsend, \"Basics of Backgammon\" part 4](https://bkgm.com/articles/Townsend/BasicsOfBackgammon4.html); [Woolsey (match notes with Bagai)](https://bkgm.com/matches/woba-1.html).";
 const TB_HEAD = "# The tempo hit and the blitz: the rules (both apply to this position: a compared play hits loose in Blue's home board, the other doesn't hit, and White has no anchor there or a second checker goes to the bar; the figures are above)";
 // The block for the deep data: one heading, the figures of the rules that fire, then their rules (once each).
-function tbText(names, tf, bf, tfx, bcs, pv) {
+function tbText(names, tf, bf, tfx, bcs, pv, tests) {
   const both = !!tfx && !!bcs, head = both ? '# Tempo hit and blitz (rules 1 and 3; bgx.py tempo in the project, on the phone with the same engine)'
     : tfx ? '# Tempo hit (rule 1; bgx.py tempo in the project, on the phone with the same engine)' : '# Blitz (rule 3; bgx.py tempo in the project, on the phone with the same engine)';
   const L = [`\n\n${head}`, `${tfx ? `Rule 1 fires: ${tfx.hit} hits loose in Blue's home board and ${tfx.quiet} doesn't hit. ` : ''}${bcs ? `Rule 3 fires: ${names[bf[0]]} ${pvWhy(bf)}. ` : ''}Points are Blue's, in Blue's numbering, unless said; rolls of 36.`];
   if (tfx) L.push(...tempoText(tfx));
   if (bcs) L.push(...blitzText(names, bcs, pv));
   const rules = both ? `${TB_HEAD}\n${TEMPO_RULES.slice(TEMPO_RULES.indexOf('\n') + 1)}\n${BLITZ_RULES.slice(BLITZ_RULES.indexOf('\n') + 1)}` : tfx ? TEMPO_RULES : BLITZ_RULES;
-  return `${L.join('\n')}\n\n${rules}`;
+  return `${L.join('\n')}${tests ? `\n\n${tests}` : ''}\n\n${rules}`;
   function pvWhy() { return 'puts a second White checker on the bar or hits loose in Blue\'s home board while White has no anchor there'; }
+}
+// The entry of the two rules, which make one block (rules-list.js): board triggers; the figures from the 3-ply replies, three positions valued as
+// variants values them (kept for the later rules), (rule 3) the point-value test, every play of the roll ranked at 2-ply,
+// and the tests the page makes (rule-doublehit.js, hitTests)
+const TEMPO_RULE = { name: 'tempo', kind: 'checker', cards: { 'tempo.md': { TEMPO_RULES, TB_HEAD }, 'blitz.md': { BLITZ_RULES } }, keeps: { tempo: 'tempo', blitz: 'blitz' }, failed: 'the tempo and blitz tests failed',
+  errorIn: ({ tf, bf }) => [...(tf ? ['tempo'] : []), ...(bf.length ? ['blitz'] : [])],
+  fits: (c) => { const tf = tempoFits(c.pre, c.best.b, c.cmp.b, c.opening), bf = blitzFits(c.pre, c.best.b, c.cmp.b, c.opening); return tf || bf.length ? { tf, bf } : null; },
+  run: async (c, { tf, bf }) => {
+    const pl = [c.best, c.cmp], names = pl.map((p) => p.name), rows = (p) => c.rows3.get(p.name), rec = {};
+    c.mark('engine: tempo hit and blitz'); c.step('Deep pass: the tempo hit and blitz tests…');
+    const t = tf ? await tempoFacts(c.pre, pl[tf.hit], pl[tf.quiet], rows(pl[tf.hit]), rows(pl[tf.quiet]), c.g, c.known) : null;
+    const bcs = bf.length ? pl.map((p) => blitzCounts(p.b)) : null, t2 = performance.now();
+    const pv = bf.length ? await pointValueTest(c.pre, pl[bf[0]].b, S.pos.dice[0], S.pos.dice[1], c.g) : null;
+    c.mark('engine: the tests the page makes (tempo hit and blitz)');
+    const tests = await hitTestsRun(c);
+    if (t) rec.tempo = { hit: t.hit, quiet: t.quiet, threats: t.threats.either.n, returns: t.returns.hits.n, tempo: +t.tempo.toFixed(3), price: +t.price.toFixed(3), shape: t.shape.blue3, secs: t.secs };
+    if (bcs) rec.blitz = { plays: bf.map((i) => names[i]), zone: bcs.map((b) => b.zone), point_value: pv.moved ? { from: pv.from, to: pv.to, real: pv.real.gain == null ? null : +pv.real.gain.toFixed(3), moved: pv.moved.gain == null ? null : +pv.moved.gain.toFixed(3) } : { none: pv.none }, secs: Math.round(performance.now() - t2) / 1000 };
+    return { block: tbText(names, tf, bf, t, bcs, pv, tests), rec, words: [tf ? 'the tempo test' : '', bf.length ? 'the point-value test' : '', tests ? 'the page\'s own tests' : ''].filter(Boolean).join(' and ') };
+  } };
+// ------------------------------------------------------------- (31 December 2026) the double hit, and the tests the page makes for a hit
+// rules/cards/doublehit.md. Boards are Blue's (the side on roll): [0] White's bar, [25] Blue's bar, + Blue, - White.
+// The trigger: exactly one compared play puts a second White checker on the bar (two or more there after it, more than before the roll; one or
+// none after the other). Not on turns 1 and 2. The blitz fires there too (blitzFits), so its figures stand above this block.
+function doublehitFits(pre, A, B, opening) {
+  if (opening || !A || !B) return null;
+  const two = (x) => x[0] >= 2 && x[0] > pre[0];
+  return two(A) && B[0] < 2 ? { hit: 0, other: 1 } : two(B) && A[0] < 2 ? { hit: 1, other: 0 } : null;
+}
+// White's 36 rolls after the double hit in six sets, from the 3-ply reply rows; ok: the rolls of a set after which Blue is still even or better.
+const DH_SETS = ['none enters', 'one enters, no hit', 'one enters and hits', 'both enter, no hit', 'both enter, one hit', 'hits two, or points on a blot'];
+const DH_MORE = ['none enters', 'some stay out, no hit', 'some stay out, one hit', 'all enter, no hit', 'all enter, one hit', 'hits two, or points on a blot'];      // (three or more on the bar)
+function doublehitFacts(after, rows) {
+  const bar = after[0], sets = DH_SETS.map(() => ({ n: 0, ok: 0, rolls: [], back: [] }));
+  for (const [key, r] of Object.entries(rows)) {
+    const nb = tpReplyBoard(after, r), hits = [];
+    for (let q = 1; q <= 24; q++) if (after[q] === 1 && nb[q] <= 0 && r.hits.includes(q)) hits.push(q);
+    const k = hits.length > 1 || hits.some((q) => nb[q] <= -2) ? 5 : nb[0] === bar ? 0 : (nb[0] > 0 ? 1 : 3) + (hits.length ? 1 : 0), s = sets[k];
+    s.n += r.w; s.rolls.push(key); s.back.push(r.blue_shots_next || 0); if (r.eq >= 0) s.ok += r.w;
+  }
+  const points = [1, 2, 3, 4, 5, 6].filter((q) => after[q] >= 2), open = 6 - points.length, all = bar === 2 ? open * open : bar <= 4 ? open : 0;
+  return { bar, points, open, all_in: all, out: 36 - all, one_out: points.length ** 2, sets };
+}
+function doublehitText(name, f) {
+  const back = f.sets[2].back, names = f.bar > 2 ? DH_MORE : DH_SETS, ok = (s) => (s.ok === s.n ? 'all' : s.ok ? s.ok : 'none'), num = f.points.map((q) => `a ${q}`), L = names.map((n, i) => [n, f.sets[i]]).filter(([, s]) => s.n);
+  return [`# The double hit (${name} puts a second White checker on the bar; rolls of 36, White's best reply chosen at 3-ply)`,
+    `- Coming in: White has ${f.open} open point${f.open === 1 ? '' : 's'}, so ${f.bar === 2 ? `both checkers come in on ${f.open} x ${f.open} = ${f.all_in}` : `all ${f.bar} checkers come in on ${f.all_in}`} and at least one stays out on ${f.out}${f.bar === 2 && num.length ? ` (every roll with ${num.join(' or ')})` : ''}. One checker alone would stay out on ${f.one_out}.`,
+    `- White's rolls, and in brackets those that still leave Blue even or better: ${L.map(([n, s]) => `${n} ${s.n} (${ok(s)})`).join('; ')}.${back.length ? ` After ${names[2]} Blue has ${Math.min(...back) === Math.max(...back) ? Math.min(...back) : `${Math.min(...back)} to ${Math.max(...back)}`} return shots of 36.` : ''}`].join('\n');
+}
+const DOUBLEHIT_RULES = "# The double hit: the rule (it applies to this position; the counts are above)\n- **Argue it in this order:** (1) the other play is not the safe one where White's best reply hits about as often after it: say so with both totals, and give the rolls on which White then hits or makes a key point as the threats of the tempo hit, with its link ([Robertie, \"The Tempo Hit\"](https://bkgm.com/articles/Robertie/MasteringBackgammon-22/)); (2) the rolls that keep a White checker out, on which White moves nothing else, against those that would keep out one checker alone; (3) the return hits by what they leave: those after which Blue is still even or better, with Blue's return shots, apart from those that hurt, the worst of them named as such.\n- **Never set it aside for a thin board:** the counts above decide, not the number of Blue's home points. Where White has no anchor in Blue's home board, say so (where Blue has none either, that neither side has one) and call it the start of a blitz, or the close-out where Blue has five home points.\n- **At the table:** when a play can put a second checker on the bar, square the open points: that many rolls bring both in, the rest keep one out.\n- **Source**, to name with its link: [Robertie, \"Hit Twice or Not?\"](https://thegammonpress.com/july-1-2019-hit-twice-or-not/).";
+const DOUBLEHIT_LOSES = "# The double hit: the rule for the play that hits twice and loses (it applies to this position; the counts are above)\n- **Here hitting twice is the error, so nothing above is a reason for it.** Its rolls that keep a White checker out belong in the bullet on why it tempts.\n- **Say what it costs,** each with its count: the return hits that leave Blue worse, set against White's hits after the better play; what the second hit gave up (a point, a builder, a safe checker, a better use of the roll); and White's board or prime that stands still while it is on the bar.\n- **At the table:** two on the bar is not a reason by itself: ask what the second hit gives up, and how many rolls hit back.";
+const DOUBLEHIT_FACT = "The double hit's counts are in the data: the rolls that bring both White checkers in, those that keep one out, each set of White's rolls and how many of them leave Blue even or better must equal the data's; \"no blitz, only two home points\" is wrong where two White checkers are on the bar.";
+const DOUBLEHIT_RULE = { name: 'doublehit', kind: 'checker', cards: { 'doublehit.md': { DOUBLEHIT_RULES, DOUBLEHIT_LOSES, DOUBLEHIT_FACT } }, keeps: { doublehit: 'doublehit' }, failed: 'the double hit\'s count failed',
+  fact: { of: DOUBLEHIT_RULES, or: DOUBLEHIT_LOSES, say: DOUBLEHIT_FACT },
+  fits: (c) => doublehitFits(c.pre, c.best.b, c.cmp.b, c.opening),
+  run: async (c, { hit }) => {
+    const p = [c.best, c.cmp][hit], f = doublehitFacts(p.b, c.rows3.get(p.name));
+    // Blue's checkers in the same places after both plays (one checker that passes through and hits twice): only White's second checker differs, and no argument above is about that
+    const same = c.best.b.every((v, q) => q === 0 || Math.max(0, v) === Math.max(0, c.cmp.b[q])), text = same ? "- After both plays Blue's checkers stand in the same places: what separates them is only White's second checker, on the bar in place of where it stood. Say what it was worth to White there (a dead checker, or one on its way) and what sending it round again does to White's timing." : hit ? DOUBLEHIT_LOSES : DOUBLEHIT_RULES;
+    return { block: `${doublehitText(p.name, f)}${same ? '\n' : '\n\n'}${text}`, words: 'the double hit',
+      rec: { doublehit: { hit: p.name, best: !hit, open: f.open, all_in: f.all_in, out: f.out, sets: f.sets.map((s) => `${s.n}/${s.ok}`).join(' '), secs: c.secs() } } };
+  } };
+
+// ---- The tests the page makes where the tempo hit's, the blitz's or the double hit's rule fires (pageTests, rules-list.js): the same small change
+// after both compared plays. Each changes ONE thing: a checker that moves is a spare after both plays (its point keeps two or more) and lands on a
+// point held after both, or is the one the test is about, so no other blot appears or goes; one that can't be made so is left out. Each:
+// { label, change, holds, kind }, holds what stands as long as the change isn't made, for the line on conditions; kind (Blue's last checker, where
+// the hit is the better play): where it still stands, for the line on the race.
+const htUp = (lo, hi) => Array.from({ length: hi - lo + 1 }, (_, i) => lo + i);
+const htLow = (A, B, p) => Math.min(A[p], B[p]), htHeld = (A, B, p) => htLow(A, B, p) >= 2;
+const htMove = (moves) => (b) => { for (const [f, t] of moves) { b[f]--; b[t]++; } return b; };
+// The spares of these points after both plays, one entry a checker: from the tallest stack first, then the nearest to q.
+const htSpares = (A, B, from, q) => from.filter((p) => htLow(A, B, p) > 2).sort((x, y) => htLow(A, B, y) - htLow(A, B, x) || Math.abs(x - q) - Math.abs(y - q)).flatMap((p) => Array(htLow(A, B, p) - 2).fill(p));
+// One more home point of the side whose view A and B are: its highest open one with no other checker on it after either play, with its own spares
+// from above it (up to its 18 point).
+function htHomePoint(A, B) {
+  const q = [6, 5, 4, 3, 2, 1].find((k) => htLow(A, B, k) >= 0 && A[k] < 2 && B[k] < 2); if (!q) return null;
+  const need = 2 - htLow(A, B, q), from = htSpares(A, B, htUp(q + 1, 18), q).slice(0, need); if (from.length < need) return null;
+  const at = [...new Set(from)];
+  return { q, change: htMove(from.map((p) => [p, q])), with: `with ${need > 1 ? 'two spares' : 'a spare'} from its ${at.join(' and ')} point${at.length > 1 ? 's' : ''}` };
+}
+function hitTests(A, B, dh) {
+  const T = [], add = (label, holds, change, kind = '') => T.push({ label, holds, change, kind });
+  if (dh) { const H = [A, B][dh.hit], q = htUp(1, 24).find((k) => H[k] <= 0);
+    add(`White's second checker not on the bar, but on Blue's ${q} point`, 'the second White checker is on the bar', (b, i) => { if (i === dh.hit) { b[0]--; b[q]--; } return b; }); }
+  const me = htHomePoint(A, B), op = htHomePoint(flip(A), flip(B));
+  if (me) add(`Blue's ${me.q} point made, ${me.with}`, `Blue's ${me.q} point is not made`, me.change);
+  const back = htUp(19, 24), same = !A[25] && !B[25] && back.every((q) => Math.max(0, A[q]) === Math.max(0, B[q])), at = back.filter((q) => A[q] > 0);
+  if (same && at.length > 1 && at.every((q) => A[q] === 1)) {                      // the two nearest to each other, on the more advanced one's point
+    const i = at.slice(1).reduce((k, q, j) => (q - at[j] < at[k + 1] - at[k] ? j : k), 0);
+    add(`Blue's back checkers anchored, on its ${at[i]} point`, "Blue's back checkers have no anchor", htMove([[at[i + 1], at[i]]]));
+  }
+  if (op) add(`White's ${op.q} point made, ${op.with}`, `White's ${op.q} point is not made`, (b) => flip(op.change(flip(b))));
+  const to = [8, 6].find((p) => htHeld(A, B, p)), far = to && htSpares(A, B, htUp(12, 18), to)[0], near = htHeld(A, B, 13) && htSpares(A, B, htUp(1, 11), 13)[0];
+  if (far) add(`Blue's ammunition one more, a spare from its ${far} to its ${to} point`, `the spare on Blue's ${far} point is still there`, htMove([[far, to]]));
+  if (near) add(`Blue's ammunition one fewer, a spare from its ${near} to its 13 point`, `the spare on Blue's ${near} point is there`, htMove([[near, 13]]));
+  const loose = htUp(7, 18).reverse().find((p) => A[p] === 1 && B[p] === 1 && [A, B].some((x) => x[0] || htUp(1, p - 1).some((k) => x[k] < 0)));
+  const home = loose && htUp(1, 18).filter((p) => htHeld(A, B, p)).sort((a, b) => Math.abs(a - loose) - Math.abs(b - loose) || a - b)[0];
+  if (home) add(`Blue's blot on the ${loose} point made safe, on its ${home} point`, `Blue's blot on the ${loose} point is loose`, htMove([[loose, home]]));
+  const out = same && at.length === 1 && A[at[0]] === 1 && [13, 18, 17, 16, 15, 14, 12, 11, 10, 9, 8, 7].find((p) => htHeld(A, B, p));
+  if (out) add(`Blue's last checker out of White's home board, to its ${out} point (this also changes the race)`, "Blue's last checker is still in White's home board", htMove([[at[0], out]]), A[0] > B[0] ? htBehind(A, at[0]) : '');
+  return T;
+}
+// The White points in front of Blue's last checker on q, down to Blue's 13 point: ", behind three White points".
+function htBehind(x, q) {
+  let n = 0; for (let p = 13; p < q; p++) if (x[p] <= -2) n++;
+  return n ? `, behind ${['one White point', 'two White points', 'three White points', 'four White points', 'five White points', 'six White points'][n - 1] || `${n} White points`}` : ' in White\'s home board';
+}
+// Their block: a line a test, then, where two or more take half the gap or more, the line on conditions.
+function hitTestsText(best, other, tests, rows) {
+  const out = tests.find((t) => t.kind && rows.some((r) => r.label === t.label && r.share != null && r.share >= GAP_CAUSE)), gone = out && rows.find((r) => r.label === out.label).share >= 1.1;
+  const big = tests.filter((t) => rows.some((r) => r.label === t.label && r.share != null && r.share >= GAP_CAUSE)).map((t) => t.holds);
+  return [`# The tests the page made (the same small change after both plays, valued as \`variants\` values it: what becomes of the gap between ${best} and ${other})`,
+    ...rows.map((r) => `- ${r.label}: ${shareWords(r.share)}.`),
+    ...(big.length > 1 ? [`- Conditions: ${best} is right, by this much, only while ${big.slice(0, -1).join(', ')} and ${big[big.length - 1]}. Name them all as conditions, none as "the main cause".`] : []),
+    ...(out ? [`- The race: a lead of Blue's is no argument yet for ${other}, because Blue's last checker is still back${out.kind}. Where Blue leads, say so${gone ? `, and that ${other} is the better play once that checker is out` : ''}.`] : []),
+    '- These tests are made: in `reasons` give basis "test" and the label as the source; do not run them again.'].join('\n');
+}
+async function hitTestsRun(c) {
+  const tests = hitTests(c.best.b, c.cmp.b, doublehitFits(c.pre, c.best.b, c.cmp.b, c.opening)); if (!tests.length) return '';
+  const { cubes } = await valuesKnown([c.best.b, c.cmp.b], c.g, c.known);
+  if (cubes[1].equity_nd - cubes[0].equity_nd < GAP_MIN) return `# The tests the page made\n- None: at ${VARIANTS_PLY}-ply ${c.best.name} is not far enough ahead of ${c.cmp.name} for a test to show a cause.`;
+  const { rows } = await pageTests(c, tests);
+  return rows.length ? hitTestsText(c.best.name, c.cmp.name, tests, rows) : '';
 }
 // ---- (step 7.3c) The match table, whether gammons count, and the gammon trade (rules/cards/gammontrade.md, toogood.md).
 // MET is the engine's own match equity table (bgsage's get_met), written by tools/mk_met.py: Blue's match winning chances
@@ -3064,8 +3304,18 @@ function gtText(gt, cbs) {
 }
 const GAMMON_RULES = "# The gammon trade: the rule (it applies here: gammons count, and one compared play wins more gammons and loses more games; the verdict and the counts are above)\n- **Name the trade** (the user's 6-1 of 2026-12-14) in the summary where it decides the play, in the verdict's words above (\"13/6 wins more gammons and loses slightly more games, well above the two for one it needs\"); never a percentage. The two for one may be said: with the cube turned an extra gammon gains one stake and an extra loss costs two ([Robertie, \"Bearing Off to Win a Gammon\"](https://thegammonpress.com/backgammon-lesson-17-bearing-off-to-win-a-gammon/)); at a match score, say what the score makes of the ratio above.\n- **One bullet for each side of the trade, each a count:** the risk (the rolls that give up a point or leave a blot next turn, then the rolls that hit, as sequences of 1,296) and the gain (against a closed-out checker, Blue's checkers outside and the rolls that take a checker off with all six points kept; elsewhere, the gammon race's counts in the gammons' section).\n- **Test the cause before naming it:** the board difference you give (the checkers outside, a spare on the 6 point) is tested with `variants` and `versus` (one change after both plays that takes it away, declared with `reasons`; it need not be legal). One not tested is named as not tested; never write that the data shows no cause.\n- **Judgement:** the engine measures what a head start is worth in gammons; the counts are the player's guide.\n- **At the table** (against a closed-out checker, the cube turned): count your checkers outside before safety; one blotting roll in 36 is a small price for getting down to one.\n- **Published rules, with source and link, where they fit:** keep the closed board while you can (Robertie, the same article); an even number of checkers on the 6 point and beyond against 6-6 ([Floyd, the Stanford backgammon file](https://saildart.org/BACK[1,RWF]3)); don't bury spares deep ([Zare, \"Burying vs. Bearing In\"](https://bkgm.com/articles/Zare/BuryingVsBearingIn.html)).";
 const GT_FACT = "The gammon trade's block is in the data: each side of the trade must be a count from the data or a difference tested with `variants`; no percentage; never \"no cause\" or \"the data shows no cause\".";
-const GAMMONS_FACT = "The gammons' counts are in the data: each crossover count, each count of turns and each \"turns ahead\" in the text must equal the data's; the gammons named as the reason need the gammon test above, and whose gammons they are (Blue's wins or Blue's losses) must be as the data says; a gammon the data calls out of reach is not said to be in play; a lost turn given as the cause needs the lost-turn test or a `variants` test behind it; no gammon chance and no percentage.";
-const GAMMONS_RULES = "# The gammons in a checker play: the rule (it applies here: gammons count and they carry the gap or the trade; the test and the counts are above)\n- **The gammon test above decides the summary's wording:** where the gammons are more than half the gap, the summary names them as the reason and says whose they are (the data's line \"Whose gammons differ\"); otherwise they are one reason among others.\n- **One bullet, and it opens with the claim, not the count** (\"**Only lost turns gammon White: it leads the gammon race by two turns**\"). It is about the side whose gammons are at stake; a side the data calls out of reach gets a few words at most. In this order:\n  - its lead in the gammon race after each play, in turns, from the crossovers above. A crossover is a checker moving from one quarter of the board to the next, from the bar into the home board it enters, or from its home board off ([Robertie, \"A Post-Ace-Point Game Problem\"](https://thegammonpress.com/oct-15-2022-a-post-ace-point-game-problem/)); it needs every checker home and one off before the other side bears off its last;\n  - the turns it can lose: a side on the bar moves nothing else, so each dance is a whole turn (the dancing rolls, the rolls that close the board, the lost-turn test in words: most, part or little of the gammon difference);\n  - what a return hit does to that race, where a reply's counts are above.\n- **How to read it:** two or more turns ahead with no way to lose them, no gammon; within about two turns, or on the bar, it is in play, and a play that costs the other side turns can be worth real risk.\n- **The figures:** counts of crossovers, turns and rolls; never a gammon chance or a percentage.\n- **At the table:** with the cube turned, before choosing between a safe play and a hit, count the crossovers of the side at risk against the other side's to bear off, then the turns it would lose on the bar.";
+// The rule's entry (rules-list.js): a flag from the chances the plays are ranked by, then closed_board where it applies
+const GAMMONTRADE_RULE = { name: 'gammontrade', kind: 'checker', cards: { 'gammontrade.md': { GAMMON_RULES, GT_FACT } }, keeps: { gammon: 'gammon' }, failed: 'the gammon trade failed',
+  fact: { of: GAMMON_RULES, say: GT_FACT },
+  fits: (c) => gammonTrade(c.best, c.cmp, c.g, c.opening),
+  run: async (c, gt) => {
+    c.mark('engine: the gammon trade');
+    const cbs = [];
+    try { for (const p of [c.best, c.cmp]) cbs.push([p.name, await closedBoard(p.b, c.g)]); } catch (e) { cbs.length = 0; }       // (the trade stands without the counts)
+    return { block: `${gtText(gt, cbs)}\n\n${GAMMON_RULES}`, words: 'the gammon trade',
+      rec: { gammon: { gammons: gt.gammons, other: gt.other, verdict: gt.verdict, needed: gt.needed, check: gt.check,
+        closed: Object.fromEntries(cbs.filter(([, b]) => b).map(([n, b]) => [n, [b.next_roll.off, b.next_roll.keep, b.next_roll.give_up, b.next_roll.blot, b.risk.sequences_of_1296]])), secs: c.secs() } } };
+  } };
 // ---- (the rules build, 19 December 2026) The gammons in a checker play (rules/cards/gammons.md): the gammon test (the gap
 // with gammons counted as single games, from the chances the plays are ranked by; no engine call), then the gammon race in
 // crossovers after each compared play, the lost turns, the same counts after the Why groups' first example replies that
@@ -3087,6 +3337,11 @@ function gammonTestWords(t, best, other) {
   if (p >= GAMMONS_HALF) return 'the gammons are more than half of the gap';
   return 'the gammons are less than half of the gap';
 }
+// (31 December 2026) The games won beside it, from the same chances (single: twice the difference of the games won), in words, no figure.
+function gammonWins(t, best, other) {
+  const d = t.single / 2, a = Math.abs(d);
+  return a < 0.02 ? `${best} wins about as many games as ${other}` : `${best} wins ${a < 0.05 ? 'a few ' : 'clearly '}${d > 0 ? 'more' : 'fewer'} games than ${other}`;
+}
 // (the rules build, chat 3) Whose gammons differ between the two plays, from the same chances: Blue's wins (White is the side
 // at risk), Blue's losses (Blue is), or both; "mostly" from two thirds of the two differences together. In words, no figure.
 const GW_MOST = 2 / 3;
@@ -3099,12 +3354,41 @@ function gammonsWhose(best, cmp) {
   return { risk: 'both', words: `both sides': Blue wins more gammons after ${wn}, and loses more after ${ln}` };
 }
 // The card fires: not turns 1 and 2, gammons count (gammonsCount), and the test gives half the gap or more, or the gammon
-// trade's flag fires.
+// trade's flag fires. (31 December 2026) In a money game with the Jacoby rule and the cube in the centre they count once a side has
+// doubled (later): there the test alone decides, and the block says how near a double is (gammonsWhen).
 function gammonsFire(best, cmp, g, opening) {
   if (opening || !best || !cmp || !best.probs || !cmp.probs) return null;
-  const gc = gammonsCount(g); if (!gc.count) return null;
+  const gc = gammonsCount(g), later = !gc.count && gc.money; if (!gc.count && !later) return null;
   const t = gammonTest(best, cmp), f = gammonTrade(best, cmp, g, opening);
-  return t.half || f ? { test: t, flag: f, why: gc.why, whose: gammonsWhose(best, cmp) } : null;
+  if (later && best.e - cmp.e < GAP_MIN) return null;      // too close for a reason
+  return t.half || f ? { test: t, flag: f, why: gc.why, whose: gammonsWhose(best, cmp), later } : null;
+}
+// How near a double is, after each compared play: Blue's next turn (the cash count's own counts, cashPair) and White's cube action now (White on
+// roll, as variants gives it). sides: whose double makes the gammons that differ count (their winner's; the other side's where only that one is
+// near); empty where no double is near.
+const GW_PASS = 27;      // Blue's double a pass on three quarters of White's rolls after either play: Blue's gammons will hardly ever count
+async function gammonsWhen(c, gf) {
+  const pl = [c.best, c.cmp], blue = await cashPair(c), { cubes } = await valuesKnown(pl.map((p) => p.b), c.g, c.known), white = cubes.map((v) => varCube(v, c.g, S.pos.game).white_cube);
+  const near = { Blue: blue.some((n) => n.pass + n.take > 0), White: white.some((t) => cashClass(t) !== 'none') }, risk = gf.whose.risk;
+  if (risk === 'White' && blue.every((n) => n.pass >= GW_PASS)) near.Blue = false;
+  const own = risk === 'White' ? ['Blue'] : risk === 'Blue' ? ['White'] : ['Blue', 'White'], sides = own.some((s) => near[s]) ? own.filter((s) => near[s]) : ['Blue', 'White'].filter((s) => near[s]);
+  return { blue: blue.map((n) => [n.pass, n.take]), white, sides, signs: pl.map((p) => gammonSigns(p.b, risk === 'Blue')) };
+}
+// The board's signs of a gammon to come: Blue's checkers on its 1 to 11 points, White's anchors in Blue's home board, White's checkers on the bar;
+// for White's gammons the same, seen from White's side.
+function gammonSigns(b, white) {
+  const x = white ? flip(b) : b, n = (lo, hi, f) => { let k = 0; for (let q = lo; q <= hi; q++) k += f(x[q]); return k; };
+  return [n(1, 11, (v) => Math.max(0, v)), n(1, 6, (v) => (v <= -2 ? 1 : 0)), x[0]];
+}
+// No double near: the gammons are not the reason, and nothing of their counts is given (31 December 2026: they only took room and pulled at the writer).
+const gwFar = (gf, names, w) => `# The gammons in this checker play\n- With gammons counted as single games half the gap or more goes; ${gammonWins(gf.test, names[0], names[1])}. But gammons count only once a side has doubled (a money game with the Jacoby rule, the cube in the centre), and ${w && w.blue.every((n) => n[0] >= GW_PASS) ? `Blue's double next turn is a pass after ${w.blue[0][0]} and ${w.blue[1][0]} of White's 36 rolls, which ends the game first` : "no double is near: Blue has none next turn after any of White's 36 rolls, after either play, and White has none now"}. So the reason is on the board: what gets hit, what stays behind, whose attack goes on. Don't call the gammons the reason; only where the board leaves a real gap unexplained, say in a clause that gammons will count after a later double.`;
+function gwText(w, names, risk) {
+  const why = 'not now (a money game with the Jacoby rule, the cube in the centre)';
+  const say = { Blue: () => `Blue's double next turn is a pass after ${w.blue[0][0]} of White's 36 rolls and a take after ${w.blue[0][1]} more with ${names[0]}, against ${w.blue[1][0]} and ${w.blue[1][1]} with ${names[1]}`,
+    White: () => `White's cube action now is "${w.white[0]}" after ${names[0]} and "${w.white[1]}" after ${names[1]}` };
+  const [me, op] = risk === 'Blue' ? ['White', 'Blue'] : ['Blue', 'White'], pair = (i) => `${w.signs[0][i]} | ${w.signs[1][i]}`;
+  return [`- When the gammons count: once ${w.sides.length > 1 ? 'a side' : w.sides[0]} has doubled, ${why}. How near that is: ${w.sides.map((s) => say[s]()).join('; ')}. ${w.sides.length === 1 && w.sides[0] !== me ? ' (a double by either side makes them count.)' : ''} The bullet on the gammons says both, these counts once.`,
+    `- The board's signs, to name beside it (after ${names[0]} | ${names[1]}): ${me}'s checkers on its 1 to 11 points ${pair(0)}; ${op}'s anchors in ${me}'s home board ${pair(1)}; ${op}'s checkers on the bar ${pair(2)}.`];
 }
 const grXo = (p) => (p === 25 ? 4 : p <= 6 ? 0 : p <= 12 ? 1 : p <= 18 ? 2 : 3);
 function grSide(b) {
@@ -3154,20 +3438,17 @@ async function replyBoard(after, key, move, g) {
 }
 // The lost-turn test: the quiet play with the hit checker(s) put on the bar, valued as variants values it (3-ply, White on
 // roll); Blue's net gammons after the quiet play, that position and the hit, and how much of the hit's gammon difference
-// the lost turn alone brings (most: two thirds or more; part: a third or more; little). Where the tempo hit's rule made the
-// same three positions (tempoFacts), its evaluations are used: no new call.
-// (the rules build) boards valued and their evaluations, kept on a result for the hit checker's test; not in any record
-function hrKept(o, boards, cubes) { Object.defineProperty(o, 'boards', { value: boards, enumerable: false }); Object.defineProperty(o, 'cubes', { value: cubes, enumerable: false }); return o; }
-async function lostTurnTest(pre, H, Q, g, tfx) {
+// the lost turn alone brings (most: two thirds or more; part: a third or more; little). Positions the tempo hit's rule valued
+// (known) are not valued again.
+async function lostTurnTest(pre, H, Q, g, known) {
   const qs = []; for (let q = 1; q <= 24; q++) if (pre[q] === -1 && H.b[q] >= 0 && Q.b[q] === -1) qs.push(q);
   if (!qs.length) return null;
   const Qbar = Q.b.slice(); for (const q of qs) { Qbar[q]++; Qbar[0]++; }
-  const t0 = performance.now(), reuse = tfx && tfx.cubes && tfx.hit === H.name && tfx.quiet === Q.name && tfx.qbar && tfx.qbar.join() === Qbar.join();
-  const cs = reuse ? tfx.cubes : await varValues([Q.b, Qbar, H.b], g, VARIANTS_PLY);
+  const t0 = performance.now(), { cubes: cs, evaluated } = await valuesKnown([Q.b, Qbar, H.b], g, known || new Map());
   const net = cs.map((c) => c.probs[3] + c.probs[4] - c.probs[1] - c.probs[2]);
   const dh = net[2] - net[0], db = net[1] - net[0], frac = Math.abs(dh) >= 0.01 ? db / dh : null;
-  return hrKept({ hit: H.name, quiet: Q.name, points: qs, net_gammons: net.map((v) => +v.toFixed(4)), fraction: frac == null ? null : +frac.toFixed(3),
-    word: frac == null ? null : frac >= 2 / 3 ? 'most' : frac >= 1 / 3 ? 'part' : 'little', reused: !!reuse, secs: Math.round(performance.now() - t0) / 1000 }, [Q.b, Qbar, H.b], cs);
+  return { hit: H.name, quiet: Q.name, points: qs, net_gammons: net.map((v) => +v.toFixed(4)), fraction: frac == null ? null : +frac.toFixed(3),
+    word: frac == null ? null : frac >= 2 / 3 ? 'most' : frac >= 1 / 3 ? 'part' : 'little', reused: !evaluated, secs: Math.round(performance.now() - t0) / 1000 };
 }
 const grTurns = (n) => `${n} turn${Math.abs(n) === 1 ? '' : 's'}`;
 function grLine(r, lost) {
@@ -3185,21 +3466,51 @@ function grOut(races, risk) {
   return ['White', 'Blue'].filter((who) => { const rs = races.flatMap((x) => x.filter(([r]) => r.trailer === who)), other = who === 'White' ? 'Blue' : 'White';
     return rs.length > 0 && rs.every(([r]) => r.spare >= GR_FAR) && (risk === other || !rs.some(([r, lost]) => r.bar && lost && lost.leader_home_points.length >= 5)); });
 }
-function gmText(gf, names, races, reps, lt) {
-  const out = grOut(races, gf.whose.risk);
+function gmText(gf, names, races, reps, lt, when) {
+  const risk = gf.whose.risk, out = grOut(races, risk);
   const L = ['# The gammons in this checker play (the gammons rule; from the chances the plays are ranked by and the board; in words and counts only)',
-    `- Gammons count here: ${gf.why}.`,
-    `- The gammon test: ${gammonTestWords(gf.test, names[0], names[1])}${gf.flag ? '; the gammon trade above fires' : ''}.`,
+    ...(when ? gwText(when, names, gf.whose.risk) : [`- Gammons count here: ${gf.why}.`]),
+    `- The gammon test: ${gammonTestWords(gf.test, names[0], names[1])}; ${gammonWins(gf.test, names[0], names[1])}${gf.flag ? '; the gammon trade above fires' : ''}.`,
     `- Whose gammons differ: ${gf.whose.words}.`];
   for (const who of out) L.push(`- As the race stands, ${who}'s gammon is out of reach after either play (${GR_FAR} turns or more ahead): its counts are left out.`);
   names.forEach((n, i) => { const rs = races[i].filter(([r]) => !out.includes(r.trailer));
     if (rs.length || !races[i].length) L.push(`- The gammon race after ${n} (White on roll): ${rs.length ? rs.map(([r, lost]) => grLine(r, lost)).join('. ') : 'no side can still be gammoned (each has borne off a checker)'}.`); });
+  if (when) { const sp = races.map((x) => (x.find(([r]) => r.trailer === risk) || [{}])[0].spare), k = risk === 'Blue' ? -1 : 1;      // the side at risk no worse off after the play that is better for the other side
+    if (sp.every((v) => v != null) && (sp[0] - sp[1]) * k >= 0) L.push(`- That race does not show it (${sp[0] === sp[1] ? `${risk} is as far ahead after both plays` : 'it points the other way'}): don't open the bullet with it and give its turns once at most; say what on the board makes the gammons (a checker left back, a blot, a turn lost).`); }
   for (const e of reps) { const rs = e.races.filter((r) => r.spare < GR_FAR);
     if (rs.length) L.push(`- After ${e.play} and White's ${e.roll} (${e.reply}, a hit; the Why group "${e.group}"), Blue on roll: ${rs.map((r) => grLine(r, null)).join('. ')}.`); }
   if (lt && lt.word) L.push(`- The lost-turn test (${lt.quiet} with White's checker${lt.points.length > 1 ? 's' : ''} on Blue's ${lt.points.join(' and ')} point put on the bar, valued as \`variants\` values it, White on roll): the lost turn alone brings ${lt.word} of the gammon difference between ${lt.hit} and ${lt.quiet}.`);
   else if (lt) L.push(`- The lost-turn test (${lt.quiet} with White's checker put on the bar): the hit changes the gammons too little to split.`);
   return L.join('\n');
 }
+const GAMMONS_RULES = "# The gammons in a checker play: the rule (it applies here: the gammons carry the gap or the trade; the test and the counts are above)\n- **The gammon test above decides the summary's wording:** where the gammons are more than half the gap, and the data doesn't say that no double is near, the summary names them as the reason and says whose they are (the data's line \"Whose gammons differ\"); otherwise they are one reason among others.\n- **One bullet, and it opens with the claim, not the count** (\"**Only lost turns gammon White: it leads the gammon race by two turns**\"). It is about the side whose gammons are at stake; a side the data calls out of reach gets a few words at most. In this order:\n  - its lead in the gammon race after each play, in turns, from the crossovers above. A crossover is a checker moving from one quarter of the board to the next, from the bar into the home board it enters, or from its home board off ([Robertie, \"A Post-Ace-Point Game Problem\"](https://thegammonpress.com/oct-15-2022-a-post-ace-point-game-problem/)); it needs every checker home and one off before the other side bears off its last;\n  - the turns it can lose: a side on the bar moves nothing else, so each dance is a whole turn (the dancing rolls, the rolls that close the board, the lost-turn test in words: most, part or little of the gammon difference);\n  - what a return hit does to that race, where a reply's counts are above.\n- **How to read it:** two or more turns ahead with no way to lose them, no gammon; within about two turns, or on the bar, it is in play, and a play that costs the other side turns can be worth real risk.\n- **The figures:** counts of crossovers, turns and rolls; never a gammon chance or a percentage.\n- **At the table:** with the cube turned or a double near, before choosing between a safe play and a hit, count the crossovers of the side at risk against the other side's to bear off, then the turns it would lose on the bar.";
+const GAMMONS_FACT = "The gammons' counts are in the data: each crossover count, each count of turns and each \"turns ahead\" in the text must equal the data's; the gammons named as the reason need the gammon test above, and whose gammons they are (Blue's wins or Blue's losses) must be as the data says; a gammon the data calls out of reach is not said to be in play; where the data says the gammons count once a side has doubled, they are not said to count now, nor called the reason where no double is near; a lost turn given as the cause needs the lost-turn test or a `variants` test behind it; no gammon chance and no percentage.";
+// The rule's entry (rules-list.js): the gammon test from the chances the plays are ranked by; where it gives half the gap or more, or the
+// gammon trade fires, when the gammons count, the race after each play, the lost turns, the counts after the Why groups' first example replies that hit, the lost-turn test
+const GAMMONS_RULE = { name: 'gammons', kind: 'checker', cards: { 'gammons.md': { GAMMONS_RULES, GAMMONS_FACT } }, keeps: { gammons: 'gammons' }, failed: 'the gammons test failed',
+  fact: { of: GAMMONS_RULES, say: GAMMONS_FACT },
+  fits: (c) => gammonsFire(c.best, c.cmp, c.g, c.opening),
+  run: async (c, gf) => {
+    const { best, cmp, g, why } = c, pl = [best, cmp], races = [], reps = [], when = gf.later ? await gammonsWhen(c, gf) : null;
+    if (when && !when.sides.length) return { block: gwFar(gf, [best.name, cmp.name], when), rec: { gammons: { plays: [best.name, cmp.name], part: gf.test.part, half: gf.test.half, risk: gf.whose.risk, when: 'no double near', secs: c.secs() } }, words: 'the gammons (no double near)' };
+    c.mark('engine: the gammons (the gammon race and the lost-turn test)');
+    for (const p of pl) { const rs = gammonRace(p.b); races.push(await Promise.all(rs.map(async (r) => [r, await grLostTurns(p.b, r, g)]))); }
+    for (const gr of (why && why.groups) || []) {
+      const ex = gr.examples && gr.examples[0]; if (!ex) continue;
+      for (const [side, p] of [['after_best', best], ['after_other', cmp]]) {
+        if (!ex[side] || !ex[side].hits || !ex[side].hits.length) continue;
+        const nb = await replyBoard(p.b, ex.roll, ex[side].white_reply, g);
+        if (nb) reps.push({ play: p.name, roll: ex.roll, reply: ex[side].white_reply, group: gr.group, races: gammonRace(nb, 'Blue') });
+      }
+    }
+    const hits = pl.map((p) => p.b[0] > c.pre[0]), lt = hits[0] === hits[1] || (when && hits[0] && nearlyBest(c, (p) => p.b[0] <= c.pre[0], 0.03)) ? null : await lostTurnTest(c.pre, hits[0] ? best : cmp, hits[0] ? cmp : best, g, c.known);
+    return { block: `${gmText(gf, [best.name, cmp.name], races, reps, lt, when)}\n\n${GAMMONS_RULES}`,
+      rec: { gammons: { plays: [best.name, cmp.name], part: gf.test.part, half: gf.test.half, flag: !!gf.flag, risk: gf.whose.risk,
+        ...(when ? { when: `once ${when.sides.join(' or ')} has doubled`, blue: when.blue.map((n) => n.join('+')).join(' | '), white: when.white.join(' | ') } : {}),
+        race: Object.fromEntries(pl.map((p, i) => [p.name, races[i].map(([r]) => `${r.trailer} ${r.save}/${r.bear_off} spare ${r.spare}`).join('; ')])), replies: reps.length,
+        lost_turn: lt ? { word: lt.word, fraction: lt.fraction, reused: lt.reused, secs: lt.secs } : null, secs: c.secs() } },
+      words: `the gammons${lt && !lt.reused ? ' (the lost-turn test)' : ''}` };
+  } };
 // ---- (the rules build) Blue's cash after White's reply (rules/cards/cashcount.md): a checker play in a money game where
 // Blue owns the cube or it is centred. The screen: only White's replies after which Blue's equity in the deep pass's reply
 // rows is at least CASH_FLOOR are evaluated (Blue's cube action at 2-ply after the reply); the rest count as no double.
@@ -3228,6 +3539,8 @@ function cashCounts(rows) {
   return { ...n, dances: Object.values(rows).reduce((a, r) => a + (r.dance ? r.w : 0), 0), pass_rolls: passes, pass_dances: passes.reduce((a, k2) => a + (rows[k2].dance ? rows[k2].w : 0), 0), too_good: Object.values(rows).filter((r) => r.verdict && r.verdict.startsWith('Too good')).reduce((a, r) => a + r.w, 0),
     evaluated: Object.values(rows).filter((r) => r.cls).length };
 }
+// Both compared plays' counts, worked out once in a run: the gammons' rule asks for them too, where gammons count only after a double.
+const cashPair = (c) => (c.cash = c.cash || (async () => { const cs = []; for (const p of [c.best, c.cmp]) cs.push(cashCounts(await cashRows(p.b, c.rows3.get(p.name), c.g, S.pos.game))); return cs; })());
 function ccText(names, cs) {
   const L = [`# Blue's cash after White's reply (the cash count rule; White's best reply to each roll chosen at 3-ply, as in the Why section, then Blue's cube action at 2-ply; rolls of 36)`];
   names.forEach((n, i) => { const c = cs[i];
@@ -3236,6 +3549,20 @@ function ccText(names, cs) {
   L.push(`- Rolls after which Blue's equity in the reply rows is too low for a double to be right are counted as no double without a cube evaluation.`);
   return L.join('\n');
 }
+// The rule's entry (rules-list.js): the screen first (the reply rows), then Blue's cube action at 2-ply after each reply past it; the block only
+// where the two counts differ by CASH_DIFF rolls or more
+const CASHCOUNT_RULE = { name: 'cashcount', kind: 'checker', cards: { 'cashcount.md': { CASHCOUNT_RULES, CASHCOUNT_FACT } }, keeps: { cash: 'cash' }, failed: 'the cash count failed',
+  fact: { of: CASHCOUNT_RULES, say: CASHCOUNT_FACT }, late: true,
+  fits: (c) => cashFits(c.g, c.opening),
+  run: async (c) => {
+    const pl = [c.best, c.cmp], plays = pl.map((p) => p.name), rows = plays.map((n) => c.rows3.get(n));
+    if (!rows.some((r) => Object.values(r).some((y) => y.eq >= CASH_FLOOR))) return { rec: { cash: { plays, fires: false, screened: true } } };
+    c.mark('engine: the cash count (Blue\'s cube after White\'s reply)');
+    const cs = await cashPair(c);
+    const fires = Math.abs(cs[0].pass - cs[1].pass) >= CASH_DIFF;
+    return { block: fires ? `${ccText(plays, cs)}\n\n${CASHCOUNT_RULES}` : '', words: fires ? 'the cash count' : 'the cash count (no block: the counts differ by less than 3)',
+      rec: { cash: { plays, fires, counts: Object.fromEntries(plays.map((n, i) => [n, { pass: cs[i].pass, take: cs[i].take, none: cs[i].none, evaluated: cs[i].evaluated }])), secs: c.secs() } } };
+  } };
 // ---- (the rules build, 19 December 2026) What the hit checker was doing for White (rules/cards/hitrole.md; the flaw report
 // of 17 December 2026): a checker play where one compared play hits a White blot on Blue's 13 to 24 point that the other
 // leaves there. The role from the board, the cover counts from the deep pass's reply rows (the points each reply makes),
@@ -3280,14 +3607,12 @@ async function hitroleFacts(pre, H, Q, q, rowsH, rowsQ, g, known) {
   const t0 = performance.now(), role = hitroleRole(pre, q), tb = hitroleBoards(Q.b, q, role);
   const cover = (after, rows) => { const R = Object.fromEntries(Object.entries(rows).map(([k, r]) => [k, { ...r, ...tpRowExtras(after, r) }]));
     return { ...tpRolls(R, (r) => role.targets.length && r.makes.some((w) => role.targets.includes(w))), dance: tpRolls(R, (r) => r.dance).n }; };
-  const boards = [Q.b, H.b, tb.moved, tb.bar, tb.made], need = boards.filter((b, i) => b && !(known && known.has(b.join())));
-  const got = need.length ? await varValues(need, g, VARIANTS_PLY) : [], map = new Map(known || []);
-  need.forEach((b, i) => map.set(b.join(), got[i]));
+  const boards = [Q.b, H.b, tb.moved, tb.bar, tb.made], map = known || new Map(), { evaluated } = await valuesKnown(boards.filter(Boolean), g, map);
   const v = boards.map((b) => (b ? -map.get(b.join()).equity_nd : null)), gap = v[1] - v[0], sh = (x) => (x == null || Math.abs(gap) < 0.005 ? null : +((x - v[0]) / gap).toFixed(3));
   const r4 = (x) => (x == null ? null : +x.toFixed(4));
   const out = { hit: H.name, quiet: Q.name, q, role, cover: { quiet: cover(Q.b, rowsQ), hit: cover(H.b, rowsH) },
     values: { quiet: r4(v[0]), hit: r4(v[1]), moved: r4(v[2]), bar: r4(v[3]), made: r4(v[4]) }, gap: r4(gap), to: tb.to || null, from: tb.from,
-    share: sh(v[2]), share_bar: sh(v[3]), cover_worth: v[4] == null ? null : r4(v[0] - v[4]), evaluated: need.length, reused: boards.filter(Boolean).length - need.length };
+    share: sh(v[2]), share_bar: sh(v[3]), cover_worth: v[4] == null ? null : r4(v[0] - v[4]), evaluated, reused: boards.filter(Boolean).length - evaluated };
   out.word = hrWord(out.share); out.secs = Math.round(performance.now() - t0) / 1000;
   return out;
 }
@@ -3311,6 +3636,209 @@ function hrText(f, tempo) {
   if (tempo) L.push(`- The tempo test above is on the same pair: say which is bigger, the tempo or the role.`);
   return L.join('\n');
 }
+// The rule's entry (rules-list.js): one compared play hits a White blot on Blue's 13 to 24 point that the other leaves
+const HITROLE_RULE = { name: 'hitrole', kind: 'checker', cards: { 'hitrole.md': { HITROLE_RULES, HITROLE_FACT } }, keeps: { hitrole: 'hitrole' }, failed: "the hit checker's role failed",
+  fact: { of: HITROLE_RULES, say: HITROLE_FACT, last: true },
+  fits: (c) => hitroleFits(c.pre, c.best.b, c.cmp.b, c.opening),
+  run: async (c, hf) => {
+    c.mark('engine: the hit checker\'s role (the role test)');
+    const pl = [c.best, c.cmp], H = pl[hf.hit], Q = pl[hf.quiet], f = await hitroleFacts(c.pre, H, Q, hf.q, c.rows3.get(H.name), c.rows3.get(Q.name), c.g, c.known);
+    return { block: `${hrText(f, !!(c.x.tempo && c.x.tempo.hit === H.name))}\n\n${HITROLE_RULES}`, words: "the hit checker's role",
+      rec: { hitrole: { plays: [H.name, Q.name], point: f.role.point, role: f.role.kind, cover: [f.cover.quiet.n, f.cover.hit.n], share: f.share, word: f.word, evaluated: f.evaluated, reused: f.reused, secs: f.secs } } };
+  } };
+// ---- (the rules batch, 31 December 2026) The goalkeeper (rules/cards/goalkeeper.md; the flaw report of 28 December 2026): a checker play where
+// Blue holds the same anchor on White's 4, 5 or bar point after both compared plays, and one play keeps one or two checkers behind it that the other
+// has fewer of. Everything is counted from the board and from the deep pass's 3-ply reply rows: no engine step of its own.
+// tests/analyzer/newrules/test_goalkeeper.py holds the figures.
+const GOALKEEPER_RULES = "# The goalkeeper: the rule (it applies to this decision: after one compared play Blue keeps a lone checker behind its anchor in White's home board, and after the other it does not; the counts are above)\n- **Name the checker's job.** A checker kept behind Blue's anchor to hit what lands behind it is a goalkeeper (Robertie calls it a straggler; write \"goalkeeper\"). Say what it is kept for, and answer that reason in the bullets and in \"Why the played move is tempting\".\n- **First, which job does it have here?** Say which, from the counts above. *While White is still building its board* (open home points in front of the goalkeeper, with White builders one number away), it guards against slots: a back checker behind the builders makes it more dangerous to slot or to bring builders down ([Keith, \"How to Play the Opening Rolls\"](https://www.bkgm.com/openings.html)), and a player is told not to slot against split back men and to slot more freely the fewer enemy checkers are in his board ([Senkiewicz, \"Slot That Checker\"](https://bkgm.com/articles/Senkiewicz/TakingRisks-SlotThatChecker/)). Give Blue's rolls that hit a slot on each open point with the goalkeeper and without it, and the price, which grows with each home point White makes (Keith): the rolls on which White's best reply hits it or points on it. *Once every White checker has reached White's midpoint*, it guards landing spots in a holding game, and the guidelines below apply. Where White still has checkers short of its midpoint, say so, and say what those checkers do here: one that can hit Blue's other blots, or one a third checker on the anchor can hit. Whichever job it is, give the points it guards by name, its own included, and the blot numbers after each play.\n- **The holding-game guidelines, each as its count above and each said to point to staying or to leaving** ([Robertie, \"Holding Games with Stragglers\"](https://thegammonpress.com/june-01-2021-holding-games-with-stragglers/)): the race (the further behind, the more the goalkeeper is needed); its distance behind the anchor (the ace point is the ideal spot); the blot numbers it adds; White's board (the open points it guards, its own included); and the rolls on which White's best reply hits it or points on it.\n- **Name the over-the-board rule with its link, and say whether this position follows it or is an exception, and which count makes it one:** well behind and guarding three points or more, stay; guarding only its own point, look to leave; two points, a hard call that leans to staying (Robertie, the same article). For gammons: when in doubt stay, unless staying loses more than two extra gammons for each extra win ([Robertie, \"Running from a Holding Game\"](https://thegammonpress.com/dec-01-2023-running-from-a-holding-game/)); where a gammon test stands above, say in words what it found.\n- **Two counts beyond the guidelines:** the numbers that move the goalkeeper later, with the White points that block the others; and, where the plays differ in something else too, what the rest of the roll does (the blots the other number leaves and the rolls that hit them, or the point it makes). Say how much of the cost is the goalkeeper's and how much the rest only after a `variants` test.\n- **\"At the table:\"** gives the questions in this order: what is it guarding against, slots or landing spots, and is he home yet; which numbers move my checker later; does it add a blot number; what must the rest of this roll do if it stays; then how far behind, and how many open points it guards.";
+const GOALKEEPER_FACT = "The goalkeeper's counts are in the data: White's checkers short of its midpoint, the points guarded, the blot numbers after each play, the rolls on which White's best reply hits or points on it, Blue's rolls that hit a slot with it and without it, and the numbers that move it must each equal the data's; a published rule is named with its link as given; the position follows the rule or is an exception only as those counts show; the cost is split between the goalkeeper and the rest of the roll only as a variants test shows; no equity and no percentage.";
+// The anchor (Blue's 21, 20 or 18 point, the highest-numbered it holds, or null) and Blue's checkers behind it, the bar left out.
+const gkAnchor = (x) => [21, 20, 18].find((q) => x[q] >= 2) || null;
+const gkBehind = (x, an) => { let n = 0; for (let q = an + 1; q <= 24; q++) if (x[q] > 0) n += x[q]; return n; };
+// The trigger: not on turns 1 and 2; the one play keeps a lone checker or two apart behind the anchor (two on one point are an anchor of their own), the
+// other none. { keep, leave: 0 or 1; anchor; q: the goalkeeper's point (the deepest where the keeping play has a checker) }
+function goalkeeperFits(A, B, opening) {
+  if (opening || !A || !B) return null;
+  const an = gkAnchor(A); if (!an || an !== gkAnchor(B)) return null;
+  const n = [gkBehind(A, an), gkBehind(B, an)]; if (n[0] === n[1]) return null;
+  const keep = n[0] > n[1] ? 0 : 1, K = keep ? B : A;
+  if (n[keep] > 2 || n[1 - keep] || K[25]) return null;
+  for (let q = 24; q > an; q--) if (K[q] > 0) return K[q] === 1 ? { keep, leave: 1 - keep, anchor: an, q } : null;
+  return null;
+}
+// Which job the counts show. White's board still to build: open home points in front of the goalkeeper with a White spare or single checker one
+// number away; White home: no checker short of its midpoint.
+function gkJob(made, slots, short) {
+  if (made <= 2 && slots) return short ? 'slots' : 'both';
+  return short <= 1 ? 'landing' : 'between';
+}
+// The counts of the card, 1 to 10. K and L: the plays { name, b } that keep the goalkeeper and move it; rK, rL: White's 3-ply reply rows after each.
+function goalkeeperFacts(pre, K, L, fit, rK, rL) {
+  const k = K.b, l = L.b, { q, anchor } = fit, span = (a, b) => { const o = []; for (let p = a; p >= b; p--) o.push(p); return o; };
+  const behind = span(q, anchor + 1), front = span(q - 1, Math.max(anchor + 1, 19)), rows = (r, f) => tpRolls(r, f);
+  const spare = (p) => (k[p] === -1 ? 1 : k[p] <= -3 ? -k[p] - 2 : 0);
+  const slots = front.filter((p) => k[p] > -2 && k[p] < 2).map((p) => { let n = 0; for (let d = 1; d <= 6; d++) n += spare(p - d); return { point: p, bear: n, hit: [scShotsAt(k, p), scShotsAt(l, p)] }; });
+  const short = (x) => { const o = []; for (let p = 1; p <= 11; p++) if (x[p] < 0) o.push([p, -x[p]]); return { n: o.reduce((s, y) => s + y[1], x[0]), at: o, bar: x[0] }; };
+  const home = span(24, 19).filter((p) => k[p] <= -2).map((p) => 25 - p), ex = (x, r) => Object.fromEntries(Object.entries(r).map(([n, y]) => [n, { ...y, ...tpRowExtras(x, y) }]));
+  const RK = ex(k, rK), RL = ex(l, rL), newHome = (R) => rows(R, (r) => r.makes.some((w) => w <= 6)), shot = (R) => rows(R, (r) => r.blue_shots_next > 0);
+  const moves = [1, 2, 3, 4, 5, 6].map((d) => ({ d, to: q - d, open: k[q - d] > -2 }));
+  const rest = (x, R) => ({ hits: x[0] > pre[0], blots: span(18, 1).filter((p) => x[p] === 1).map((p) => ({ point: p, hit: rows(R, (r) => r.hits.includes(p)).n })), made: span(24, 1).filter((p) => x[p] >= 2 && pre[p] < 2),
+    given: span(24, 1).filter((p) => x[p] < 2 && pre[p] >= 2) });
+  const s = short(k), job = gkJob(home.length, slots.some((y) => y.bear), s.n);
+  return { keep: K.name, leave: L.name, q, anchor, count: k[q], left: gkBehind(l, anchor), onAnchor: [k[anchor], l[anchor]], job, race: [-tpLead(pre), -tpLead(k), -tpLead(l)],
+    guards: behind.filter((p) => k[p] > -2), held: behind.filter((p) => k[p] <= -2), short: [s, short(l)], shots: [shot(RK), shot(RL)],
+    hit: rows(RK, (r) => r.hits.includes(q)), pointed: rows(RK, (r) => r.pointed.includes(q)), moves, slots, home, newHome: [newHome(RK), newHome(RL)], rest: [rest(k, RK), rest(l, RL)] };
+}
+const gkWhite = (p) => { const w = 25 - p; return w === 1 ? 'ace point' : w === 7 ? 'bar point' : `${w} point`; };
+// Points of White's home board and bar point by their numbers, the highest first: "its 4, 3 and 2 points" (Blue's numbering in).
+const gkPts = (a) => { const w = a.map((p) => 25 - p).sort((x, y) => y - x); return `${gkAnd(w.map((n) => (n === 1 ? 'ace' : n === 7 ? 'bar' : n)))} point${w.length === 1 ? '' : 's'}`; };
+const gkAnd = (a) => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}`);
+// The first line of the counts: which job, in words the writer can take over.
+function gkJobText(f) {
+  const n = f.home.length, s = f.short[0], bear = f.slots.filter((y) => y.bear).map((y) => y.point), pts = `${n} home point${n === 1 ? '' : 's'}`;
+  const open = `White's ${gkPts(bear)} ${bear.length === 1 ? 'is' : 'are'} open in front of the goalkeeper with White checkers one number away`;
+  const far = `White is not home: ${s.n} of its checkers ${s.n === 1 ? 'has' : 'have'} still to reach its midpoint`;
+  if (f.job === 'slots') return `it guards against slots. White is still building its board (${pts} made; ${open}). ${far}, so the holding-game guidelines are counts to give, not a rule to apply as if White were home`;
+  if (f.job === 'both') return `both. White is still building its board (${pts} made; ${open}), so it guards against slots; and every White checker has reached White's midpoint, so it guards landing spots too and the holding-game guidelines apply`;
+  if (f.job === 'landing') return s.n ? `it guards landing spots. White is nearly home (one checker still short of its midpoint) and has made ${pts}: the holding-game guidelines apply, with that one checker as the exception to name`
+    : `it guards landing spots. Every White checker has reached White's midpoint and White has made ${pts}: the holding-game guidelines apply`;
+  return `landing spots, but not yet. White has made ${pts}${bear.length ? `, so few slots are left to guard against (${open})` : ' and has no slot in front of the goalkeeper to make'}. ${far}, so the holding-game guidelines fit only in part: say so`;
+}
+function gkText(f, gammons) {
+  const roll = (o) => `${o.n}${o.rolls.length && o.n < 36 ? ` (${o.rolls.join(', ')})` : ''}`, two = (a, b, w) => (a === b ? `${w(a)} after either play` : `${w(a)} after ${f.keep}, ${w(b)} after ${f.leave}`);
+  const by = (n) => (n > 0 ? `trails by ${n}` : n < 0 ? `leads by ${-n}` : 'is level'), open = f.moves.filter((m) => m.open), shut = f.moves.filter((m) => !m.open), up = open.find((m) => m.to === f.anchor);
+  const shortText = (s) => (s.n ? `${s.n} (${[...s.at.map(([p, n]) => `${n === 1 ? `a blot on Blue's ${p} point, ${f.anchor - p} pips from Blue's anchor` : `${n} on Blue's ${p} point`}`), ...(s.bar ? [`${s.bar} on the bar`] : [])].join('; ')})` : 'none');
+  const rest = (r) => { const p = r.hits ? ['hits a White checker'] : []; if (r.made.length) p.push(`makes Blue's ${gkAnd(r.made)} point${r.made.length > 1 ? 's' : ''}`); if (r.given.length) p.push(`gives up Blue's ${gkAnd(r.given)} point${r.given.length > 1 ? 's' : ''}`);
+    const hit = r.blots.filter((b) => b.hit), safe = r.blots.filter((b) => !b.hit);
+    if (hit.length) p.push(`leaves ${gkAnd(hit.map((b) => `a blot on the ${b.point} point (White's best reply hits it on ${b.hit})`))}`);
+    if (safe.length) p.push(`leaves ${safe.length === 1 ? 'a blot' : 'blots'} on the ${gkAnd(safe.map((b) => b.point))} point${safe.length === 1 ? '' : 's'} that White's best reply never hits`);
+    return p.length ? p.join(', ') : 'makes no point and leaves no blot'; };
+  // White's blots short of its midpoint that a third checker on the anchor bears on, where only the play that moves the goalkeeper up gives it one
+  const near = f.onAnchor[1] > 2 && f.onAnchor[0] < 3 ? f.short[1].at.filter(([p, n]) => n === 1 && f.anchor > p && f.anchor - p <= 12).map((y) => y[0]) : [];
+  const third = near.length ? ` After ${f.leave} the anchor's third checker bears on the blot${near.length > 1 ? 's' : ''} on Blue's ${gkAnd(near)} point${near.length > 1 ? 's' : ''} and can hit without breaking the anchor; after ${f.keep} the anchor has no spare.` : '';
+  const s0 = shortText(f.short[0]), s1 = shortText(f.short[1]), d = f.shots[0].n - f.shots[1].n;
+  return ["# The goalkeeper (counted from the board and from White's best replies chosen at 3-ply; points in Blue's numbering unless they are called White's; rolls of 36)",
+    `- The decision: ${f.keep} keeps ${f.count === 1 ? 'a checker' : `${f.count} checkers`} on the ${f.q} point (White's ${gkWhite(f.q)}${f.q === 24 ? ', the ideal spot by the guideline' : ''}), ${f.q - f.anchor} pips behind Blue's anchor on the ${f.anchor} point (White's ${gkWhite(f.anchor)}); after ${f.leave} ${f.left ? `${f.left} ${f.left === 1 ? 'is' : 'are'} left` : 'none is left'} behind the anchor, which then has ${f.onAnchor[1]} checkers (${f.onAnchor[0]} after ${f.keep}).`,
+    `- Which job it has here: ${gkJobText(f)}.`,
+    `- White's checkers short of its midpoint (on Blue's 1 to 11 points${f.short[0].bar || f.short[1].bar ? ' or the bar' : ''}): ${s0 === s1 ? `${s0} after either play` : `${s0} after ${f.keep}, ${s1} after ${f.leave}`}.${third}`,
+    `- The race: before the roll Blue ${by(f.race[0])}; it ${two(f.race[1], f.race[2], by)}.`,
+    `- The points it guards (from its own down to the anchor, those White does not hold): ${f.guards.length} (White's ${gkPts(f.guards)})${f.held.length ? `; White holds its ${gkPts(f.held)} there` : ''}.`,
+    `- White's rolls after which Blue has a shot: ${two(f.shots[0].n, f.shots[1].n, String)}${f.rest[0].hits !== f.rest[1].hits ? ' (one play hits, so the difference is not the goalkeeper\'s alone)' : d > 0 ? `: it adds ${d}${d <= 2 ? ', next to nothing' : ''}` : ': it adds none'}. The goalkeeper's bullet gives this count. (That is how often White leaves a shot, not how often Blue or White hits.)`,
+    f.count > 1 ? '- White cannot hit it: two Blue checkers stand there.' : `- White's best reply hits the goalkeeper on ${roll(f.hit)}${!f.hit.n ? '' : f.pointed.n === f.hit.n ? ', pointing on it every time' : `, and points on it on ${roll(f.pointed)} of those`}.`,
+    `- The numbers that move it: ${open.length ? gkAnd(open.map((m) => `${m.d}s`)) : 'none'}${up ? `; the ${up.d} reaches the anchor` : ''}${shut.length ? `; ${gkAnd(shut.map((m) => `White's ${gkWhite(m.to)} blocks ${m.d}s`))}` : ''}.`,
+    `- The slots in front of it (White's open home points, the White spares and single checkers one number away, and Blue's rolls that would hit a White blot there): ${f.slots.length ? f.slots.map((y) => `its ${gkWhite(y.point)}: ${y.bear || 'no'} such checker${y.bear === 1 ? '' : 's'}, ${y.hit[0]} rolls after ${f.keep}, ${y.hit[1] || 'none'} after ${f.leave}`).join('; ') : 'none'}.`,
+    `- White's board: it has made ${f.home.length ? `its ${gkPts(f.home.map((w) => 25 - w))}` : 'no home point'}; its best reply makes a new one on ${two(f.newHome[0].n, f.newHome[1].n, String)}.`,
+    `- The rest of the roll (a hit, points made or given up, and blots outside White's home board): ${f.keep} ${rest(f.rest[0])}; ${f.leave} ${rest(f.rest[1])}.`,
+    ...(gammons ? ['- The gammons: their test stands above.'] : [])].join('\n');
+}
+// The rule's entry (rules-list.js)
+const GOALKEEPER_RULE = { name: 'goalkeeper', kind: 'checker', cards: { 'goalkeeper.md': { GOALKEEPER_RULES, GOALKEEPER_FACT } }, keeps: { goalkeeper: 'goalkeeper' }, failed: "the goalkeeper's counts failed",
+  fact: { of: GOALKEEPER_RULES, say: GOALKEEPER_FACT },
+  // (not where a play as good as the best treats the checker as the other one does: then it is not what separates them)
+  fits: (c) => { const f = goalkeeperFits(c.best.b, c.cmp.b, c.opening); return f && !nearlyBest(c, (p) => gkAnchor(p.b) === f.anchor && !gkBehind(p.b, f.anchor) === !gkBehind(c.cmp.b, f.anchor)) ? f : null; },
+  run: async (c, fit) => {
+    const pl = [c.best, c.cmp], K = pl[fit.keep], L = pl[fit.leave], f = goalkeeperFacts(c.pre, K, L, fit, c.rows3.get(K.name), c.rows3.get(L.name)), gm = c.x.gammons;
+    return { block: `${gkText(f, !!(gm && !gm.error))}\n\n${GOALKEEPER_RULES}`, words: "the goalkeeper's counts",
+      rec: { goalkeeper: { plays: [K.name, L.name], point: 25 - f.q, anchor: 25 - f.anchor, job: f.job, guards: f.guards.length, short: f.short[0].n, race: f.race[0], shots: [f.shots[0].n, f.shots[1].n], hit: f.hit.n, pointed: f.pointed.n, secs: c.secs() } } };
+  } };
+// ---- (the rules batch, 31 December 2026) Prime against prime (rules/cards/primevprime.md): a checker play where, after a compared play, both
+// sides hold four or more points in a row with an opposing checker behind them. The counts are board arithmetic (the reference:
+// reference/books-rules/prime_counts.py); the trapped-checker test is four boards valued as `variants` values them (pageTests).
+const PRIMEVPRIME_RULES = "# Prime against prime: the rule (it applies to this decision: after a compared play both sides hold four or more points in a row with an opposing checker behind them; the counts and the trapped-checker test are above)\n- **Name both primes once, each with its points** (\"Blue's 4 to 8 against White's 3 to 6\"). **Weigh them in this order, and give a count only where the plays differ in it:** (1) length: a prime longer by one point is usually the favourite's, by two nearly always; (2) growth: the rolls next turn that make it longer, which decide most often when the lengths are level; (3) the race, last.\n- **The race is no reason for either play where it is about the same after both, and being behind is none by itself.** Being behind helps only when the primes are level and each side has fewer than about 20 spare pips (two or three rolls) before its prime must break; with 30 or more it does not. Say whose spare pips run out first, never \"the trailer is the favourite\". The side that must break first usually loses ([Backgammon Galaxy, \"Prime vs. Prime\"](https://www.backgammongalaxy.com/prime-vs-prime)).\n- **The trapped-checker test says whether the primes are the reason:** the cause, part or small, as given above. Where a count points to the other play, it belongs in what tempts, not in why the best play wins.\n- **At the table:** whose prime is longer, whose has more rolls to grow, and only then who can wait longer.";
+const PRIMEVPRIME_FACT = "The primes' counts are in the data: each length, each count of rolls that make a prime longer, each count of spare pips and the race must equal the data's; a prime given as the cause, part or small only as the trapped-checker test says; being behind in the race is given as a help only where the primes are level and the spare pips are under about 20 a side; no equity and no percentage.";
+const PV_MIN = 4, PV_COUNTED = 3;      // the trigger's length; a run of three is counted too (a play may cut a prime to three)
+// The longest run of n or more made points of the side whose view b is, with an opposing checker behind it (lower points, or on the bar):
+// { len, lo } in that side's numbering, or null. Of two as long the lower one.
+function pvRun(b, n) {
+  let best = null, r = 0, first = b[0] > 0 ? 0 : 1; while (first <= 24 && first > 0 && b[first] >= 0) first++;      // the opposing checker furthest behind (0: on the bar)
+  for (let p = 1; p <= 24; p++) {
+    r = b[p] >= 2 ? r + 1 : 0;
+    if (r >= n && first < p - r + 1 && r > (best ? best.len : 0)) best = { len: r, lo: p - r + 1 };
+  }
+  return best;
+}
+const pvBoth = (b) => !!(pvRun(b, PV_MIN) && pvRun(flip(b), PV_MIN));
+// The rolls of 36 next turn with which that side can make its run longer, the other side standing still.
+async function pvGrow(b, len, g) {
+  const n = await Promise.all(ROLLS21.map(async ([d1, d2]) => ((await job({ cmd: 'moves', board: b, d1, d2, g })).some((m) => { const r = pvRun(m.b, PV_COUNTED); return r && r.len > len; }) ? (d1 === d2 ? 1 : 2) : 0)));
+  return n.reduce((s, w) => s + w, 0);
+}
+// One side's counts (its own view b; o: the other side's run in the other's numbering): the run, the opposing checkers behind it (how many of
+// them on the bar), the growth, and the spare pips: what its checkers beyond the pair on each point of the run can play down to the run's
+// lowest point, without those behind the other side's run.
+async function pvSide(b, r, o, g) {
+  const len = r ? r.len : 0, wall = o ? 25 - o.lo : 24; let behind = 0, spare = 0;
+  if (r) {
+    behind = b[0]; for (let p = 1; p < r.lo; p++) if (b[p] < 0) behind -= b[p];
+    for (let p = r.lo + 1; p <= wall; p++) if (b[p] > 0) spare += (b[p] - (p < r.lo + len ? 2 : 0)) * (p - r.lo);
+  }
+  return { len, lo: r ? r.lo : 0, behind, bar: r ? b[0] : 0, grow: await pvGrow(b, len, g), spare };
+}
+async function pvCounts(b, g) {
+  const f = flip(b), B = pvRun(b, PV_COUNTED), W = pvRun(f, PV_COUNTED), [me, op] = pips(b), [blue, white] = await Promise.all([pvSide(b, B, W, g), pvSide(f, W, B, g)]);
+  return { blue, white, lead: op - me };      // lead: Blue's in the race
+}
+// The trigger: both sides primed after a compared play, not on turns 1 and 2, and the plays differ in a count. The counts after both, or null.
+async function primeFits(A, B, g, opening) {
+  if (opening || !(pvBoth(A) || pvBoth(B))) return null;
+  const n = await Promise.all([pvCounts(A, g), pvCounts(B, g)]);
+  return JSON.stringify(n[0]) === JSON.stringify(n[1]) ? null : n;
+}
+// The trapped-checker test's two changes, the same after both plays (A, B): the checkers behind the other side's run, and any on the bar, put on
+// their own side's midpoint; where an opposing checker stands there after either play, on the nearest point behind it that has none, still in
+// front of the run; without one the change is not made. Where a play leaves no run, the other play's line counts.
+function primeChanges(A, B) {
+  const change = (X, Y, me, you) => {                       // X, Y in the primed side's view: the trapped checkers are negative there
+    const rs = [pvRun(X, PV_COUNTED), pvRun(Y, PV_COUNTED)], top = Math.max(...rs.map((r) => (r ? r.lo + r.len - 1 : 0)));
+    let to = 12; while (to > top && (X[to] > 0 || Y[to] > 0)) to--;
+    if (to <= top) return null;
+    const move = (b, i) => { const lo = (rs[i] || rs[1 - i]).lo, y = b.slice(); let n = y[0]; y[0] = 0; for (let p = 1; p < lo; p++) if (y[p] < 0) { n -= y[p]; y[p] = 0; } y[to] -= n; return y; };
+    return { label: `${you}'s checkers behind ${me}'s prime put on ${you}'s ${to === 12 ? 'midpoint' : `${25 - to} point`}`, move };
+  };
+  const w = change(A, B, 'Blue', 'White'), b = change(flip(A), flip(B), 'White', 'Blue');
+  return [w && { label: w.label, change: w.move }, b && { label: b.label, change: (x, i) => flip(b.move(flip(x), i)) }];
+}
+const pvWord = (s) => (s == null ? null : s >= GAP_CAUSE ? 'the cause' : s >= GAP_PART ? 'part' : s > -0.1 ? 'small' : 'not a reason');
+const pvVerdict = (s) => (s == null ? shareWords(s) : s >= GAP_CAUSE ? `${shareWords(s).replace(': ', ', ')}: the cause` : s >= GAP_PART ? `${shareWords(s)}: part` : s > -0.1 ? 'the gap stays, or nearly: small' : shareWords(s));
+// The counts by which a prime points to the other play: its length, then its growth, where the lengths are level or say the same (a longer or
+// faster Blue prime is Blue's good, White's its bad).
+const PV_GROW = 5;      // a difference in growth that says something (the card's test: 361 of 442); a roll or two does not
+function pvAgainst(n) {
+  const out = [];
+  for (const [s, who, sign] of [['blue', "Blue's", 1], ['white', "White's", -1]]) {
+    const len = (n[0][s].len - n[1][s].len) * sign, grow = (n[0][s].grow - n[1][s].grow) * sign;
+    if (len < 0) out.push(`${who} length`); if (len <= 0 && grow <= -PV_GROW) out.push(`${who} growth`);
+  }
+  return out;
+}
+// Is Blue's prime plainly better after the best play, or White's worse: longer, or level and growing on 5 rolls more (the card's own test: 361 of 442)?
+const pvBetter = (n) => [['blue', 1], ['white', -1]].some(([s, k]) => { const l = (n[0][s].len - n[1][s].len) * k; return l > 0 || (!l && (n[0][s].grow - n[1][s].grow) * k >= PV_GROW); }) && !pvAgainst(n).length;
+function primeText(names, n, tests, rows, hit) {
+  const ag = pvAgainst(n), other = ag.length > 0 && !(n[0].blue.len > n[1].blue.len || n[0].white.len < n[1].white.len);
+  const run = (other) => (x) => (x.len ? `${x.len} points in a row (its ${x.lo} to ${x.lo + x.len - 1}), ${x.behind} ${other} checker${x.behind === 1 ? '' : 's'} behind them${x.bar ? ` (${x.bar} on the bar)` : ''}, longer next turn on ${x.grow} of 36 rolls`
+    : `no three points in a row with a checker behind them, such a row next turn on ${x.grow} of 36 rolls`);
+  const two = (f) => { const [a, b] = n.map(f); return a === b ? `after both plays: ${a}` : `after ${names[0]}: ${a}; after ${names[1]}: ${b}`; }, race = (x) => (x.lead ? `Blue ${x.lead > 0 ? 'leads' : 'trails'} by ${Math.abs(x.lead)}` : 'level');
+  const L = ['# Prime against prime (the prime rule; counted on the board after each play, White on roll; a prime grows with the other side standing still)',
+    ...[['Blue', 'White', 'blue'], ['White', 'Blue', 'white']].map(([who, other, s]) => `- ${who}'s prime, ${two((x) => run(other)(x[s]))}.`),
+    `- The race, ${two(race)}. Spare pips (what a side's other checkers can play before they pass its prime's lowest point): Blue's, ${two((x) => x.blue.spare)}; White's, ${two((x) => x.white.spare)}.`];
+  for (const [who, s] of [['Blue', 'blue'], ['White', 'white']]) if (n.some((x) => x[s].len >= 6)) L.push(`- ${who} has a full prime (six in a row): length and growth say no more about it. What counts is how long it holds: its spare pips, and the turns it moves nothing else (on the bar).`);
+  if (other) L.push(`- Pointing to ${names[1]}, not to ${names[0]}: ${ag.join(', ')}. That is what tempts, not why ${names[0]} is better.`);
+  L.push(`- The trapped-checker test, the same change after both plays (it also moves the race): ${tests.map((t, i) => { const r = t && rows.find((y) => y.label === t.label); return r ? `"${r.label}": ${!i && other && r.share != null && r.share >= GAP_CAUSE ? `${shareWords(r.share).replace(': ', ', ')}, but not because of the prime's length or growth, which point the other way: say what those White checkers can do after ${names[1]} (a blot they hit, a way out) that they can't after ${names[0]}` : pvVerdict(r.share)}` : `${i ? "Blue's checkers behind White's" : "White's checkers behind Blue's"} prime: no free point to put them on, not tested`; }).join('; ')}.${rows.length ? ' These tests are made: in `reasons` give basis "test" and the label as the source; do not run them again.' : ''}`);
+  if (hit) L.push(`- The hit's rule applies here too. By the test above ${hit === 'primes' ? 'the primes lead; the hit gets a clause' : 'the hit leads'}.`);
+  return L.join('\n');
+}
+// The rule's entry (rules-list.js): both sides primed after a compared play, and a count in which the plays differ
+const PRIME_RULE = { name: 'prime', kind: 'checker', cards: { 'primevprime.md': { PRIMEVPRIME_RULES, PRIMEVPRIME_FACT } }, keeps: { prime: 'prime' }, failed: 'the prime against prime counts failed',
+  fact: { of: PRIMEVPRIME_RULES, say: PRIMEVPRIME_FACT },
+  fits: (c) => primeFits(c.best.b, c.cmp.b, c.g, c.opening),
+  run: async (c, n) => {
+    c.mark('engine: prime against prime (the trapped-checker test)');
+    const names = [c.best.name, c.cmp.name], tests = primeChanges(c.best.b, c.cmp.b), { gap, rows, evaluated } = await pageTests(c, tests.filter(Boolean));
+    const share = tests.map((t) => { const r = t && rows.find((y) => y.label === t.label); return r && r.share != null ? +r.share.toFixed(3) : null; });
+    const hit = [c.x.tempo, c.x.blitz, c.x.doublehit].some((r) => r && !r.error) ? (share[0] != null && share[0] >= GAP_CAUSE && pvBetter(n) ? 'primes' : 'hit') : null, s = (x) => `${x.len} from ${x.lo}, grows ${x.grow}, spare ${x.spare}`;
+    return { block: `${primeText(names, n, tests, rows, hit)}\n\n${PRIMEVPRIME_RULES}`, words: 'prime against prime',
+      rec: { prime: { plays: names, blue: n.map((x) => s(x.blue)), white: n.map((x) => s(x.white)), race: n.map((x) => x.lead), gap: +gap.toFixed(4), share_white: share[0], share_blue: share[1], word: pvWord(share[0]), leads: hit, evaluated, secs: c.secs() } } };
+  } };
 // ---- (the rules build) Both sides of a cube decision (rules/cards/cubesides.md; R1's notes of 17 December 2026): the block
 // on every cube decision's deep calls; in a money game with the Jacoby rule, the cube in the centre and doubling right, the
 // Jacoby-off verdict tooGoodFacts works out (jo) as one fact line.
@@ -3320,6 +3848,10 @@ function csText(jo) {
   if (jo) L.push(`- With the Jacoby rule, an undoubled gammon counts as a single game, so the doubler can't be too good from the centre; with the rule off (${TOOGOOD_PLY}-ply): ${jo.verdict} (equities for checking only, not for the text: ${JSON.stringify(jo.check)}).`);
   return L.join('\n');
 }
+// The rule's entry (rules-list.js): every cube decision, before the other rules' blocks; in the timing record only where the Jacoby line is given
+const CUBESIDES_RULE = { name: 'cubesides', kind: 'cube', cards: { 'cubesides.md': { CUBESIDES_RULES } }, keeps: { cubesides: 'cubesides' }, failed: 'both sides of the cube failed', stands: 'first',
+  fits: () => true,
+  run: async (c) => ({ block: `${csText(c.jo || null)}\n\n${CUBESIDES_RULES}`, words: c.jo && !c.x.toogood ? 'both sides of the cube (the Jacoby-off verdict)' : '', rec: { cubesides: c.jo ? { jacoby_off: c.jo.verdict } : null } }) };
 // ---- (step 7.3c, rule 6) A back game in prospect (rules/cards/backgame-prospect.md; flaw report 6). bgProspect(b) is the
 // toolkit's prospect_facts(b), key for key (tests/analyzer/backgame/test_parity.py): for the side S positive in b (its own
 // numbering; the leader negative), not already in a back game, trailing in the race, with (a) five or more checkers back
@@ -3404,6 +3936,23 @@ function bpText(names, pd, dec) {
   return L.join('\n');
 }
 const BG_PROSPECT_RULES = "# A back game in prospect: the rule (it applies here: a side trails with five or more checkers back, or one point and a blot in the other home board; the facts and the decline test are above)\n- **Could a side be playing toward a back game?** (flaw report 6, the user's of 2026-12-05) With many checkers back, being hit may help its timing. Name the idea where it bears on the play; don't judge the plays by shots and hits alone.\n- **Timing first:** the deficit after the play and after the likely hits (after_hits), against the published figure with the raise (could_become). Below the raised figure, a hit leaves the side short of timing; well above it, timed.\n- **Does White want to hit?** Give the decline test's count in the bullet it supports, its margin in words; if hitting is better on nearly every roll, White is not helping Blue's back game.\n- **Does being hit help?** Only a test says so: the free hit (`variants` with `versus`, the outfield blot put on the bar after both plays) and, for timing, a short ladder (spares moved to make the deficit smaller and larger), declared with `reasons`. Without it, say that whether a hit helps was not tested.\n- **At the table:** before welcoming a hit for timing, count the deficit against the published figure plus 10 to 15 for each checker beyond four.\n- **Sources**, to name an idea, not to quote: [backgammon101, \"Doubling in backgames\"](https://backgammon101.com/doubling-in-backgames/); [Robertie, \"Backgame Timing\"](https://thegammonpress.com/mar-15-2022-backgame-timing/); [Ortega, \"The Back Game\"](https://bkgm.com/articles/Ortega/TheBackgame/); [Woolsey, \"Anatomy of a Backgame\"](https://bkgm.com/articles/GOL/Mar00/back.html); [Goldfarb, \"Backbreakers\"](https://bkgm.com/articles/Goldfarb/Backgames-Backbreakers/index.html); [Olsen, \"Holding Games & Back Games\"](https://www.backgammongalaxy.com/holding-games-and-back-games).";
+// The rule's entry (rules-list.js): board facts after each compared play, then the decline test where Blue is in prospect with an outfield blot
+// (the worker's moves and eval jobs)
+const PROSPECT_RULE = { name: 'prospect', kind: 'checker', cards: { 'backgame-prospect.md': { BG_PROSPECT_RULES } }, keeps: { prospect: 'prospect' }, failed: 'the back game in prospect failed',
+  fits: (c) => { const pds = c.opening ? [] : [c.best, c.cmp].map((p) => prospectData(p.b)); return pds.some(Boolean) && pds; },
+  run: async (c, pds) => {
+    c.mark('engine: back game in prospect (the decline test)'); c.step('Deep pass: a back game in prospect, the decline test…');
+    const pl = [c.best, c.cmp], names = pl.map((p) => p.name), dec = [];
+    for (const [i, p] of pl.entries()) {
+      if (!(pds[i] && pds[i].blue && pds[i].blue.outfield_blots.length)) { dec.push(null); continue; }
+      try { dec.push(await declineTest(p.b, c.g)); } catch (e) { dec.push(ruleError(e)); }
+    }
+    return { block: `${bpText(names, pds, dec)}\n\n${BG_PROSPECT_RULES}`,
+      words: dec.some((d) => d && d.error) ? 'the decline test failed' : dec.some(Boolean) ? 'the back game in prospect (the decline test)' : 'the back game in prospect',
+      // (7.4c) strings and objects only, no arrays in arrays: the database refuses them in a timing record
+      rec: { prospect: { plays: names, sides: pds.map((d) => (d ? Object.keys(d).join(' ') : '')), trigger: pds.map((d) => (d ? Object.fromEntries(Object.entries(d).map(([k, v]) => [k, v.trigger])) : null)),
+        decline: dec.map((d) => (d && !d.error ? { rolls: d.rolls, hitting_better: d.hitting_better, declining_better: d.declining_better, margin: d.average_margin == null ? null : +d.average_margin.toFixed(3), secs: d.secs } : d)), secs: c.secs() } } };
+  } };
 // ---- (step 7.3c, rule 7) Too good, and what would make it a take (rules/cards/toogood.md; flaw report 7). Cube decisions,
 // not on turns 1 and 2. Question 1: doubling is right (double/take or double/pass) and an undoubled gammon counts
 // (gammonsCount). Question 2: the verdict is too good, or the Jacoby rule alone makes it a double (money, Jacoby, the cube
@@ -3475,6 +4024,14 @@ async function cubeVariantsExec(input, g) {
   return out;
 }
 const TOOGOOD_RULES = "# Too good, and what would make it a take: the rule (it applies to this cube decision; which questions, the verdict and the facts are above)\n- **Every double where gammons count asks: is it too good?** (flaw report 7, the user's of 2026-12-06.) Where question 1 is above, one bullet whose label is its claim (\"**Not too good: a single win is worth the cash at this score**\") says why Blue is not too good: the score arithmetic above (where the cash, a single win, a gammon, a loss and a gammon loss each lead, and the gammons playing on needs for each loss, as the ratio in words) or, in a money game, the rule that playing on needs more gammons than twice the losses plus the gammon losses; then the counts a player can make, from the data above (Blue's rolls that point on a blot against those that hit loose, White's return hits, Blue's own checkers back, White's anchor or entering numbers); then one or two variants from `cube_variants` that would tip it to too good, each with its verdict.\n- **What would make it a take** (question 2: too good, or a double only because of the Jacoby rule): one bullet with single changes found with `cube_variants`, in two lists that are never combined: the doubler's side weakened (a blot left, a point given up, a checker sent back, fewer builders) and the receiver's side strengthened (an anchor, a home point, a checker entered or escaped, a better race). One change a variant, each with the verdict that shows double/take.\n- **The figures:** the match equities and the Jacoby-off equities above are for checking only. In the text, verdicts, away-scores and counts of rolls; never a percentage, a take point or a winning chance.\n- **At the table:** at a match score, ask what a single win does to the score before playing on for the gammon: too good needs White nearly out of the game.";
+// The rule's entry (rules-list.js); the Jacoby-off verdict is kept in c.jo for both sides of the cube, also where neither question fires
+const TOOGOOD_RULE = { name: 'toogood', kind: 'cube', cards: { 'toogood.md': { TOOGOOD_RULES } }, keeps: { toogood: 'toogood' }, failed: 'too good (rule 7) failed', tool: cubeVariantsTool,
+  fits: (c) => tooGoodFacts(c.g, c.opening, c),
+  run: async (c, f) => {
+    c.mark('engine: too good (rule 7)');
+    return { block: `${tgText(f)}\n\n${TOOGOOD_RULES}`, words: `too good (rule 7${f.jacoby_off ? ', the Jacoby-off verdict' : ''})`,
+      rec: { toogood: { q1: f.q1, q2: f.q2, verdict: f.verdict, jacoby_off: f.jacoby_off ? f.jacoby_off.verdict : null, needed: f.arith && f.arith.gammons_needed_for_each_loss != null ? +f.arith.gammons_needed_for_each_loss.toFixed(2) : null, secs: c.secs() } } };
+  } };
 // ---- (step 7.3d, rule 4) Double now or wait in a short bear-off (flaw report 4, the user's of 2026-12-05; rules/cards/
 // waitdouble.md). The toolkit's waitdouble_facts (bgx.py waitdouble), ported line for line: the 1,296 sequences of Blue's
 // roll and White's reply, each line (doubling now, holding) with the right cube action at each point and the best
@@ -3705,6 +4262,141 @@ function wdGridIn(text, f) {
   if (f) { const block = '```rollgrid\n' + JSON.stringify(f.grid) + '\n```'; t = WD_MARK.test(t) ? t.replace(WD_MARK, () => block) : `${t}\n\n${block}`; }
   return t.replace(new RegExp(WD_MARK.source, 'gm'), '').replace(/\n{3,}/g, '\n\n').replace(/\s+$/, '');
 }
+// The rule's entry (rules-list.js); the count stays on the explanation (x.wdf) for the roll grid the page adds
+const WAITDOUBLE_RULE = { name: 'waitdouble', kind: 'cube', cards: { 'waitdouble.md': { WAITDOUBLE_RULES } }, keeps: { waitdouble: 'waitdouble' }, failed: 'double now or wait (rule 4) failed',
+  fits: (c) => { c.x.wdf = null; return waitDoubleNow(); },
+  run: async (c, f) => {
+    c.mark('page: double now or wait (rule 4)');
+    const block = `${wdText(f)}\n\n${WAITDOUBLE_RULES}`; c.x.wdf = f;
+    return { block, words: 'double now or wait (rule 4, an exact count)', rec: { waitdouble: { gains: f.gains, losses: f.losses, struck: f.struck, groups: f.groups.length, secs: c.secs(), solver_ms: S.res.wd ? S.res.wd.ms : null } } };
+  } };
+// ------------------------------------------------------------- the list of rules (30 December 2026; how one is added: rules/README.md)
+// A rule is one module (rule-*.js) with its text inside, and gives one entry; the deep pass (deep-pass.js), the fact verifier's prompt and the
+// timing record (copy.js) and the tools offered to Claude (deeper.js) walk this list and are not edited for a new rule. An entry:
+//   name    its name: here, in rules/positions.json, for tools/reach.py
+//   kind    'checker' or 'cube': the decisions it is asked about (a checker rule only where there is a second play to compare)
+//   cards   { 'hitrole.md': { HITROLE_RULES, HITROLE_FACT } }: its card in rules/cards and the constants whose text the card holds, word for
+//           word (tests/build/test_rules.py)
+//   keeps   { hitrole: 'hitrole' }: its key in the timing record, and the field of the explanation (x) the record is kept in
+//   fits    (c) => does it fit? What it gives back (anything but null, false, 0 or '') is handed to run. May ask the engine.
+//   run     async (c, fit) => null, or { block, rec, words }: block, the figures and the rule's text for the deep data (without one the
+//           writer is told nothing); rec, { hitrole: {...} }, small and flat, no arrays in arrays (the database refuses them); words, what
+//           the stamp's engine line says
+//   failed  what the engine line says when it threw ("the hit checker's role failed")
+// and only where it needs them:
+//   fact    { of: HITROLE_RULES, say: HITROLE_FACT }: the fact verifier's clause, given where the text's first line is in the data (or: a second text of the rule's, the same)
+//   tool    (T, g) => a tool offered to Claude where the rule fired
+//   early   async (c) => a hook before the Why step, kept in c.early[name]; c.start(name) there starts its own engine copies (c.take(name)
+//           hands them to run; what is not taken is ended)
+//   stands  'first' or 'last': its block before or after the others'; else the blocks stand in the list's order
+//   timing  (rec) => what of its record goes into the timing record; else all of it
+//   errorIn (fit) => under which of its keys an error is kept; else the first
+//   off     ['p2', 'the pay-now test']: its switch on the before-and-after screen (SCREEN.off), and its name there
+//   late    true: whether it fires is known only after its work (tools/reach.py then does the work too)
+// A rule that throws, in early, fits or run, never breaks an explanation: { error } under its key, "... failed" in the engine line, no block.
+//
+// The order is the order the rules run in, which is the order of the engine line's words; a later one uses what an earlier one valued (c.known).
+const RULE_LIST = [
+  PAYNOW_RULE, NEXTTURN_RULE, STRUCTURE_RULE, TEMPO_RULE, DOUBLEHIT_RULE, ACEPOINT_RULE, GAMMONTRADE_RULE, GAMMONS_RULE, HITROLE_RULE, GOALKEEPER_RULE, PRIME_RULE, CASHCOUNT_RULE, PROSPECT_RULE,
+  TOOGOOD_RULE, WAITDOUBLE_RULE, CUBESIDES_RULE,
+];
+const ruleError = (e) => ({ error: String((e && e.message) || e).slice(0, 200) });
+// What the rules share (c). Both kinds: x (the explanation), step (the line on the screen), mark (a timed step), g, pre (the board before the
+// roll), opening, known (evaluations at VARIANTS_PLY with White on roll, by board: valuesKnown), secs() since the rule began. A checker play: best
+// and cmp (the two plays compared), rows3 (White's 3-ply replies, by play name), why (the Why groups), top and facts (the top plays and their
+// facts), shots() (White's shots after the two plays), factsOf(p). A cube decision: jo, the Jacoby-off verdict once "too good" worked it out.
+function rulesContext(kind, x, step, o) {
+  const c = { kind, x, step, g: S.pos.g, pre: S.pos.board, known: new Map(), early: {}, broken: {}, copies: {}, t0: performance.now(), ...o };
+  c.mark = (name) => { if (step.mark) step.mark(name); };
+  c.secs = () => Math.round(performance.now() - c.t0) / 1000;
+  c.factsJob = (plays) => job({ cmd: 'facts', afters: plays.map((p) => p.b), before: c.pre, g: c.g });
+  let shots = null;
+  c.shots = () => (shots = shots || c.factsJob([c.best, c.cmp]).then((f) => [f[0].shots, f[1].shots]));      // one job, whoever asks first
+  c.factsOf = async (p) => { const i = (c.top || []).indexOf(p); return i >= 0 && c.facts ? c.facts[i] : (await c.factsJob([p]))[0]; };
+  c.start = (name) => { c.copies[name] = pnBurst(); };
+  c.take = (name) => { const b = c.copies[name] || null; delete c.copies[name]; return b; };
+  const mine = RULE_LIST.filter((r) => r.kind === kind), sw = mine.filter((r) => r.off), off = SCREEN.off || {};
+  c.offs = sw.filter((r) => off[r.off[0]]);
+  x.stepsOff = c.offs.length ? Object.fromEntries(sw.map((r) => [r.off[0], c.offs.includes(r)])) : null;
+  c.rules = kind === 'checker' && !c.cmp ? [] : mine.filter((r) => !c.offs.includes(r));
+  for (const r of mine) for (const f of Object.values(r.keeps)) x[f] = null; x.pageTests = null;
+  return c;
+}
+// The hooks before the Why step, and the end of engine copies nobody took.
+async function rulesEarly(c) {
+  for (const r of c.rules) if (r.early) try { c.early[r.name] = await r.early(c); } catch (e) { c.broken[r.name] = e || new Error('it failed'); }
+}
+function rulesEnd(c, only) { for (const n of only ? [only] : Object.keys(c.copies)) { const b = c.take(n); if (b) b.pool.terminate(); } }
+// The rules of this decision, one after the other: their blocks as one text for the deep data; their records on x, their words in x.deepEngine.
+async function rulesRun(c) {
+  const x = c.x, blocks = { first: [], mid: [], last: [] };
+  for (const r of c.rules) {
+    let fit = null, out = null; c.t0 = performance.now();
+    try {
+      if (c.broken[r.name]) throw c.broken[r.name];
+      fit = await r.fits(c); out = (fit && await r.run(c, fit)) || {};
+      for (const [k, v] of Object.entries(out.rec || {})) x[r.keeps[k]] = v;
+    } catch (e) {
+      const keys = fit && r.errorIn ? r.errorIn(fit) : Object.keys(r.keeps).slice(0, 1);
+      for (const k of keys) x[r.keeps[k]] = ruleError(e);
+      out = { words: r.failed }; rulesEnd(c, r.name);
+    }
+    if (out.words) x.deepEngine += `; ${out.words}`;
+    if (out.block) blocks[r.stands || 'mid'].push(`\n\n${out.block.replace(/^\n+/, '')}`);
+  }
+  rulesEnd(c);
+  if (c.offs.length) x.deepEngine += `; ${c.offs.map((r) => r.off[1]).join(' and ')} switched off on the screen`;
+  return [...blocks.first, ...blocks.mid, ...blocks.last].join('');
+}
+// Boards valued as `variants` values them (Blue's equity with White on roll): only those not in `known`, which then holds them all.
+async function valuesKnown(boards, g, known) {
+  const need = boards.filter((b, i) => !known.has(b.join()) && boards.findIndex((y) => y.join() === b.join()) === i);
+  const got = need.length ? await varValues(need, g, VARIANTS_PLY) : [];
+  need.forEach((b, i) => known.set(b.join(), got[i]));
+  return { cubes: boards.map((b) => known.get(b.join())), evaluated: need.length };
+}
+// (31 December 2026) The gap tests a rule has the page make, instead of asking the writer for them: tests, [{ label, change }], change a function
+// (board, 0 for the best play or 1 for the other) => the board after the change, or null where it can't be made; the same change after both compared plays, valued as `variants` with
+// `versus` values it, in one list of jobs. A test that can be made after one play only is left out. They count as made: kept on the explanation
+// (x.pageTests) under their labels, for the tool `reasons` and the fact verifier's list (deepTools, reasonsBlock). A label is said once in a run.
+async function pageTests(c, tests) {
+  const at = tests.map((t) => ({ t, a: t.change(c.best.b.slice(), 0), b: t.change(c.cmp.b.slice(), 1) })).filter((r) => r.a && r.b), base = [c.best.b, c.cmp.b];
+  const { cubes, evaluated } = await valuesKnown([...base, ...at.flatMap((r) => [r.a, r.b])], c.g, c.known), v = cubes.map((y) => -y.equity_nd), gu = v[0] - v[1];
+  const rows = at.map(({ t }, i) => { const gap = v[2 + 2 * i] - v[3 + 2 * i]; return { after: c.best.name, versus: c.cmp.name, label: t.label, kind: 'gap', gap_unchanged: gu, gap, share: gapShare(gu, gap), page: true }; });
+  c.x.pageTests = [...(c.x.pageTests || []), ...rows];
+  return { gap: gu, rows, evaluated };
+}
+// Is there a play within `within` of the best, not one of the two compared, that has the feature f (p => ...)? Then the feature is not what separates
+// them: a rule about it says so or stays silent (the judge's reading of the reach lists, 31 December 2026).
+const nearlyBest = (c, f, within = GAP_MIN) => (c.top || []).find((p) => p !== c.best && p !== c.cmp && p.name !== c.cmp.name && p.err <= within && f(p)) || null;
+// What a test's share says, in words (the limits are the gap test's own: GAP_CAUSE, GAP_PART).
+function shareWords(s) {
+  if (s == null) return 'the two plays are too close for the test to show a cause';
+  if (s >= 1.1) return 'the whole gap goes, and the other play becomes the better one';
+  if (s >= 0.9) return 'the whole gap goes: the two plays are about equal';
+  if (s >= 0.75) return 'most of the gap goes';
+  if (s >= GAP_CAUSE) return 'half the gap or more goes';
+  if (s >= GAP_PART) return 'part of the gap goes, less than half';
+  if (s > -0.1) return 'the gap stays: not a reason';
+  return 'the gap grows: not a reason';
+}
+// The rules' part of a run's timing record, or null; the keys in the order they always had (a cube decision's is not the list's).
+const CUBE_KEYS = ['waitdouble', 'cubesides', 'toogood'];
+function rulesRecord(x) {
+  const o = {}, at = (r) => (r.kind === 'cube' ? CUBE_KEYS.indexOf(r.name) : -1);
+  for (const r of RULE_LIST.slice().sort((a, b) => at(a) - at(b))) {
+    for (const [k, f] of Object.entries(r.keeps)) if (x[f]) o[k] = r.timing && !x[f].error ? r.timing(x[f]) : x[f];
+    if (r === NEXTTURN_RULE && x.stepsOff) o.off = x.stepsOff;
+  }
+  return Object.keys(o).length ? o : null;
+}
+// The fact verifier's clauses of the rules whose text is in the data (the hit checker's came last, and stays there).
+function rulesFacts(base) {
+  const s = String(base), has = (r) => r.fact && [r.fact.of, r.fact.or].some((t) => t && s.includes(t.slice(0, t.indexOf('\n'))));
+  return RULE_LIST.filter(has).sort((a, b) => !!a.fact.last - !!b.fact.last).map((r) => ' ' + r.fact.say).join('');
+}
+// The tools of the rules that fired on the open explanation.
+const rulesTools = (kind, T, g) => RULE_LIST.filter((r) => { const v = r.tool && r.kind === kind && S.explain && S.explain[Object.values(r.keeps)[0]]; return v && !v.error; }).map((r) => r.tool(T, g));
 // (29 December 2026) A cube decision is rolled out before anything else is worked out for it, as a checker play's close plays are: the
 // verdict, the table, the rules' facts below and the text then rest on the same rollout, and so do the panel and what BG Play keeps.
 // Not where no contact is left (a race, a bear-off: the user's decision, 4-ply is right there), nor where there is nothing to decide.
@@ -3734,36 +4426,10 @@ async function deepEnginePass(x, step) {
   if (r.kind !== 'checker') {
     const no = await deepCube(r, g, step); if (S.res !== r) return null;
     x.deepCase = { hidden: false }; x.deepEngine = no ? `Open Sage at 4-ply (${no})` : 'Open Sage, a rollout of the cube decision';
-    // (step 7.3c, rule 7) too good, and what would make it a take: after the cube data
-    x.toogood = null; let tgBlock = ''; const joKeep = {};
-    try {
-      const t1 = performance.now(), f = await tooGoodFacts(g, isOpening(S.pos.board), joKeep);
-      if (f) {
-        if (step.mark) step.mark('engine: too good (rule 7)');
-        tgBlock = `\n\n${tgText(f)}\n\n${TOOGOOD_RULES}`;
-        x.toogood = { q1: f.q1, q2: f.q2, verdict: f.verdict, jacoby_off: f.jacoby_off ? f.jacoby_off.verdict : null, needed: f.arith && f.arith.gammons_needed_for_each_loss != null ? +f.arith.gammons_needed_for_each_loss.toFixed(2) : null, secs: Math.round(performance.now() - t1) / 1000 };
-        x.deepEngine += `; too good (rule 7${f.jacoby_off ? ', the Jacoby-off verdict' : ''})`;
-      }
-    } catch (e) { x.toogood = { error: String((e && e.message) || e).slice(0, 200) }; }
-    // (step 7.3d, rule 4) double now or wait: after the cube data and the too-good block
-    x.waitdouble = null; x.wdf = null; let wdBlock = '';
-    try {
-      const t1 = performance.now(), f = waitDoubleNow();
-      if (f) {
-        if (step.mark) step.mark('page: double now or wait (rule 4)');
-        wdBlock = `\n\n${wdText(f)}\n\n${WAITDOUBLE_RULES}`; x.wdf = f;
-        x.waitdouble = { gains: f.gains, losses: f.losses, struck: f.struck, groups: f.groups.length, secs: Math.round(performance.now() - t1) / 1000, solver_ms: S.res.wd ? S.res.wd.ms : null };
-        x.deepEngine += '; double now or wait (rule 4, an exact count)';
-      }
-    } catch (e) { x.waitdouble = { error: String((e && e.message) || e).slice(0, 200) }; }
-    // (the rules build) both sides of the cube decision (rules/cards/cubesides.md): every cube decision; the Jacoby-off
-    // verdict as one fact line where tooGoodFacts worked it out (money, the Jacoby rule, the cube centred, doubling right)
-    const csBlock = `\n\n${csText(joKeep.jo || null)}\n\n${CUBESIDES_RULES}`;
-    x.cubesides = joKeep.jo ? { jacoby_off: joKeep.jo.verdict } : null;      // (in the timing record only where the line is given)
-    x.deepEngine += joKeep.jo && !x.toogood ? '; both sides of the cube (the Jacoby-off verdict)' : '';
+    const blocks = await rulesRun(rulesContext('cube', x, step, { opening: isOpening(S.pos.board) }));        // the rules (rules-list.js): too good, double now or wait, both sides
     const v4 = cubeVerdict(r.levels[r.depth], S.pos.cube, S.pos.game).title, turned = !no && v4 !== cubeVerdict(cubeLevel(), S.pos.cube, S.pos.game).title;
     const how = no ? `4-ply evaluation (${no}: not rolled out)` : `rollout of the cube decision at truncated3 (3-ply early, 2-ply late, truncated at 7 moves, ${ROLLOUT.cubeGames(ROLLOUT.standard)} games; standard error ${Math.max(r.rollout.L.nd_se || 0, r.rollout.L.dt_se || 0).toFixed(3)})`;
-    return `# Deep pass (the project's deep pass for a cube decision, on the phone)\nThe cube verdict above is Open Sage's ${how}; the Cube section (Blue's 21 rolls grouped, with market losers) is in the data above.${turned ? `\nThe rollout overturned the 4-ply verdict, which was ${v4}.` : ''}${csBlock}${tgBlock}${wdBlock}`;
+    return `# Deep pass (the project's deep pass for a cube decision, on the phone)\nThe cube verdict above is Open Sage's ${how}; the Cube section (Blue's 21 rolls grouped, with market losers) is in the data above.${turned ? `\nThe rollout overturned the 4-ply verdict, which was ${v4}.` : ''}${blocks}`;
   }
   // (29 December 2026) What is rolled out goes by the ranking without any rollout (rankedBare), and what Claude is told is the same whether
   // a play was rolled out now or before: "Roll out" by hand at Standard is taken as it is, and only what is missing is rolled out; one
@@ -3782,7 +4448,7 @@ async function deepEnginePass(x, step) {
     if (need.length) await roll(need, `Deep pass: rolling out ${plural(need.length)}${had ? ` (${had} already rolled out)` : ''}`); else roRound(r, P, [], []);
     if (S.res !== r) return null;
     // close.py's second round: a play left out that now lands within 0.08 of the rolled-out best
-    const more = ROLLOUT.second(ranked(), (p) => roGood(p.ref), pick.length);
+    const more = ROLLOUT.second(rankedBare(5), (p) => roGood(p.ref), pick.length);
     if (more.length) {
       if (step.mark) step.mark(`engine: rollout, second round, ${plural(more.length)}`);
       await roll(more, `Deep pass: second round, rolling out ${more.length} more play${more.length > 1 ? 's' : ''}`);
@@ -3806,25 +4472,9 @@ async function deepEnginePass(x, step) {
   // the 16 within 0.32 where the 3-ply values scatter those), as the project's toolkit does (the user's decisions of
   // 2026-11-28 and 2026-11-29), so the hit counts here and in a chat agree.
   const rows3 = (x.rows3 = x.rows3 || new Map()), top5 = after.slice(0, 5);          // by play name; the tools reuse them
-  // (S5, P2) pay now or pay later: the trigger's board-only part now (its shots come with the facts), so that on a
-  // computer the extra engine copies start while the Why step runs; they end with the pay-now step, or here.
-  // (step 7.2) a step the screen switched off for a trial (SCREEN.off) is left out as where it does not fire; the stamp's
-  // engine line and the timing record say so
-  const off = SCREEN.off ? { p2: !!SCREEN.off.p2, n2: !!SCREEN.off.n2 } : null; x.stepsOff = off && (off.p2 || off.n2) ? off : null;
-  // (step 7.3b-2, K30) the two compared plays' real shots first (one facts job, milliseconds), so the extra copies start
-  // only on a real fit, never on the board-only part's pretend shots (12 copies started for nothing on the 3-1)
-  // (step 7.3b-2, rule 2) the ace-point trigger's board part; its shots come from the same facts job, and its copies start
-  // only when it fits
-  const pnMaybe = !!cmp && !opening && !(off && off.p2) && !!(payNowFits(S.pos.board, best.b, cmp.b, 0, 1) || payNowFits(S.pos.board, best.b, cmp.b, 1, 0));
-  const aceMaybe = !!cmp && !opening && aceBoardFits(S.pos.board);
-  let pnFit = null, pnShots = null, aceFit = false;
-  if (pnMaybe || aceMaybe) {
-    const f2 = await job({ cmd: 'facts', afters: [best.b, cmp.b], before: S.pos.board, g }); pnShots = [f2[0].shots, f2[1].shots];
-    if (pnMaybe) pnFit = payNowFits(S.pos.board, best.b, cmp.b, pnShots[0], pnShots[1]);
-    aceFit = aceMaybe && aceFits(S.pos.board, best.b, cmp.b, pnShots[0], pnShots[1], opening);
-  }
-  let burst = pnFit || aceFit ? pnBurst() : null; x.payNow = null; x.payNowBurst = null; x.ace = null;
-  const endBurst = () => { if (burst) burst.pool.terminate(); burst = null; };
+  // the rules (rules-list.js): what must begin before the Why step now (engine copies of their own), the rules themselves after the facts
+  const rc = rulesContext('checker', x, step, { best, cmp, opening, rows3, top: top5 });
+  await rulesEarly(rc);
   try {             // (the Why step and the facts: a failure there ends the extra copies too)
   if (cmp) {
     if (step.mark) step.mark('engine: 3-ply replies after the two compared plays');
@@ -3844,153 +4494,9 @@ async function deepEnginePass(x, step) {
     else { delete facts[i].white_best_reply; facts[i].white_best_reply_note = 'not computed up front for this play: call play_facts for its reply counts (chosen at 3-ply) if the answer needs them'; }
   }
   top5.forEach((p, i) => withBackGame(facts[i], p.b));            // back_game after the play, when a side is in one
-  } catch (e) { endBurst(); throw e; }
-  // (S5, P2) the whole trigger, with the shots after both plays; when it fires, the step and its section
-  let pnText = '';
-  if (pnFit) {
-    const fo = (p) => { const i = top5.indexOf(p); return i >= 0 ? facts[i] : null; };
-    let fc = fo(cmp);
-    try { if (!fc) fc = (await job({ cmd: 'facts', afters: [cmp.b], before: S.pos.board, g }))[0]; } catch (e) { endBurst(); throw e; }
-    const fit = payNowFits(S.pos.board, best.b, cmp.b, facts[0].shots, fc.shots), b2 = burst; burst = null;
-    if (fit) {
-      pnText = await payNowStep(x, step, fit, best, cmp, rows3, (p) => (p === best ? facts[0] : fc), b2, g);
-      x.deepEngine += x.payNow && x.payNow.error ? '; the pay now or pay later test failed' : `; pay now or pay later, ${PN_GAMES} games a play`;
-    } else if (b2) { b2.pool.terminate(); x.payNowBurst = { copies: b2.n, used: false }; }      // (since K30 only if the two fits disagree: never expected)
-  }
-  // (S5, N2) the next-turn table, only where White's quiet rolls carry four fifths of the gap
-  x.nextTurn = null; x.nextTurnRows = null;
-  const ntText = cmp && !opening && !aceFit && !(off && off.n2) && nextTurnFits(why) ? await nextTurnStep(x, step, best, cmp, why, g) : '';
-  if (x.nextTurn) x.deepEngine += x.nextTurn.error ? '; the next-turn table failed' : '; the next-turn table';     // the stamp's engine line (S5)
-  // (step 7.3a, rule 9(c)) the structure table, only where scoreFits holds (board arithmetic and the 3-ply replies above);
-  // (step 7.3b-1) it goes into the data before the pay-now and next-turn sections
-  x.scorecard = null; let scBlock = '';
-  if (cmp && scoreFits(S.pos.board, best.b, cmp.b, opening)) {
-    const t1 = performance.now(), sc = scorecard(S.pos.board, best.b, cmp.b, rows3.get(best.name), rows3.get(cmp.name));
-    scBlock = scText([best.name, cmp.name], sc);
-    x.scorecard = { plays: [best.name, cmp.name], rows: sc.rows, y: sc.y, tally: sc.tally, shown: sc.rows.filter((r) => r.marks[0] !== r.marks[1]).map((r) => r.row), secs: Math.round(performance.now() - t1) / 1000 };
-  }
-  // (step 7.3b-2, rules 1 and 3) the tempo hit and the blitz: board triggers; the figures from the 3-ply replies above, three
-  // positions valued as variants values them, and (rule 3) the point-value test, every play of the roll ranked at 2-ply
-  x.tempo = null; x.blitz = null; let tbBlock = '', aceBlock = ''; let tfxKept = null;
-  const tf = cmp ? tempoFits(S.pos.board, best.b, cmp.b, opening) : null, bf = cmp ? blitzFits(S.pos.board, best.b, cmp.b, opening) : [];
-  if (tf || bf.length) {
-    if (step.mark) step.mark('engine: tempo hit and blitz');
-    step('Deep pass: the tempo hit and blitz tests…');
-    const pl = [best, cmp], t1 = performance.now();
-    try {
-      const tfx = tf ? await tempoFacts(S.pos.board, pl[tf.hit], pl[tf.quiet], rows3.get(pl[tf.hit].name), rows3.get(pl[tf.quiet].name), g) : null;
-      tfxKept = tfx;
-      const bcs = bf.length ? [blitzCounts(best.b), blitzCounts(cmp.b)] : null, t2 = performance.now();
-      const pv = bf.length ? await pointValueTest(S.pos.board, pl[bf[0]].b, S.pos.dice[0], S.pos.dice[1], g) : null;
-      tbBlock = tbText([best.name, cmp.name], tf, bf, tfx, bcs, pv);
-      if (tfx) x.tempo = { hit: tfx.hit, quiet: tfx.quiet, threats: tfx.threats.either.n, returns: tfx.returns.hits.n, tempo: +tfx.tempo.toFixed(3), price: +tfx.price.toFixed(3), shape: tfx.shape.blue3, secs: tfx.secs };
-      if (bcs) x.blitz = { plays: bf.map((i) => pl[i].name), zone: bcs.map((c) => c.zone), point_value: pv.moved ? { from: pv.from, to: pv.to, real: pv.real.gain == null ? null : +pv.real.gain.toFixed(3), moved: pv.moved.gain == null ? null : +pv.moved.gain.toFixed(3) } : { none: pv.none }, secs: Math.round(performance.now() - t2) / 1000 };
-    } catch (e) {
-      const err = String((e && e.message) || e).slice(0, 200);
-      if (tf) x.tempo = { error: err }; if (bf.length) x.blitz = { error: err };
-    }
-    x.deepEngine += x.tempo && x.tempo.error || x.blitz && x.blitz.error ? '; the tempo and blitz tests failed' : `; ${[tf ? 'the tempo test' : '', bf.length ? 'the point-value test' : ''].filter(Boolean).join(' and ')}`;
-    void t1;
-  }
-  // (step 7.3b-2, rule 2) bearing off against the ace point: the next-turn table and the playouts, after the blocks above
-  if (aceFit) {
-    const b3 = burst; burst = null;
-    aceBlock = await aceStep(x, step, best, cmp, why, b3, g);
-    x.deepEngine += x.ace && x.ace.error ? '; the ace-point test failed' : `; the ace-point test (the next-turn table, ${PN_GAMES} games a play)`;
-  }
-  // (step 7.3c) the gammon trade: a flag from the chances the plays are ranked by, then closed_board where it applies
-  x.gammon = null; let gtBlock = '';
-  const gt = cmp ? gammonTrade(best, cmp, g, opening) : null;
-  if (gt) {
-    if (step.mark) step.mark('engine: the gammon trade');
-    const t1 = performance.now(), cbs = [];
-    try { for (const p of [best, cmp]) cbs.push([p.name, await closedBoard(p.b, g)]); } catch (e) { cbs.length = 0; }
-    gtBlock = `\n\n${gtText(gt, cbs)}\n\n${GAMMON_RULES}`;
-    x.gammon = { gammons: gt.gammons, other: gt.other, verdict: gt.verdict, needed: gt.needed, check: gt.check,
-      closed: Object.fromEntries(cbs.filter(([, c]) => c).map(([n, c]) => [n, [c.next_roll.off, c.next_roll.keep, c.next_roll.give_up, c.next_roll.blot, c.risk.sequences_of_1296]])), secs: Math.round(performance.now() - t1) / 1000 };
-    x.deepEngine += '; the gammon trade';
-  }
-  // (the rules build, 19 December 2026) the gammons (rules/cards/gammons.md): the gammon test from the chances the plays are
-  // ranked by; where it gives half the gap or more, or the gammon trade fires, the gammon race in crossovers after each play,
-  // the lost turns, the counts after the Why groups' first example replies that hit, and the lost-turn test where exactly
-  // one compared play hits (the tempo test's positions where that rule ran)
-  x.gammons = null; let gmBlock = '', ltKept = null;
-  const gf = cmp ? gammonsFire(best, cmp, g, opening) : null;
-  if (gf) {
-    if (step.mark) step.mark('engine: the gammons (the gammon race and the lost-turn test)');
-    const t1 = performance.now(), pl = [best, cmp], races = [], reps = [];
-    let lt = null, err = null;
-    try {
-      for (const p of pl) { const rs = gammonRace(p.b); races.push(await Promise.all(rs.map(async (r2) => [r2, await grLostTurns(p.b, r2, g)]))); }
-      for (const gr of (why && why.groups) || []) {
-        const ex = gr.examples && gr.examples[0]; if (!ex) continue;
-        for (const [side, p] of [['after_best', best], ['after_other', cmp]]) {
-          if (!ex[side] || !ex[side].hits || !ex[side].hits.length) continue;
-          const nb = await replyBoard(p.b, ex.roll, ex[side].white_reply, g);
-          if (nb) reps.push({ play: p.name, roll: ex.roll, reply: ex[side].white_reply, group: gr.group, races: gammonRace(nb, 'Blue') });
-        }
-      }
-      const hits = pl.map((p) => p.b[0] > S.pos.board[0]);
-      if (hits[0] !== hits[1]) { const H = hits[0] ? best : cmp, Q = hits[0] ? cmp : best; lt = await lostTurnTest(S.pos.board, H, Q, g, tfxKept); ltKept = lt; }
-    } catch (e) { err = String((e && e.message) || e).slice(0, 200); }
-    if (!err) gmBlock = `\n\n${gmText(gf, [best.name, cmp.name], races, reps, lt)}\n\n${GAMMONS_RULES}`;
-    x.gammons = err ? { error: err } : { plays: [best.name, cmp.name], part: gf.test.part, half: gf.test.half, flag: !!gf.flag, risk: gf.whose.risk,
-      race: Object.fromEntries(pl.map((p, i) => [p.name, races[i].map(([r2]) => `${r2.trailer} ${r2.save}/${r2.bear_off} spare ${r2.spare}`).join('; ')])), replies: reps.length,
-      lost_turn: lt ? { word: lt.word, fraction: lt.fraction, reused: lt.reused, secs: lt.secs } : null, secs: Math.round(performance.now() - t1) / 1000 };
-    x.deepEngine += err ? '; the gammons test failed' : `; the gammons${lt && !lt.reused ? ' (the lost-turn test)' : ''}`;
-  }
-  // (the rules build) what the hit checker was doing for White (rules/cards/hitrole.md): one compared play hits a White blot
-  // on Blue's 13 to 24 point that the other leaves; the role, the cover counts from the reply rows above, the role test
-  // (the tempo test's and the lost-turn test's evaluations reused where they valued the same boards)
-  x.hitrole = null; let hrBlock = '';
-  const hf = cmp ? hitroleFits(S.pos.board, best.b, cmp.b, opening) : null;
-  if (hf && rows3.has(best.name) && rows3.has(cmp.name)) {
-    if (step.mark) step.mark('engine: the hit checker\'s role (the role test)');
-    const pl = [best, cmp], H = pl[hf.hit], Q = pl[hf.quiet], known = new Map();
-    for (const k of [tfxKept, ltKept]) if (k && k.boards && k.cubes) k.boards.forEach((b, i) => known.set(b.join(), k.cubes[i]));
-    try {
-      const f = await hitroleFacts(S.pos.board, H, Q, hf.q, rows3.get(H.name), rows3.get(Q.name), g, known);
-      hrBlock = `\n\n${hrText(f, !!(tfxKept && tfxKept.hit === H.name))}\n\n${HITROLE_RULES}`;
-      x.hitrole = { plays: [H.name, Q.name], point: f.role.point, role: f.role.kind, cover: [f.cover.quiet.n, f.cover.hit.n], share: f.share, word: f.word, evaluated: f.evaluated, reused: f.reused, secs: f.secs };
-      x.deepEngine += "; the hit checker's role";
-    } catch (e) { x.hitrole = { error: String((e && e.message) || e).slice(0, 200) }; x.deepEngine += "; the hit checker's role failed"; }
-  }
-  // (the rules build) Blue's cash after White's reply (rules/cards/cashcount.md): a money game, Blue owns the cube or it is
-  // centred; the screen first (the reply rows above), then Blue's cube action at 2-ply after each reply past it
-  x.cash = null; let ccBlock = '';
-  if (cmp && cashFits(g, opening) && rows3.has(best.name) && rows3.has(cmp.name)) {
-    const pl = [best, cmp], past = pl.map((p) => Object.values(rows3.get(p.name)).filter((r2) => r2.eq >= CASH_FLOOR).length);
-    if (past.some((n) => n > 0)) {
-      if (step.mark) step.mark('engine: the cash count (Blue\'s cube after White\'s reply)');
-      const t1 = performance.now();
-      try {
-        const rs = []; for (const p of pl) rs.push(await cashRows(p.b, rows3.get(p.name), g, S.pos.game));
-        const cs = rs.map(cashCounts), fires = Math.abs(cs[0].pass - cs[1].pass) >= CASH_DIFF;
-        if (fires) ccBlock = `\n\n${ccText([best.name, cmp.name], cs)}\n\n${CASHCOUNT_RULES}`;
-        x.cash = { plays: [best.name, cmp.name], fires, counts: Object.fromEntries(pl.map((p, i) => [p.name, { pass: cs[i].pass, take: cs[i].take, none: cs[i].none, evaluated: cs[i].evaluated }])), secs: Math.round(performance.now() - t1) / 1000 };
-        x.deepEngine += fires ? '; the cash count' : '; the cash count (no block: the counts differ by less than 3)';
-      } catch (e) { x.cash = { error: String((e && e.message) || e).slice(0, 200) }; x.deepEngine += '; the cash count failed'; }
-    } else x.cash = { plays: [best.name, cmp.name], fires: false, screened: true };
-  }
-  // (step 7.3c, rule 6) a back game in prospect: board facts after each compared play, then the decline test where Blue is
-  // in prospect with an outfield blot (the worker's moves and eval jobs)
-  x.prospect = null; let bpBlock = '';
-  const pds = cmp && !opening ? [best, cmp].map((p) => prospectData(p.b)) : [];
-  if (pds.some(Boolean)) {
-    if (step.mark) step.mark('engine: back game in prospect (the decline test)');
-    step('Deep pass: a back game in prospect, the decline test…');
-    const t1 = performance.now(), dec = [];
-    for (const [i, p] of [best, cmp].entries()) {
-      if (!(pds[i] && pds[i].blue && pds[i].blue.outfield_blots.length)) { dec.push(null); continue; }
-      try { dec.push(await declineTest(p.b, g)); } catch (e) { dec.push({ error: String((e && e.message) || e).slice(0, 200) }); }
-    }
-    bpBlock = `\n\n${bpText([best.name, cmp.name], pds, dec)}\n\n${BG_PROSPECT_RULES}`;
-    // (7.4c) strings and objects only, no arrays in arrays: the database refuses them in a timing record
-    x.prospect = { plays: [best.name, cmp.name], sides: pds.map((d) => (d ? Object.keys(d).join(' ') : '')), trigger: pds.map((d) => (d ? Object.fromEntries(Object.entries(d).map(([k2, v]) => [k2, v.trigger])) : null)),
-      decline: dec.map((d) => (d && !d.error ? { rolls: d.rolls, hitting_better: d.hitting_better, declining_better: d.declining_better, margin: d.average_margin == null ? null : +d.average_margin.toFixed(3), secs: d.secs } : d)), secs: Math.round(performance.now() - t1) / 1000 };
-    x.deepEngine += dec.some((d) => d && d.error) ? '; the decline test failed' : dec.some(Boolean) ? '; the back game in prospect (the decline test)' : '; the back game in prospect';
-  }
-  if (x.stepsOff) x.deepEngine += `; ${[off.p2 ? 'the pay-now test' : '', off.n2 ? 'the next-turn table' : ''].filter(Boolean).join(' and ')} switched off on the screen`;
+  } catch (e) { rulesEnd(rc); throw e; }
+  rc.why = why; rc.facts = facts;
+  const blocks = await rulesRun(rc);
   const bookOp = { bookOpening: !!(r.book && opening) }, same = causeHidden(why, bookOp), back = same ? 0 : groupsCancel(why, bookOp), hidden = same || back > 0;
   x.deepCase = { hidden, ...(back ? { cancel: +back.toFixed(2) } : {}), best: best.name, other: cmp ? cmp.name : null, top: why && why.groups && why.groups.length ? { group: why.groups[0].group, part_of_gap: why.groups[0].part_of_gap } : null };
   return `# Deep pass (the project's deep pass for a checker play, computed on the phone with the same engine)
@@ -4001,7 +4507,7 @@ ${why ? `\n# Why section at 3-ply: ${best.name} (best) against ${cmp.name}
 White's best reply to each of its 21 rolls after each play (each reply chosen at 3-ply among White's leading replies: the 8 best at 1-ply, within 0.16 of the best, or the 16 within 0.32 where the 3-ply values move those far apart; the project's toolkit chooses the same way), grouped by what it does after ${best.name} | after ${cmp.name}; 'share' adds up to the 3-ply gap (${why.gap_3ply}); negative favours ${best.name}; favours = the play the group favours; part_of_gap = the share divided by the whole gap (above 1 when other groups pull the other way). White's replies use the board's numbering. Every group is listed, the five largest with example rolls.
 ${JSON.stringify(why)}${same ? `\n\n${caseText(best.name, cmp.name)}` : back ? `\n\n${cancelText(best.name, cmp.name, back)}` : ''}` : ''}
 \n# Facts after each of the top plays (play_changes: points made and given up, White checkers hit; blots and White's shots at them in rolls of 36; white_best_reply (given for the best play and the play compared with it; for another play, call play_facts): the rolls on which White's best reply, chosen at 3-ply, actually hits, hits two, or dances; white_entering when White is on the bar; points, primes, anchors, pips, next-roll point making, bear-off counts)
-${after.slice(0, 5).map((p, i) => `${p.name}: ${JSON.stringify(facts[i])}`).join('\n')}${scBlock}${tbBlock}${aceBlock}${gtBlock}${gmBlock}${hrBlock}${ccBlock}${bpBlock}${pnText}${ntText}${bgRulesIf(facts.slice(0, 5).some((f) => f && f.back_game))}`;
+${after.slice(0, 5).map((p, i) => `${p.name}: ${JSON.stringify(facts[i])}`).join('\n')}${blocks}${bgRulesIf(facts.slice(0, 5).some((f) => f && f.back_game))}`;
 }
 // (S5, item 14, the cheaper version) Medium and High start from the quick explanation's prompt (its ranking, focus play
 // and reply counts) and add the deep pass's under the same names: the writer is told where the quick part's data starts
@@ -4063,7 +4569,7 @@ ${cube ? `- The summary, first, in two lines at most: the cube verdict for both 
 - Then one table of the top 3-5 plays, as a markdown table (a header row, a separator row of dashes, one row per play, cells split by |; keep cells short): cost, and facts a player can see over the board (rolls that hit, blots, points made or given up, anchors, pips when they matter). No win or gammon percentage columns.`}
 - ${q ? 'Answer the player\'s question directly, and test their reasoning against the groups: say which parts hold and which don\'t, with the rolls that show it.' : 'Explain the whole decision: this answer stands on its own.'}
 - The ground rules in section 1a above still apply (Blue and White; rolls as counts and game chances in coarse words; only numbers from the data, the deep pass or a tool result; shots are not hits; entering rolls like with like), and so do exact bear-off counts and borderline decisions argued both ways. The format above replaces the quick explanation's layout and length: the summary, the bullets, then ${tables}; no headers (the bold labels that open the bullets are not headers); ${words}. End with a line starting "At the table:" (a count or a habit that would have caught this; if the count alone favours the play in question, also name what the count misses), then a line starting "Confidence:" (the engine level${cube ? ', the rollout or 4-ply as the deep pass says' : ''}, and what it can't separate: whether the gap is clear of the rollout's error or too close to call; not what the rollout changed, but where the deep pass says that it overturned the 4-ply ${cube ? 'verdict' : 'order'}, one sentence that says so).
-- Tools are available for anything the tables don't cover (say what you tested).`;
+- Tools are available for anything the tables don't cover (say what you tested): ${TOOL_BUDGET(true)}.`;
   return `${S.res.kind === 'checker' ? bgOnce(deepBase(x), data) : withQuickHead(bgOnce(x.prompt, data))}\n\n` + nameSwap(tpl).replace(T, () => x.text).replace(P, () => prior).replace(Q, () => q);
 }
 // ------------------------------------------------------------- copy for a Max-effort chat in the project
@@ -4180,7 +4686,7 @@ async function runDeeper(retryOf, level) {
     // A follow-up reuses the first deeper round's engine work (the rollout and the 3-ply Why are already done).
     const data = x.deepData || await deepEnginePass(x, step); x.deepData = data;
     if (!data && live()) throw new Error('the position was analysed again meanwhile: try again');
-    if (fresh && (x.payNow || x.payNowBurst || x.nextTurn || x.stepsOff || x.scorecard || x.tempo || x.blitz || x.ace || x.gammon || x.gammons || x.hitrole || x.cash || x.cubesides || x.prospect || x.toogood || x.waitdouble)) timingPayNow[tid] = { ...(x.waitdouble ? { waitdouble: x.waitdouble } : {}),  ...(x.payNow ? { paynow: x.payNow } : {}), ...(x.payNowBurst ? { paynow_burst: x.payNowBurst } : {}), ...(x.nextTurn ? { nextturn: x.nextTurn } : {}), ...(x.stepsOff ? { off: x.stepsOff } : {}), ...(x.scorecard ? { scorecard: { y: x.scorecard.y, shown: x.scorecard.shown, tally: x.scorecard.tally, secs: x.scorecard.secs } } : {}), ...(x.tempo ? { tempo: x.tempo } : {}), ...(x.blitz ? { blitz: x.blitz } : {}), ...(x.ace ? { ace: x.ace } : {}), ...(x.gammon ? { gammon: x.gammon } : {}), ...(x.gammons ? { gammons: x.gammons } : {}), ...(x.hitrole ? { hitrole: x.hitrole } : {}), ...(x.cash ? { cash: x.cash } : {}), ...(x.cubesides ? { cubesides: x.cubesides } : {}), ...(x.prospect ? { prospect: x.prospect } : {}), ...(x.toogood ? { toogood: x.toogood } : {}) };
+    const rr = fresh ? rulesRecord(x) : null; if (rr) timingPayNow[tid] = rr;       // the rules' part of the record (rules-list.js)
     if (!live()) return;
     await xFollow(x);
     d.case = S.res.kind === 'checker' ? { hidden: !!(x.deepCase && x.deepCase.hidden), best: (x.deepCase && x.deepCase.best) || '', other: (x.deepCase && x.deepCase.other) || '' } : null; d.declared = null;
@@ -4309,7 +4815,7 @@ function factPrompt(base, draft, lint, vars, d) {
 
 =====
 # Your task now: verify the facts of the analysis below. Do not rewrite it.
-The board, the fact sheet, the engine data, the deep pass and the tool results above are the only source of truth, and you have the engine tools to test a claim the tables don't cover. ${deepWins()}For every checkable statement in the analysis (each number, count of rolls, list of rolls, named point, blot, play, reply, each "hits", "makes", "enters", "dances", each fraction such as "about four fifths", each table cell), find it in the data or test it with a tool. A count of rolls on which a reply hits must come from white_best_reply, the Why groups or a tool, not from shots. The size given for a set of rolls (shots, hits, point-making rolls, dances, return hits) must match the data for the play it is given for. "Every roll", "all" and "always" need 36 of 36 in the data.${String(base).includes(GAMMON_RULES.slice(0, GAMMON_RULES.indexOf('\n'))) ? ' ' + GT_FACT : ''}${String(base).includes(GAMMONS_RULES.slice(0, GAMMONS_RULES.indexOf('\n'))) ? ' ' + GAMMONS_FACT : ''}${String(base).includes(CASHCOUNT_RULES.slice(0, CASHCOUNT_RULES.indexOf('\n'))) ? ' ' + CASHCOUNT_FACT : ''}${String(base).includes(HITROLE_RULES.slice(0, HITROLE_RULES.indexOf('\n'))) ? ' ' + HITROLE_FACT : ''}${vars ? ' Where the analysis rests on a variants test, call \`variants\` once with the same variants and check the figures and the conclusion drawn from them.\n' + GAP_FACT : ''}${S.res && S.res.kind === 'checker' ? '\n' + SWAP_FACT : ''}${lint.length ? `\nA code check flagged these: confirm or clear each.\n${lint.map((l) => '- ' + l).join('\n')}` : ''}
+The board, the fact sheet, the engine data, the deep pass and the tool results above are the only source of truth, and you have the engine tools to test a claim the tables don't cover (${TOOL_BUDGET(false)}). ${deepWins()}For every checkable statement in the analysis (each number, count of rolls, list of rolls, named point, blot, play, reply, each "hits", "makes", "enters", "dances", each fraction such as "about four fifths", each table cell), find it in the data or test it with a tool. A count of rolls on which a reply hits must come from white_best_reply, the Why groups or a tool, not from shots. The size given for a set of rolls (shots, hits, point-making rolls, dances, return hits) must match the data for the play it is given for. "Every roll", "all" and "always" need 36 of 36 in the data.${rulesFacts(base)}${vars ? ' Where the analysis rests on a variants test, call \`variants\` once with the same variants and check the figures and the conclusion drawn from them.\n' + GAP_FACT : ''}${S.res && S.res.kind === 'checker' ? '\n' + SWAP_FACT : ''}${lint.length ? `\nA code check flagged these: confirm or clear each.\n${lint.map((l) => '- ' + l).join('\n')}` : ''}
 Return only JSON, with no other text: {"checked": the number of statements you checked, "problems": [{"claim": "the words quoted", "verdict": "wrong" or "unsupported", "evidence": "what the data or the tool says", "fix": "the corrected words"}]}. An empty problems list means every statement holds.
 
 # Analysis
@@ -4470,7 +4976,7 @@ function xPvMore() {
 }
 function xLeave() {      // back to the results: the board shows the selected play again, as before the strip
   const x = S.explain; if (x && 'pv0' in x) S.preview = x.pv0;
-  closeExplain();
+  closeExplain(); bgOn(S.res);          // (a pass the explanation cut short goes on)
 }
 function sideExplain() {
   const x = S.explain, t = x.t;
@@ -4512,18 +5018,18 @@ function resultsText() {
   return head + tail.join('\n');
 }
 function openExport() {
-  const body = resultsText(), subject = 'Backgammon position: ' + (S.res && S.mode === 'results' ? (S.res.kind === 'checker' ? `${S.pos.dice[0]}-${S.pos.dice[1]} to play` : 'cube decision') : 'setup');
-  const gm = `https://mail.google.com/mail/?view=cm&fs=1&tf=1&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-  const mt = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
   $('menu').innerHTML = `<h3>Export</h3>
-    <div class="small muted">The results and the XGID go into a new email.</div>
-    <pre style="white-space:pre-wrap;font-size:11px;max-height:38vh;overflow:auto;background:var(--bg);padding:8px;border-radius:8px">${body.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</pre>
-    <div class="row"><a class="btnlink primary" href="${gm}" target="_blank" rel="noopener">Open in Gmail</a><a class="btnlink" href="${mt}">Other email app</a><button onclick="copyText()">Copy text</button></div>
-    <div class="small muted" style="margin-top:6px">If Gmail doesn't open, use Copy text and paste it into an email.</div>
-    <div class="row" style="margin-top:10px"><button onclick="closeOv()">Close</button></div>`;
+    <div class="small muted">The results and the XGID as text, to paste into an email or a message.</div>
+    <pre id="exText" style="white-space:pre-wrap;font-size:11px;max-height:38vh;overflow:auto;background:var(--bg);padding:8px;border-radius:8px;user-select:text;-webkit-user-select:text">${resultsText().replace(/&/g, '&amp;').replace(/</g, '&lt;')}</pre>
+    <div class="row"><button class="primary" onclick="copyText()">Copy text</button><button onclick="closeOv()">Close</button></div>`;
   $('ovMenu').classList.add('open');
 }
-async function copyText() { try { await navigator.clipboard.writeText(resultsText()); toast('Copied'); } catch (e) { toast('Copy blocked'); } }
+// The text as the panel shows it. Where copying is refused it is selected, to be copied by hand
+async function copyText() {
+  const el = $('exText');
+  try { await navigator.clipboard.writeText(el.textContent); toast('Copied'); }
+  catch (e) { const r = document.createRange(), s = getSelection(); r.selectNodeContents(el); s.removeAllRanges(); s.addRange(r); el.scrollTop = 0; toast('Copying was refused. The text is selected: copy it by hand', 5000); }
+}
 // ------------------------------------------------------------- import from a photo or screenshot (Claude reads the image)
 // Claude reports the board as seen (two rows of 12 stacks, colours A = lighter, B = darker); the page works out which
 // way the board runs (where each colour's home is) and who is on roll, and the user can rotate / swap before analysing.
@@ -5142,7 +5648,7 @@ document.addEventListener('keydown', (ev) => {
   if (S.mode !== 'results') return;
   if (S.explain) { if (k === 'd' && S.explain.state === 'done' && !S.explain.asking) { deepAsk(); ev.preventDefault(); } return; }
   const n = S.res && S.res.kind === 'checker' ? ranked().length : 0;
-  if ((k === 'arrowdown' || k === 'arrowup') && n) { S.sel = Math.max(0, Math.min(n - 1, S.sel + (k === 'arrowdown' ? 1 : -1))); pickPreview(); render(); const row = document.querySelector('.list tr.sel'); if (row) row.scrollIntoView({ block: 'nearest' }); ev.preventDefault(); return; }
+  if ((k === 'arrowdown' || k === 'arrowup') && n) { rowPick(Math.max(0, Math.min(n - 1, S.sel + (k === 'arrowdown' ? 1 : -1)))); const row = document.querySelector('.list tr.sel'); if (row) row.scrollIntoView({ block: 'nearest' }); ev.preventDefault(); return; }
   if (k === 'e') { const b = [...document.querySelectorAll('#side button.primary')].find((x) => /Explain/.test(x.textContent)); if (b && !b.disabled) openExplain(); ev.preventDefault(); return; }
   if (k === 'r') { const b = [...document.querySelectorAll('#side .row button')].find((x) => /Roll out/.test(x.textContent)); if (b && !b.disabled) startRollout(); ev.preventDefault(); return; }
 });
@@ -5913,7 +6419,7 @@ function rvRollSend(A) {
   if (!rvRollLive(A)) return;
   const names = A.r.kind === 'checker' ? A.calls.map((c) => (A.r.plays.find((p) => sameB(p.b, c.msg.post)) || {}).name || '') : [];
   // more: the other plays with their values by depth, from which the computer picks the second round (ROLLOUT.second), as startRollout would here
-  const more = A.r.kind === 'checker' && A.r.rollout.preset === ROLLOUT.standard.preset ? rankedBare().filter((p) => p.err < 0.5).map((p) => ({ post: p.b, e: [1, 2, 3, 4].map((k) => (p.ref['e' + k] == null ? null : p.ref['e' + k])) })) : null;
+  const more = A.r.kind === 'checker' && A.r.rollout.preset === ROLLOUT.standard.preset ? rankedBare().filter((p) => p.err < 0.5).map((p) => ({ post: p.b, e: [1, 2, 3, 4].map((k) => mainAt(p.ref, k) ?? null) })) : null;
   if (rvRollAsk(A.at ? { op: 'attach', key: A.key } : { key: A.key, names, cmds: A.calls.map((c) => c.msg), ...(more ? { more } : {}) }, { state: (s) => rvRollState(A, s) }) !== 'sent') rvRollFell(A);
 }
 // BG Play's word; true: this decision is still the one on screen
@@ -5953,6 +6459,8 @@ function rvRollSee() {
 }
 // "Roll out" on this page (the analyzer's startRollout asks these: RO_HOST): a kept position is analysed again first, and keeps the
 // rollout; on a phone a computer takes it; the plays are those a phone's job or a rollout found again named, else the page's own choice
+// The background pass: my play is the one made in the game (none in a kept position: the selected row); a tapped row is followed no more
+Object.assign(BG_HOST, { mine: () => S.rvPlayed, picked: () => { RV.follow = false; } });
 Object.assign(RO_HOST, { ready: () => !POS || posLive(), away: rvRollGo, names: (A) => (A && A.at) || (RV.qx && RV.qx.rollout && RV.qx.rollout.plays) || null, kept: (by, name) => { if (POS) posKeepRank(); else rvRollsGive(by, name); },
   have: async (r) => { if (POS || RV.qx || r.kro) return; await rvRollsLoad(true); if (S.res === r) rvRollsPut(true); }, bar: rvRollBar });
 // ------------------------------------------------------------- the rollouts kept with the game (29 December 2026; BG Play: PG.rolls)
@@ -6037,6 +6545,7 @@ async function rvQx() {
     // (29 December 2026) another play of the list: its row selected, the game's play as it is; what was rolled out by hand put in with its results
     if (X.pick) { const i = rvSelRow({ cmp: X.pick.name, cmpB: X.pick.b }); if (i < 0) throw new Error('its play is not in the list'); RV.follow = false; S.sel = i; pickPreview(); }
     let bgw = null;                                         // (hand-off chat 4) the background pass ends first, as the analyzer's Explain waits
+    bgOn(S.res);                                            // (the play selected above may ask for more, as in openExplain)
     if (bgLive()) { say('Finishing the engine’s list…'); bgw = await bgWait(); if (RV.qxStop) throw new Error('Stopped'); }
     if (X.rolled) rvRoPut(JSON.parse(JSON.stringify(X.rolled)));
     say('Gathering the facts on this device…');
@@ -6122,7 +6631,7 @@ function posLoad() {
 }
 function posSave() {
   if (RVX.qx) return;                                 // (a job's page leaves this browser's settings alone)
-  if (S.mode !== 'recent' && !(S.res && S.res.frozen)) POS.game = { ...S.game };
+  if (S.mode !== 'recent' && !POS.link && !(S.res && S.res.frozen)) POS.game = { ...S.game };
   try { localStorage.setItem('bgplay-pos', JSON.stringify({ v: 1, game: POS.game, workers: S.workersSet ? S.workers : 0, roPreset: S.roPreset })); } catch (e) {}
 }
 function posLook() { const o = RVX.opts || {}; S.colorSwap = !!o.swapColour; S.mirror = !!o.mirror; S.flipView = false; S.palette = null; applyLook(); }
@@ -6146,6 +6655,7 @@ function posBoot() {
     const mine = POS.doc && POS.list.find((d) => d.id === POS.doc.id); if (mine && String(mine.at) > String(POS.doc.at || '')) { POS.doc = mine; posNewer(); }      // (another device's newer one)
     if (S.mode === 'recent') render();
   }, (why) => { clearTimeout(late); if (POS.state !== 'ok') { POS.state = why === 'none' ? 'none' : 'err'; if (S.mode === 'recent') render(); } });
+  if (RVX.pos.link) posFromLink(posCopy(RVX.pos.link));
   if (st) { posStart(st); if (st.again && RVX.pos.from && RVX.pos.from.ask && posSrc().w) { posOdOpen(); posOdAsk(); } }      // (New position of an On demand start)
 }
 // ---- Play From Position (25 December 2026): this screen sets a game's start up too. RVX.pos: play(position) -> '' (the page then
@@ -6157,6 +6667,13 @@ function posStart(st) {
   if (st.flip) { S.colorSwap = !S.colorSwap; applyLook(); }      // (the user at the bottom keeps the colour of the game)
   const f = st.src; if (f && ['xgid', 'photo', 'game'].includes(f.k)) POS.from = f.k; else if (f && f.k !== 'hand') { POS.src = f; POS.src0 = f.ed ? '' : posAsIs(); }
   render();
+}
+// (30 December 2026) a position from a link (app.js posLink): on the setup screen, and ranked as after Analyze once the engine is ready (also after a Retry), unless it was changed meanwhile.
+// Its game type and score are the link's, not the ones last set here: they are not kept for the next new position (posSave).
+async function posFromLink(st) {
+  POS.play = false; posStart({ ...st, src: { k: 'xgid' } }); const due = POS.link = {}, x = toXgid(), still = () => POS.link === due && S.mode === 'setup' && toXgid() === x;
+  while (still() && engineState !== 'ready') await bgSleep(50);
+  if (still() && !problems().length) analyze();
 }
 // ---- (chat 6, 26 December 2026) the block "Start from", on a setup screen opened to play: RVX.pos.from (app.js pfFrom): chips()
 // -> what there is, draw(chip, the start on screen) -> a start, recent() -> the last starting positions. POS.src: the chip
@@ -6309,7 +6826,7 @@ function posHome() { posEnd(); posLook();      // (a photo's checker colours are
   POS.ask = ''; S.res = null; S.mode = 'recent'; render(); $('posList').scrollTop = 0; }
 function posNew() {
   posEnd(); posLook(); S.board = START.slice(); S.dice = null; S.decision = 'checker'; S.placing = 1; S.cube = { value: 1, owner: 0 }; S.game = { ...POS.game };
-  S.res = null; POS.doc = null; POS.id = ''; POS.from = 'hand'; POS.src = null; S.mode = 'setup'; render();
+  S.res = null; POS.doc = null; POS.id = ''; POS.from = 'hand'; POS.src = null; POS.link = null; S.mode = 'setup'; render();
 }
 function posOver() { try { if (S.mode === 'results') posKeepRank(true); if (IMP) impFree(); if (POS.stop) POS.stop(); clearInterval(POS.tick); } catch (e) { /* closing all the same */ } }
 function posClose() { posOver(); rvClose(); }
@@ -6325,7 +6842,7 @@ function posOpenX() { const t = explainTarget(); if (!posKept(t) && !posJobs(POS
 // sel: the play to select ('' for a cube decision; null: the one the kept explanation is about). -> on the results screen
 function posShow(d, want) {
   const id = d.id; let x = null; try { x = parseXgid(d.xgid); } catch (e) { toast('This position can\'t be read'); return false; }
-  gen++; POS.doc = d; POS.id = id; POS.src = null; POS.from = d.from || 'hand'; POS.ask = ''; POS.fin = null; POS.got = null;
+  gen++; POS.doc = d; POS.id = id; POS.src = null; POS.link = null; POS.from = d.from || 'hand'; POS.ask = ''; POS.fin = null; POS.got = null;
   Object.assign(S, { board: x.board, cube: x.cube, dice: x.dice, decision: x.dice ? 'checker' : 'cube', game: x.game, placing: 1, explain: null, preview: null, sel: 0 });
   const v = d.view || {}; S.colorSwap = !!v.swap; S.mirror = !!v.mirror; S.flipView = !!v.flip; S.palette = fixPalette(v.pal); applyLook();
   if (!d.rank) { S.res = null; S.mode = 'setup'; render(); return false; }
@@ -6415,10 +6932,11 @@ async function posFinish(my) {
   const D = POS.doc, had = D && D.id === POS.id && D.rank && (D.rank.ro || (D.rank.rows || []).some((r) => r.roe != null));
   if (my !== gen) return;
   if (!had) posKeepRank();
-  while (my === gen && bgLive()) await bgSleep(40);
+  while (my === gen && bgLive() && BG.run.low) await bgSleep(40);          // (its 3-ply part: what waits for this, a rollout or an explanation, does not wait for the 4-ply one)
   if (my !== gen || !S.res || S.res.run !== my) return;
   if (had && !S.res.rollout) posRoBack(posOwn(D.rank));
   posKeepRank();
+  (async () => { while (my === gen && bgLive()) await bgSleep(200); if (my === gen && S.res && S.res.run === my) posKeepRank(); })();          // ... and what the 4-ply part changed
 }
 function posRoBack(k) {
   const r = S.res, was = (ranked()[S.sel] || {}).name;
@@ -6602,7 +7120,8 @@ function posTold(id, s) {
 }
 function posPush() { if (S.mode === 'recent') render(); else posSync(); }
 // one opened from the list of explanations, or its toast: w { doc, sel, job }
-function posGo(w0) { const w = posCopy(w0); if (!w.doc || !w.doc.xgid) return false; posEnd(); POS.want = w.job || ''; if (!posShow(w.doc, w.sel)) return false; posOpenX(); return true; }
+// (link: a position's link, opened while this page is there)
+function posGo(w0) { const w = posCopy(w0); if (w.link) { posFromLink(w.link); return true; } if (!w.doc || !w.doc.xgid) return false; posEnd(); POS.want = w.job || ''; if (!posShow(w.doc, w.sel)) return false; posOpenX(); return true; }
 // ---- a job's position, on the computer (rvQx): set up from the job alone, as its own page there would have it
 function posJobStart(X) {
   const j = posCopy(X.pos), p = parseXgid(j.xgid), D = X.doc ? posCopy(X.doc) : {};
