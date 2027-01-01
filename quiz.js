@@ -628,7 +628,7 @@
   // `time` "21:09"), where, link (a review's), secs, by (the writer as recorded: "Opus 5.5, effort high"), effort (a
   // review's), check (the verifier's record), checks / tier / old (an engine explanation's), method, rules, engine (what
   // the analysis was built on), replaced ({ kind, at, method, rules }) }. Returns the lines: [{ k, t }], k names the line.
-  const TILE_RULES = '2026-12-31.1', TILE_RULES_LABEL = 'the goalkeeper, the double hit with tests the page makes, prime against prime, gammons that count after a double; reasons only from counts a player can make; more plays at 4-ply', TILE_RULES_AT = '2026-12-31T05:25:00Z';
+  const TILE_RULES = '2027-01-01.1', TILE_RULES_LABEL = 'what-ifs the page makes for every checker play, at 4-ply where 3-ply cannot tell the plays apart; the points a text must hold; the edge of a prime; which point goes next turn', TILE_RULES_AT = '2027-01-01T06:00:00Z';
   const STAMP_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const STAMP_KIND = { high: 'High', medium: 'Medium', quick: 'Quick explanation', review: 'Full game review', engine: 'Engine explanation', study: 'Reply study' };
   const STAMP_WAS = { high: 'the High', medium: 'the Medium', review: 'the full game review\'s section', engine: 'the engine explanation' };
