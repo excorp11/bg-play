@@ -69,7 +69,7 @@ let SAVED = null;
 function loadNewer() {
   let t = null; try { t = localStorage.getItem(KEY); } catch (e) { return; }
   if (!t || t === SAVED || busy || (window.BQ && BQ.on)) return;
-  driveToken++; S.pf = null; S.ui.view = null; load();
+  driveToken++; S.pf = null; S.ui.view = null; load(); openAtHome();
 }
 function save() {
   try {
@@ -241,7 +241,7 @@ function holdDev() {
   if (HOLD_DEV === null) HOLD_DEV = !!((window.PG && PG.dev && PG.dev().mob) || (navigator.hardwareConcurrency || 0) < 8);
   return HOLD_DEV;
 }
-const holdWork = () => holdDev() && gameActive();
+const holdWork = () => holdDev() && (gameActive() || gameWaits());
 // (bg-anywhere, 12 December 2026) The user: "a computer should never worry about running this task in the background";
 // "being open in a review or any other screen on bg play shouldn't prevent the computer from being used for rollouts, the
 // morning quiz, or any other handoff." A device that never holds (not a phone or tablet, 8 cores or more) does its
@@ -530,9 +530,27 @@ function leaveMatch() {
 }
 // Home: the start screen from the end of a game (the user's request, 2026-11-27: a way back to pick a cash game, a
 // match or the Blunder Quiz). The finished game stays S.game behind it, so its ER and its progress record finish as
-// they would on the end panel, and Back returns to that panel; the board shows the starting position. Not kept
-// across a reload.
+// they would on the end panel, and Back returns to that panel; the board shows the starting position.
+// (31 December 2026, the user) BG Play opens here, not on the last game: a game in the middle, a round (Play From Position) and a match between
+// two games wait under their buttons. Only a game touched in the last HOME_MS comes back as it was, for a page can be loaded again in the middle
+// of one (a new version, the phone clearing the page), and the page can't tell that from being opened. Touched: the user's own taps and keys while
+// the game is in front, not Open Sage's moves. A link still opens what it names, over Home. window.BGP_HOME 0 (tests): on the game, as before.
 const atHome = () => !!(S.ui.home && !(S.game && S.game.quiz));
+const HOME_MS = window.BGP_HOME != null ? +window.BGP_HOME : 5 * 60000, TOUCH = 'bgplay-touch';
+let touchAt = 0, touchId = '';
+function touched() {
+  const gm = S.game, t = Date.now(); if (!gm || gm.quiz || atHome() || (window.BQ && BQ.on) || (gm.id === touchId && t - touchAt < 5000)) return;
+  touchAt = t; touchId = gm.id; try { localStorage.setItem(TOUCH, JSON.stringify({ id: gm.id, at: t })); } catch (e) { /* storage off: Home */ }
+}
+function openAtHome() {
+  const gm = S.game; if (!(HOME_MS > 0)) return; S.ui.home = false; if (!gm && !S.pf) return;
+  let k = null; try { k = JSON.parse(localStorage.getItem(TOUCH) || 'null'); } catch (e) { k = null; }
+  const ago = k && gm && k.id === gm.id ? Date.now() - k.at : -1; if (gm && gm.phase !== 'over' && ago >= 0 && ago < HOME_MS) return;
+  pfOff(true); S.ui.home = !!S.game;
+}
+// A game that waits under Home. A device that holds its engine work during a game (holdWork) goes on holding it then, as it did while BG Play
+// opened on that game: else every opening would begin it, and Continue would meet a busy engine.
+const gameWaits = () => !!(atHome() && S.game.phase !== 'over');
 function goHome(on = true) { S.ui.home = !!(on && S.game && S.game.phase === 'over'); S.ui.view = null; renderAll(); }
 // ------------------------------------------------------------- Play From Position (the phone-free step, chat 5; 25 December 2026)
 // A game against Open Sage from any position, as often as wanted. It is an ordinary game object with pfp: 1 and start (the
@@ -599,11 +617,11 @@ function pfReadDone() {
   const gm = S.game; if (!pfOn() || gm.phase !== 'read') return; const { job, v, ...rd } = gm.rd;
   S.game = S.pf.g = { ...pfGame(gm.start), id: gm.id, ...(rd.st === 'done' ? { rd } : {}) }; save(); drive();
 }
-// It gives the board back: to home, or to another game
-function pfOff() {
+// It gives the board back: to home, or to another game. keep: also a round that is over (BG Play opened again: openAtHome)
+function pfOff(keep) {
   const F = S.pf; if (!F || !F.on) return;
   const g = window.BQ && BQ.on ? BQ.realGame() : S.game;
-  driveToken++; S.game = F.real; S.pf = g && g.phase !== 'over' ? { on: false, g, real: null } : null; S.ui.view = null;
+  driveToken++; S.game = F.real; S.pf = g && (keep || g.phase !== 'over') ? { on: false, g, real: null } : null; S.ui.view = null;
 }
 async function pfHome() { if (!pfOn() || PF.going) return; PF.going = true; try { await pfStill(); pfOff(); S.ui.home = !!S.game; save(); renderAll(); drive(); } finally { PF.going = false; } }
 // back to the position's game, or to the cash game or match that waited (home can stand over either)
@@ -1719,12 +1737,13 @@ function renderSide() {
   else h += gamePanel(gm);
   el.innerHTML = h;
 }
-// The start screen: the first thing shown, and Home from the end of a game.
+// The start screen: the first thing shown (openAtHome), and Home from the end of a game.
 function startScreen() {
   const dis = !engFree(), M = S.match, open = !!(M && !M.over), at = atHome() ? S.game : null, live = !!at && at.phase !== 'over', last = live ? null : at, F = S.pf && !S.pf.on && S.pf.g;
   let h = '<div class="card">';
-  h += last ? `<p>Last game: ${esc(resultText(last))}${last.er ? ` · ER ${last.er.er.toFixed(2)}` : ''}.</p>` : `<p>${TARGET === 'tile' ? 'No game played on this device yet.' : 'Play Open Sage on this device: no connection needed.'}</p>`;
-  // (Play From Position) home over a game that waits: it goes on where it stood
+  const wait = live ? `${at.rules.type === 'match' ? `Game ${at.n} of your ${at.rules.length}-point match` : 'Your cash game'} is waiting${at.turnNo ? `, at turn ${at.turnNo}` : ''}.` : F ? (F.phase === 'over' ? 'Your last game from a position is still here.' : 'Your game from a position is waiting.') : open ? `Your ${M.length}-point match is waiting.` : '';
+  h += last ? `<p>Last game: ${esc(resultText(last))}${last.er ? ` · ER ${last.er.er.toFixed(2)}` : ''}.</p>` : wait ? `<p id="homeWait">${wait}</p>` : `<p>${TARGET === 'tile' ? 'No game played on this device yet.' : 'Play Open Sage on this device: no connection needed.'}</p>`;
+  // home over a game that waits: it goes on where it stood
   if (live) h += `<div class="row big">${btn(at.rules.type === 'match' ? `Continue the ${at.rules.length}-point match (${at.score.me}–${at.score.bot})` : 'Continue the cash game', 'gameResume()', 'primary')}</div>`;
   else if (open) h += `<div class="row big">${btn(`Continue the ${M.length}-point match (${M.score.me}–${M.score.bot})`, 'continueMatch()', 'primary', dis)}</div>`;
   if (F) h += `<div class="row big">${btn('Back to your position\'s game', 'pfResume()')}</div>`;
@@ -2041,13 +2060,13 @@ async function pfTakeIn1() {
 // began from stay those of a position that is there already, and a High that is replaced is noted, as "Analyze a position" does
 async function pfKeep(f0, ans) {
   const f = posPlain(f0), a = await posGetF(f.id), D = a.d;
-  if (D) { f.made = D.made || f.made; f.from = D.from || f.from; if (f.deep && D.deep && !f.deep.replaced) f.deep.replaced = { kind: D.deep.level === 'medium' ? 'medium' : 'high', ...Object.fromEntries(['at', 'method', 'rules'].filter((k) => D.deep[k]).map((k) => [k, String(D.deep[k])])) }; }
+  if (D) { if (D.view && !D.view0 && (D.quick || D.deep || (D.ans || []).length)) f.view0 = D.view; f.made = D.made || f.made; f.from = D.from || f.from; if (f.deep && D.deep && !f.deep.replaced) f.deep.replaced = { kind: D.deep.level === 'medium' ? 'medium' : 'high', ...Object.fromEntries(['at', 'method', 'rules'].filter((k) => D.deep[k]).map((k) => [k, String(D.deep[k])])) }; }
   return posWrite(f.id, f, ans || null, null);
 }
 async function copyText(t) { try { await navigator.clipboard.writeText(t); toast('Copied'); } catch (e) { toast('Copy blocked: select the text and copy it'); } }
 
 // ------------------------------------------------------------- the review: your errors, or every move, in the analyzer's display
-// The review is the BG Position Analyzer's page (review.html + review.js, built from the analyzer by mkreview.py) in a
+// The review is the BG Position Analyzer's page (review.html + review.js: parts/analyzer/, parts/review-page/) in a
 // frame over the game: each position as the analyzer shows it, 2-, 3-, then 4-ply, Roll out, and in the tile Explain
 // and Go deeper. It gets the positions, the engine's weights, the opening book and (tile) Claude through
 // window.BGP_RV. The game's own workers stop while it is open; the review runs its own.
@@ -2165,7 +2184,7 @@ async function openReview(src, at) {
   await showReview(items, title, at, undefined, null, recs);
 }
 // ------------------------------------------------------------- "Analyze a position" (24 December 2026; the tile alone)
-// The analyzer's own screens (the same review.html and review.js, given `pos`: mkreview.py, POS_JS) for any position: set
+// The analyzer's own screens (the same review.html and review.js, given `pos`: parts/review-page/positions.js) for any position: set
 // up by hand, by XGID or from a photo. The game waits, as during a review. Each position is kept in the collection `pos`
 // (owner only), one document each, its id made from the XGID; the list shows the last POS_N.
 const POS_N = 50, POS_MAX = 200000;       // (the database takes 256 KiB a document: the oldest answers go first)
@@ -2586,6 +2605,31 @@ function heldWorker(name, plain) {
   } catch (e) { return null; }
 }
 
+// (31 December 2026) A link tapped on the review page. That page is a frame this page writes, and Claude opens a tile's links from the tile's
+// own page: a tap in the frame did nothing. So the frame hands the address over (review.js), and the same link is clicked here, once. That is a
+// click made by code, which Claude may refuse: when this page is still in front a moment later, the link itself stands in a bar over the review,
+// to be tapped by a finger, as a link of the morning lesson is, with Copy beside it.
+const LINK_LOOK = 1200; let linkT = 0;
+function rvLink(url, text) {
+  const u = String(url || ''); if (!/^https:\/\//i.test(u)) return;
+  const a = document.createElement('a'); a.href = u; a.target = '_blank'; a.rel = 'noopener'; a.style.display = 'none'; document.body.appendChild(a);
+  const had = document.hasFocus(); let away = false; const off = () => { away = true; }; document.addEventListener('visibilitychange', off);
+  a.click(); a.remove(); clearTimeout(linkT); linkBarOff();
+  linkT = setTimeout(() => { document.removeEventListener('visibilitychange', off); if (!away && !document.hidden && !(had && !document.hasFocus()) && $('rvFrame')) linkBar(u, String(text || '').trim()); }, LINK_LOOK);
+}
+function linkBarOff() { const el = $('linkBar'); if (el) el.remove(); }
+function linkBar(u, text) {
+  linkBarOff(); const el = document.createElement('div'); el.id = 'linkBar'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', 'Open the link');
+  let host = u; try { host = new URL(u).hostname.replace(/^www\./, ''); } catch (e) { /* the address as it is */ }
+  el.innerHTML = `<a class="btnlink primary" href="${esc(u)}" target="_blank" rel="noopener">Open: ${esc((text || host).slice(0, 60))}</a><span class="small muted" id="linkAddr">${esc(host)}</span>${btn('Copy', 'linkCopy(this)')}${btn('✕', 'linkBarOff()', 'icon', false, 'Close')}`;
+  document.body.appendChild(el); el.querySelector('a').addEventListener('click', () => setTimeout(linkBarOff, 300));
+}
+// (the toast lies under the review: said on the button itself; the clipboard blocked: the whole address, to be selected)
+async function linkCopy(b) {
+  const u = $('linkBar').querySelector('a').href;
+  try { await navigator.clipboard.writeText(u); b.textContent = 'Copied'; } catch (e) { const s = $('linkAddr'); if (s) { s.textContent = u; s.className = 'small all'; } }
+}
+
 let RV_SRC = null, RV_SRC_P = null;
 const RV_LOAD_LIM = +window.BGP_RV_LOAD_LIM || 20000, RV_PRE = ['Loading the review page…', 'Starting the review page\u2019s engine…'];
 function rvSrc() {
@@ -2625,7 +2669,12 @@ async function showReview(items, title, at, opp, qx, recs, bg, open) {
   const rv = { ...(pos || {}), items, title, at: at || null, target: TARGET, explain: TARGET === 'tile', claude: TARGET === 'tile' ? rvClaude() : null,
     weights: ENG.weights, manifest: ENG.manifest, book: BOOK, workers: RV_WORKERS, opts: { swapColour: qx && qx.sw != null ? !!qx.sw : !!S.set.swapColour, mirror: !!S.set.mirror },
     botName: opp || 'Open Sage', close: bg ? closeReviewBg : qx ? closeReview : pfClosed, worker: () => { const w = heldWorker('pa-worker.js') || new Worker('pa-worker.js'); (bg ? RVWB : RVW).push(w); return w; },
-    qx: qx || null, ...(window.BQ && BQ.drHold ? { hold: BQ.drHold } : {}), testRO: window.BGP_TEST_RO || 0,
+    link: rvLink, qx: qx || null,
+    // (31 December 2026) Claude refused a call: wait: the page waits, and asks again (true) or gives up; went: it went through; quick: a quick
+    // explanation refused goes into the queue, and is found there (quiz.js, claude-busy.js)
+    ...(TARGET === 'tile' && window.BQ && BQ.clWait ? { wait: (w, on) => BQ.clWait({ ...JSON.parse(JSON.stringify(w)), qx: qx || null, gone: () => { try { return !!on.gone(); } catch (e) { return true; } }, say: (t) => { try { on.say(t); } catch (e) { /* the page is going */ } } }), went: () => BQ.clWent({ qx }),
+      ...(!qx && !bg && (pos ? !open.pos.only : recs) ? { quick: BQ.qkHook(recs, items, () => rv.botName) } : {}) } : {}),
+    ...(window.BQ && BQ.drHold ? { hold: BQ.drHold } : {}), testRO: window.BGP_TEST_RO || 0,
     // (the inbox) list: "3 / 12" opens the list of positions (BG Play's own review pages, the offline app's too); ib: the marks
     // of its decisions and the "Explanations" button (quiz.js ibHook; the tile alone)
     ...(!qx && !bg && !pos ? { list: true, open: (open && open.how) || '', sel: (open && open.sel) || null, mode: (open && open.mode) || '' } : {}),
@@ -2669,6 +2718,7 @@ async function showReview(items, title, at, opp, qx, recs, bg, open) {
     // its writes go one after another, so a later record is never overtaken by an earlier one still on its way
     timing: (doc, id) => {
       try {
+        if (window.BQ && BQ.clFreed && doc && /^(quick|medium|high)$/.test(doc.level) && doc.state !== 'running' && !/^rate_limited/.test(String(doc.error || ''))) BQ.clFreed();
         if (!CAP.db || (qx && qx.mode === 'ahead')) return;          // (the engine's work ahead: the High that uses it has the record)
         const key = id || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`, copy = JSON.parse(JSON.stringify(doc));
         // (2026-12-01, evening) the window's state at this write, and whether it was hidden at any write of the run: a High
@@ -2727,7 +2777,7 @@ function rvHoldEngine(msg) { poolGen++; const pool = ENG.pool; ENG.pool = null; 
 function closeReview(stay) {
   const f = $('rvFrame'); if (f) { if (f.contentWindow) htDrop(f.contentWindow); f.remove(); }     // no worker timer runs into a dead frame
   for (const w of RVW) { try { w.terminate(); } catch (e) {} }
-  RVW = [];
+  RVW = []; linkBarOff();
   window.BGP_RV = null;
   if (stay !== true) poolBack(true);
 }
@@ -2827,7 +2877,7 @@ function renderMenu() {
   h += `<h4>Board</h4><div class="tograw">${tog('pips', 'Pip counts')}${tog('swapColour', 'Swap colours')}${tog('mirror', 'Home board on the left')}</div>${seg('speed', [['normal', 'Normal'], ['fast', 'Fast'], ['off', 'No animation']])}${SCHEME.html('<h4>Colours</h4>')}<h4>Screen</h4>${fsRow()}`;
   if (TARGET === 'pwa') { const nU = toSend(); h += `<h4>Games for the tile</h4><div class="row">${btn(`Games for the tile (${S.saved.length})`, 'openMenu(\'saved\')')}</div>${nU ? `<div class="row" style="margin-top:6px">${sendLink(sendLabel())}</div>` : ''}`; }
   else h += `<h4>Full reviews</h4>${btn(`Full reviews (${S.saved.length})`, 'openMenu(\'saved\')')}`;
-  if (TARGET === 'tile') h += `<h4>Progress</h4><div class="row ibhome">${btn('Progress', 'PG.open()')}${btn('Blunder Quiz', 'BQ.open()', '', !!(gm && gm.phase !== 'over' && (gm.onRoll !== 'me' || busy)))}${ibBtn('home')}</div>${window.BQ && BQ.pushRow ? BQ.pushRow() : ''}<h4>Positions</h4><div class="row">${btn('Analyze a position', 'openPositions()')}</div><div class="row" style="margin-top:6px">${btn('Play from position', 'closeMenu(); pfSetup()')}</div>`;
+  if (TARGET === 'tile') h += `<h4>Progress</h4><div class="row ibhome">${btn('Progress', 'PG.open()')}${btn('Blunder Quiz', 'BQ.open()', '', !!(gm && gm.phase !== 'over' && !atHome() && (gm.onRoll !== 'me' || busy)))}${ibBtn('home')}</div>${window.BQ && BQ.pushRow ? BQ.pushRow() : ''}<h4>Positions</h4><div class="row">${btn('Analyze a position', 'openPositions()')}</div><div class="row" style="margin-top:6px">${btn('Play from position', 'closeMenu(); pfSetup()')}</div>`;
   else { const nN = newCount(); h += `<h4>Progress</h4><p class="small muted">Your progress is in the BG Play tile: every game you finish here goes there with Send to the tile${nN ? ` (${plural(nN, 'new game')} waiting)` : ''}.</p><h4>Positions</h4><div class="row">${btn('Play from position', 'closeMenu(); pfSetup()')}</div>`; }
   h += `<h4>Engine</h4><div class="field">Workers ${['1', '2', '4', '6'].map((n) => btn(n, `setWorkers(${n})`, S.set.workers === +n ? 'on' : '')).join('')}</div>`;
   if (TARGET === 'tile') h += `<div class="row">${btn('Copy the opening book for the offline app', 'copyBook()')}</div>`;
@@ -3217,6 +3267,8 @@ function boot() {
   load();
   if (window.PG) PG.init();
   if (window.BQ) BQ.init();
+  openAtHome();
+  document.addEventListener('pointerdown', touched, true); document.addEventListener('keydown', touched, true); document.addEventListener('click', touched);      // (a click, once its button has done its work: a game just begun or continued)
   document.body.classList.toggle('swapc', !!S.set.swapColour);
   if (S.game && S.game.phase !== 'over') {      // resume: results from before the 4-ply ER are redone when the engine starts
     for (const d of S.game.decisions) if (d.res && d.res.ply !== ER_PLY) delete d.res;

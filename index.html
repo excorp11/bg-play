@@ -231,6 +231,8 @@
   @supports (-webkit-touch-callout: none) { textarea.paste.zone { font-size: 16px; } }
   .toast { position: fixed; left: 50%; bottom: max(16px, env(safe-area-inset-bottom)); transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 9px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 30; max-width: 92vw; text-align: center; }
   .toast.show { opacity: .94; }
+  #linkBar { position: fixed; z-index: 43; left: 50%; bottom: max(12px, env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; align-items: center; gap: 8px; box-sizing: border-box; width: max-content; max-width: 96vw; padding: 8px 10px; border-radius: 10px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); box-shadow: 0 4px 18px rgba(0,0,0,.35); }      /* a link of the review page, over it (app.js linkBar) */
+  #linkBar a { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; } #linkBar .all { user-select: all; -webkit-user-select: all; overflow-wrap: anywhere; }
   #update { position: fixed; left: 50%; top: max(8px, env(safe-area-inset-top)); transform: translateX(-50%); z-index: 31; display: none; }
   #update.show { display: block; }
   /* the review (the analyzer's page) covers the game while it is open */
@@ -315,7 +317,7 @@ const SCHEME = (() => {
 <div class="ov" id="ovMenu" onclick="if (event.target === this) closeMenu()"><div class="sheet" id="menu"></div></div>
 <div class="toast" id="toast"></div>
 <button id="update" class="primary" onclick="location.reload()">A new version is ready: tap to reload</button>
-<script>window.BGP_TARGET="pwa";window.BGP_VERSION="2026.12.31.0556-452e589e";window.BGP_TILE_URL="https://claude.ai/artifact/Sr472PM5geY9AhTPzhwWHt";window.BGP_TRIGGER="";window.BGP_PUSH_TASK="";</script>
+<script>window.BGP_TARGET="pwa";window.BGP_VERSION="2027.01.01.0410-85a9abc3";window.BGP_TILE_URL="https://claude.ai/artifact/Sr472PM5geY9AhTPzhwWHt";window.BGP_TRIGGER="";window.BGP_PUSH_TASK="";</script>
 <script src="rules.js"></script>
 <script src="progress.js"></script>
 <script src="quiz.js"></script>
