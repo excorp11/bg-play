@@ -1344,7 +1344,7 @@ const RULES_MISSING = 'The explanation rules didn\'t load (the connection may be
 if (RVX && RVX.explain) rulesLoad();             // at once: the first explanation needn't wait
 try { const CL = RVX && RVX.explain ? RVX.claude : null; if (CL && CL.use) CL.use('sample').then((f) => { sampleFn = f; }).catch(() => {}); } catch (e) {}
 // ---- shared/md.js: an explanation's text drawn as HTML. Change it in shared/md.js only, then: python3 tools/build.py --write
-// Paragraphs, bullets, headings, bold and italics, GitHub tables, links, roll grids. The text is escaped first: it is Claude's or a
+// Paragraphs, bullets, headings, bold and italics, GitHub tables, links, roll grids, reference boards. The text is escaped first: it is Claude's or a
 // review's, never markup. how: what a tile draws its own way: { li, hd: the patterns of a bullet (its text) and a heading (its #s, its
 // text), h: (number of #s) => the heading's level on the page, trim: paragraphs without the spaces around them }
 function mdDraw(t, how) {
@@ -1396,15 +1396,34 @@ function mdDraw(t, how) {
     return `<div class="rollgrid" style="margin:8px 0">${svg}<table class="rollgrid-legend" style="border-collapse:collapse;font-size:0.9em;margin-top:4px"><tbody>${leg}</tbody></table>`
       + `<div style="font-size:0.85em;opacity:0.8;margin-top:2px">Rows, top to bottom: ${G.rows.map((r) => X(`${r[1]}: ${r[0]}`)).join('; ')}. Columns, left to right: ${G.cols.map((c) => X(`${c[1]}: ${c[0]}`)).join('; ')}.</div></div>`;
   };
+  // (1 January 2027) a ```refboard block: the reference position an explanation compares with (rules/cards/reference.md). Three lines that read as words
+  // too: its name; its XGID, seen from the bottom; "Blue at the bottom; Blue doubles". One that doesn't read so stays a code block.
+  const refBoard = (src) => {
+    const L = src.trim().split('\n').map((x) => x.trim()), x = /^XGID=([-A-Oa-o]{26}):(\d+):(-?[01]):-?1:/.exec(L[1] || ''), w = /^(\S[^;]*) at the bottom; (\S.*) (re)?doubles$/.exec(L[2] || '');
+    if (L.length !== 3 || !x || !w) return null;
+    const X = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'), light = w[1] === 'White', col = (mine) => (mine === light ? 'white' : 'blue');
+    const disc = (cx, cy, mine, n) => { const c = col(mine); return `<circle cx="${cx}" cy="${cy}" r="8" fill="var(--c-${c})" stroke="var(--c-${c}-edge)"/>${n ? `<text x="${cx}" y="${cy + 3.5}" font-size="10" font-weight="700" text-anchor="middle" fill="var(--c-${c}-ink)">${n}</text>` : ''}`; };
+    const val = (c) => (c === '-' ? 0 : c < 'a' ? c.charCodeAt(0) - 64 : 96 - c.charCodeAt(0)), at = (p) => { const i = p <= 12 ? 12 - p : p - 13; return 11 + i * 20 + (i > 5 ? 22 : 0) + 10; };
+    let g = '<rect x="1" y="14" width="282" height="172" rx="3" fill="var(--felt)" stroke="var(--frame)" stroke-width="2"/><rect x="131" y="14" width="22" height="172" fill="var(--frame)"/>';
+    for (let p = 1; p <= 24; p++) {
+      const low = p <= 12, cx = at(p), n = val(x[1][p]), k = Math.abs(n);
+      g += `<path d="M${cx - 9} ${low ? 185 : 15}h18L${cx} ${low ? 109 : 91}Z" fill="var(--pt${(p % 2) === (low ? 1 : 0) ? 1 : 2})"/><text x="${cx}" y="${low ? 197 : 10}" font-size="9" text-anchor="middle" fill="currentColor">${p}</text>`;
+      for (let i = 0; i < Math.min(k, 5); i++) g += disc(cx, low ? 176 - 16 * i : 24 + 16 * i, n > 0, i === 4 && k > 5 ? k : 0);
+    }
+    const bar = (n, mine) => { const k = Math.abs(n); for (let i = 0; i < Math.min(k, 3); i++) g += disc(142, mine ? 122 + 17 * i : 78 - 17 * i, mine, i === 2 && k > 3 ? k : 0); }; bar(val(x[1][25]), true); bar(val(x[1][0]), false);
+    if (x[3] !== '0') { const y = x[3] === '1' ? 166 : 18; g += `<rect x="134" y="${y}" width="16" height="16" rx="3" fill="var(--c-white)" stroke="var(--c-white-edge)"/><text x="142" y="${y + 12}" font-size="10" font-weight="700" text-anchor="middle" fill="var(--c-white-ink)">${2 ** +x[2]}</text>`; }
+    return `<figure class="refboard" style="margin:8px 0;max-width:340px"><svg viewBox="0 0 284 200" width="100%" style="display:block" role="img" aria-label="${X(`Reference board: ${L[0]}`)}" font-family="sans-serif">${g}</svg><figcaption style="font-size:0.85em;margin-top:2px"><b>${X(L[0])}</b> <span class="muted">${X(L[2])}</span></figcaption></figure>`;
+  };
   const lines = String(t || '').split('\n');
   let out = '', inList = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (/^```rollgrid\s*$/.test(line.trim())) {
+    const fence = /^```(rollgrid|refboard)\s*$/.exec(line.trim());
+    if (fence) {
       let j = i + 1; const body = [];
       for (; j < lines.length && lines[j].trim() !== '```'; j++) body.push(lines[j]);
       if (inList) { out += '</ul>'; inList = false; }
-      out += rollGrid(body.join('\n')) || `<pre class="code" style="white-space:pre-wrap;overflow-wrap:anywhere">${esc([line, ...body, ...(j < lines.length ? [lines[j]] : [])].join('\n'))}</pre>`;
+      out += (fence[1] === 'refboard' ? refBoard : rollGrid)(body.join('\n')) || `<pre class="code" style="white-space:pre-wrap;overflow-wrap:anywhere">${esc([line, ...body, ...(j < lines.length ? [lines[j]] : [])].join('\n'))}</pre>`;
       i = j; continue;
     }
     if (isRow(line) && i + 1 < lines.length && isSep(lines[i + 1])) {
@@ -1929,6 +1948,9 @@ function timingFoot(steps, total, tools) {
 }
 // How long each level took the last time it ran here with its engine pass (this browser only; a convenience).
 function levelSecs() { try { return JSON.parse(localStorage.getItem('bgpa-level-secs') || '{}') || {}; } catch (e) { return {}; } }
+// A level finished here whose seconds are no measure (a High after a Medium of the same decision takes over its engine work; a question does too): Claude was used here
+// all the same, which is what makes a computer ready to take a High (quiz.js hiHere). Kept apart, so that the time "last time" stays a whole run's.
+function levelUsed(l) { try { const o = JSON.parse(localStorage.getItem('bgpa-level-used') || '{}') || {}; o[l] = 1; localStorage.setItem('bgpa-level-used', JSON.stringify(o)); } catch (e) { /* storage off */ } }
 function levelLearn(l, secs) { try { const o = levelSecs(); o[l] = Math.round(secs); localStorage.setItem('bgpa-level-secs', JSON.stringify(o)); } catch (e) { /* storage off */ } }
 const fmtSecs = (t) => (t < 90 ? `${Math.max(5, Math.round(t / 5) * 5)} s` : `${Math.round(t / 60)} min`);
 const levelTime = (l) => { const t = levelSecs()[l]; return t ? `${fmtSecs(t)} last time` : 'not timed here yet'; };
@@ -1958,7 +1980,7 @@ const METHOD_VERSION = '2026-11-29.3';
 // `time` "21:09"), where, link (a review's), secs, by (the writer as recorded: "Opus 5.5, effort high"), effort (a
 // review's), check (the verifier's record), checks / tier / old (an engine explanation's), method, rules, engine (what
 // the analysis was built on), replaced ({ kind, at, method, rules }) }. Returns the lines: [{ k, t }], k names the line.
-const TILE_RULES = '2027-01-01.1', TILE_RULES_LABEL = 'what-ifs the page makes for every checker play, at 4-ply where 3-ply cannot tell the plays apart; the points a text must hold; the edge of a prime; which point goes next turn', TILE_RULES_AT = '2027-01-01T06:00:00Z';
+const TILE_RULES = '2027-01-01.2', TILE_RULES_LABEL = 'a cube decision compared with the nearest reference position, its board drawn: TACO, and the borderline boards of the books, each difference tested', TILE_RULES_AT = '2027-01-01T17:00:00Z';
 const STAMP_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const STAMP_KIND = { high: 'High', medium: 'Medium', quick: 'Quick explanation', review: 'Full game review', engine: 'Engine explanation', study: 'Reply study' };
 const STAMP_WAS = { high: 'the High', medium: 'the Medium', review: 'the full game review\'s section', engine: 'the engine explanation' };
@@ -4516,6 +4538,241 @@ const WAITDOUBLE_RULE = { name: 'waitdouble', kind: 'cube', cards: { 'waitdouble
     const block = `${wdText(f)}\n\n${WAITDOUBLE_RULES}`; c.x.wdf = f;
     return { block, words: 'double now or wait (rule 4, an exact count)', rec: { waitdouble: { gains: f.gains, losses: f.losses, struck: f.struck, groups: f.groups.length, secs: c.secs(), solver_ms: S.res.wd ? S.res.wd.ms : null } } };
   } };
+// ---- made by tools/mk_references.py from reference/reference-positions/references.json: don't change it here. The positions an author marks that are borderline in a
+// cash game: [id, its line ("double": doubling and waiting are about equal; "take": taking and passing are), what it is, where it stands, the board (an XGID's first field; the doubler is X)]
+const REFS = [
+  ["boss-1.2b-p16", "double", "an early blitz", "Olsen, \"Cube Like a Boss\", page 16", "aB-B-aC-A---dE---d-e----B-"],
+  ["boss-1.2c-p17", "take", "an early blitz", "Olsen, \"Cube Like a Boss\", page 17", "aB-B--CaA---dE--ac-e----B-"],
+  ["boss-1.3c-p20", "take", "an early blitz", "Olsen, \"Cube Like a Boss\", page 20", "ba--B-E-A---dE--Ac-e----A-"],
+  ["boss-2.1e-p33", "take", "a middle game", "Olsen, \"Cube Like a Boss\", page 33", "-a--aBDBB---dC--ac-e--A-A-"],
+  ["boss-2.2b-p35", "double", "a middle game", "Olsen, \"Cube Like a Boss\", page 35", "-b--B-C-C--BcDa--d-e----A-"],
+  ["boss-2.3b-p39", "double", "a middle game", "Olsen, \"Cube Like a Boss\", page 39", "-aa--BD-B--BdC---d-dB-a---"],
+  ["boss-2.3-p40", "take", "a middle game", "Olsen, \"Cube Like a Boss\", page 40", "a--a-BD-B--BdC---d-dB-a---"],
+  ["boss-2.4a-p41", "double", "a middle game", "Olsen, \"Cube Like a Boss\", page 41", "-b--B-CBB---dD--ac-e----B-"],
+  ["boss-2.4b-p42", "double", "a middle game", "Olsen, \"Cube Like a Boss\", page 42", "-b--B-CBB---dD---c-f----B-"],
+  ["boss-2.5a-p44", "double", "a middle game", "Olsen, \"Cube Like a Boss\", page 44", "--b-BBBBA---bDb--c-d-bB---"],
+  ["boss-4.1d-p100", "take", "a holding game", "Olsen, \"Cube Like a Boss\", page 100", "----BBBbC-CCb---abadba----"],
+  ["boss-4.2-p102", "double", "a holding game", "Olsen, \"Cube Like a Boss\", page 102", "----AbDBC---dE---c-d-b----"],
+  ["boss-4.2-p104", "take", "a holding game", "Olsen, \"Cube Like a Boss\", page 104", "----AbD-C-C-dDa-bb-b-b----"],
+  ["boss-4.3b-p106", "take", "a holding game", "Olsen, \"Cube Like a Boss\", page 106", "---AbBC-C-B-dD--bb-bab----"],
+  ["boss-4.3-p107", "take", "a holding game", "Olsen, \"Cube Like a Boss\", page 107", "---AbBCBB-B-cC---bbbbb----"],
+  ["boss-4.3-p108", "double", "a holding game", "Olsen, \"Cube Like a Boss\", page 108", "---Ab-EBB-B-cC---bbcba----"],
+  ["boss-4.4a-p109", "double", "a holding game", "Olsen, \"Cube Like a Boss\", page 109", "---b--ECB-B-cC---bbcba----"],
+  ["boss-4.5b-p115", "take", "a holding game", "Olsen, \"Cube Like a Boss\", page 115", "--b-B-D-C-C-dC---bacba----"],
+  ["boss-4.5-p117", "take", "a holding game", "Olsen, \"Cube Like a Boss\", page 117", "--b-B-DBC-B-bB-----bbcbb--"],
+  ["boss-4.5e-p118", "double", "a holding game", "Olsen, \"Cube Like a Boss\", page 118", "-Bb-B-BBC-B-bB-----bbcbb--"],
+  ["boss-4.7-p130", "take", "a holding game", "Olsen, \"Cube Like a Boss\", page 130", "-a-BcCD-C---bC---a-bbbb---"],
+  ["boss-5.1b-p141", "double", "one man back", "Olsen, \"Cube Like a Boss\", page 141", "-a----ECC---dD---c-da-b---"],
+  ["boss-5.1e-p142", "take", "one man back", "Olsen, \"Cube Like a Boss\", page 142", "-a----ECC-A-dC---c-da-b---"],
+  ["boss-5.2c-p146", "take", "one man back", "Olsen, \"Cube Like a Boss\", page 146", "---BaBCBC---cC---babb-bb--"],
+  ["boss-5.3b-p149", "double", "one man back", "Olsen, \"Cube Like a Boss\", page 149", "-BABBaC-B---bC---a-cb-bbb-"],
+  ["boss-5.3e-p152", "take", "one man back", "Olsen, \"Cube Like a Boss\", page 152", "-BBBBaC-B---bB-----bbbbbb-"],
+  ["boss-5.4b-p156", "double", "one man back", "Olsen, \"Cube Like a Boss\", page 156", "-BBBBBC--a---B-----bcbcbb-"],
+  ["boss-6.1e-p168", "take", "late contact", "Olsen, \"Cube Like a Boss\", page 168", "-BCDb-D-B--------abbbbbb--"],
+  ["boss-6.1d-p169", "take", "late contact", "Olsen, \"Cube Like a Boss\", page 169", "-BCDb-D-B--------abcbabb--"],
+  ["boss-6.3b-p175", "double", "late contact", "Olsen, \"Cube Like a Boss\", page 175", "-CbD--E-C---a----abd-ba-b-"],
+  ["boss-6.3c-p176", "take", "late contact", "Olsen, \"Cube Like a Boss\", page 176", "-CbCB-D-C---a----abd-bba--"],
+  ["boss-6.5a-p182", "double", "late contact", "Olsen, \"Cube Like a Boss\", page 182", "-CCCCaB-a---------Acccbb--"],
+  ["boss-6.5c-p185", "take", "late contact", "Olsen, \"Cube Like a Boss\", page 185", "-CCCBaC-a-------A--cccbb--"],
+  ["boss-7.1e-p197", "double+take", "after a late hit", "Olsen, \"Cube Like a Boss\", page 197", "aBBBCCC----------------de-"],
+  ["boss-7.2c-p201", "double", "after a late hit", "Olsen, \"Cube Like a Boss\", page 201", "-C-----------------cccbbbA"],
+  ["boss-7.3b-p206", "double", "after a late hit", "Olsen, \"Cube Like a Boss\", page 206", "a--BBCC-A----B-----A-Acdd-"],
+  ["boss-7.3c-p207", "double", "after a late hit", "Olsen, \"Cube Like a Boss\", page 207", "a--BBCC-B----A-----A-Acdd-"],
+  ["boss-7.4b-p210", "double", "after a late hit", "Olsen, \"Cube Like a Boss\", page 210", "aBCBCC----------------bbc-"],
+  ["boss-7.4c-p211", "take", "after a late hit", "Olsen, \"Cube Like a Boss\", page 211", "aBCCBB----------------bbc-"],
+  ["boss-7.6b-p217", "double", "after a late hit", "Olsen, \"Cube Like a Boss\", page 217", "bBBBCCC-----------------a-"],
+  ["boss-7.6c-p218", "take", "after a late hit", "Olsen, \"Cube Like a Boss\", page 218", "bBBBCCC-----------------b-"],
+  ["boss-9.2b-p249", "double", "prime against prime", "Olsen, \"Cube Like a Boss\", page 249", "--bBB-CBC--Bc--b-c-cb-A---"],
+  ["boss-9.3b-p253", "double", "prime against prime", "Olsen, \"Cube Like a Boss\", page 253", "--bBBBBBB---aB---abcbbb-A-"],
+  ["boss-9.4e-p261", "take", "prime against prime", "Olsen, \"Cube Like a Boss\", page 261", "-ab-BBCBBB--a-----bcbbbB--"],
+  ["boss-10.2-p278", "double", "a prime against a blitz", "Olsen, \"Cube Like a Boss\", page 278", "-b-B-CC-C---dB---cacA-b--A"],
+  ["boss-10.4b-p285", "double", "a prime against a blitz", "Olsen, \"Cube Like a Boss\", page 285", "---bB-CBBB--bB---b-c-dAAb-"],
+  ["boss-10.4c-p286", "double", "a prime against a blitz", "Olsen, \"Cube Like a Boss\", page 286", "---bB-CBBB--bC---b-cAd--b-"],
+  ["boss-10.4d-p287", "take", "a prime against a blitz", "Olsen, \"Cube Like a Boss\", page 287", "---bBBBBBA--bB---b-c-dAAb-"],
+  ["boss-10.5-p289", "double", "a prime against a blitz", "Olsen, \"Cube Like a Boss\", page 289", "-aaBB-CBB---bC---c-c-c--bA"],
+  ["boss-11.1b-p300", "double", "a blitz against a prime", "Olsen, \"Cube Like a Boss\", page 300", "bB-BB-CAA--AbB----bcbbb-A-"],
+  ["boss-11.2-p303", "take", "a blitz against a prime", "Olsen, \"Cube Like a Boss\", page 303", "b-BB-BC-A-A-bB----bcbbAbA-"],
+  ["boss-11.3b-p306", "double", "a blitz against a prime", "Olsen, \"Cube Like a Boss\", page 306", "a-BB-BC-A-A-bB-c--bcbBb---"],
+  ["boss-11.3c-p307", "take", "a blitz against a prime", "Olsen, \"Cube Like a Boss\", page 307", "aBBB-BB---A-bB-c--bcbBb---"],
+  ["boss-11.5c-p313", "take", "a blitz against a prime", "Olsen, \"Cube Like a Boss\", page 313", "bB-B--CAB---cC---cbc---bB-"],
+  ["boss-13.2a-p344", "double", "a board about to crunch", "Olsen, \"Cube Like a Boss\", page 344", "-b--B-D-B---cD---B-d--cAc-"],
+  ["boss-13.2-p345", "take", "a board about to crunch", "Olsen, \"Cube Like a Boss\", page 345", "-b--B-D-BA--cD---B-d--c-c-"],
+  ["boss-13.4b-p352", "double", "a board about to crunch", "Olsen, \"Cube Like a Boss\", page 352", "-a-BB-C-B----B--Aa-bC-cce-"],
+  ["boss-14.1a-p363", "double", "a back game", "Olsen, \"Cube Like a Boss\", page 363", "-b-c-BC-B-B-cC---bbcB---A-"],
+  ["boss-14.1b-p364", "take", "a back game", "Olsen, \"Cube Like a Boss\", page 364", "-b-c-BCBB---cC---bbcB---A-"],
+  ["boss-14.2a-p368", "double", "a back game", "Olsen, \"Cube Like a Boss\", page 368", "-bcBBBCCB--Ac----b-cb-----"],
+  ["boss-14.4b-p380", "double", "a back game", "Olsen, \"Cube Like a Boss\", page 380", "--BbBbDBD--Ab----b-cbb----"],
+  ["boss-14.4c-p381", "double", "a back game", "Olsen, \"Cube Like a Boss\", page 381", "--BbBbDCD---b----b-cbb----"],
+  ["G10-1", "take", "a reference position", "Galaxy quiz 10-1", "-b---BDBB---eC---bBdb-----"],
+  ["G3-2", "double", "the standard holding game", "Galaxy quiz 3-2", "----BbC-DB--cDa--b-cbb----"],
+  ["G10-16", "double", "a reference position", "Galaxy quiz 10-16", "-a-b-BDBB---cC---c-dBb----"],
+  ["G10-18", "double", "a reference position", "Galaxy quiz 10-18", "-b---BDBB---dC---c-dbB----"],
+  ["hnts-cube-3-21", "double", "the classic 5-point holding game", "Olsen, \"How To Not Suck At Backgammon\", page 309", "----BbE-C-B-cC---c-dba----"]
+];
+// ---- (1 January 2027) The reference position of a cube decision (rules/cards/reference.md; the user's words: "when reference positions exist that I should
+// know, they should be included in explanations as a comparison with whether we're better or worse than the reference"). The page chooses the
+// reference, counts both boards and draws the reference's; Claude names it and places it (the line [reference board]). Blue: the side on roll,
+// which doubles. TACO first: one checker closed out (shared/taco.js), its own ladder, no engine.
+const REFERENCE_RULES = "# The reference position: the rule (it applies to this cube decision; the reference and the comparison are above)\n- **A reference position is a borderline board worth knowing by heart,** and the player wants to learn them. One bullet names it as the data does, says by the data's counts whether Blue's position is stronger or weaker than it, and ends in the decision. Its label is the comparison in a few words (\"**Two turns short of the TACO-8 reference**\").\n- **The page draws the board:** directly under that bullet write the line [reference board], alone on its line. Don't describe the board checker by checker and don't write its XGID.\n- **The engine's verdict decides.** The reference is a yardstick, never the proof: no sentence says that the verdict follows from it. A difference that the data calls no reason is not given as one.\n- **It stands on one of two lines,** as the data says: the doubling line (is it strong enough to double?) or the take line (is it still a take?). Say in plain words which. Where the data says that it answers the other side's question, say that in the same bullet, and rest the decision asked about on the other bullets.\n- Everything else stays as the other rules ask, PRAT too. Where a PRAT count points the other way from the reference, say so in half a sentence.";
+const REFERENCE_FACT = "The analysis compares the position with the reference position in the data: check its name, each count given for the position and for the reference, which of the two is stronger, and that no difference is given as a reason that the data calls none. The line [reference board] only marks where the page draws the reference: it is no statement, and neither it nor its absence is a problem.";
+// Whose decision is asked about: 'take' where the user answers the double (the other side is on roll), else 'double'.
+const refAsk = () => (rvFlip() || S.flipView ? 'take' : 'double');
+const refPts = (L) => L.join(', ').replace(/, (\d+)$/, ' and $1'), refN = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+// What the cube verdict says, for the doubler and for the other side: { dbl: 'yes' | 'no' | 'good' (too good), ans: 'take' | 'pass' (a beaver is a take) }
+function refVerdict() {
+  const t = cubeVerdict(cubeLevel(), S.pos.cube, S.pos.game).title, m = /^(No (?:re)?double|Too good to (?:re)?double|(?:Re)?[Dd]ouble), (take|pass|beaver)$/.exec(t);
+  return m ? { title: t, dbl: /^No/.test(m[1]) ? 'no' : /^Too/.test(m[1]) ? 'good' : 'yes', ans: m[2] === 'pass' ? 'pass' : 'take' } : null;
+}
+// TACO: the step asked about (the first redouble, or for an answer the last take) against the board. null where the count and the engine's verdict
+// don't agree, or the counts point both ways: the layout then decides, and the ladder is no help (the folded ladder still stands on the page).
+function tacoReference(b, ask, v) {
+  const n = TACO.of(b, S.pos.cube, S.pos.game.type === 'money'); if (n < 0 || !v) return null;
+  const own = b.slice(1, 25).reduce((a, x) => a + Math.max(0, x), 0), L = TACO.table[n].map((s) => [...s].map(Number)), sum = L.map((a) => a.reduce((x, y) => x + y, 0)), k = ask === 'take' ? 1 : 0, R = L[k], N = sum[k];
+  const out = []; for (let p = 24; p >= 7; p--) for (let i = 0; i < b[p]; i++) out.push(p);
+  const open = own >= 11 ? [6, 5, 4, 3, 2, 1].filter((p) => b[p] < 2 && R[6 - p] >= 2) : [], ready = !out.length && !open.length, step = ['first redouble', 'last take', 'first pass'][k];
+  const weaker = own >= N && !(own === N && ready), stronger = own < N && ready, level = own === N && ready; if (!weaker && !stronger && !level) return null;
+  if (ask === 'double' ? (weaker ? v.dbl !== 'no' : v.dbl === 'no') : (weaker || level ? v.ans !== 'take' : v.ans !== 'pass')) return null;
+  const moves = Math.max(out.length, open.length) + own - N, turns = Math.ceil(moves / 2), layout = [6, 5, 4, 3, 2, 1].filter((p, i) => R[i]).map((p) => `${p}:${R[6 - p]}`).join(' ');
+  const facts = [`${refN(own, 'checker')} left against ${N}`, out.length ? `${out.length} still outside its home board (on its ${refPts([...new Set(out)].map(String))} point${new Set(out).size > 1 ? 's' : ''})` : '', open.length ? `its ${refPts(open.map(String))} point${open.length > 1 ? 's' : ''} open, where the reference has the point made` : ''].filter(Boolean);
+  const name = `TACO-${n}`, what = `one White checker on the bar${n ? ` and ${n} more on White's three lowest points` : ', its last'}`;
+  const end = ask === 'double' ? (weaker ? 'it is too early to redouble' : v.dbl === 'good' ? 'Blue is past the redouble: too good' : `Blue should redouble${v.ans === 'pass' ? ', and White should pass' : ', and White can still take'}`) : weaker || level ? 'White can take' : 'White should pass';
+  const board = b.map((x, p) => (p === 0 ? b[0] : p < 25 && x < 0 ? x : p >= 1 && p <= 6 ? R[6 - p] : 0));
+  return { id: `taco-${n}`, step, dir: weaker ? 'weaker' : stronger ? 'stronger' : 'level', board, cube: { value: 2, owner: 1 }, title: `${name}: the ${step}`, turns: weaker && own > N ? turns : 0,
+    block: [`# The reference position of this decision: ${name}, the ${step}`, `- This position is a ${name}: ${what}. The reference is ${name}'s ${step}: Blue has ${refN(N, 'checker')} left, all in its home board (point:checkers ${layout}).`,
+      `- The steps of ${name} by Blue's checkers left: first redouble at ${sum[0]}, last take at ${sum[1]}, first pass at ${sum[2]}${sum[1] === sum[2] ? ' (the layout decides between the last two)' : ''}.`,
+      `- Blue here: ${facts.join('; ')}.`, `- So Blue's position is ${weaker ? 'weaker than' : stronger ? 'stronger than' : 'level with'} the reference${weaker && own > N ? `, at least ${refN(turns, 'turn')} short of it unless Blue rolls a double` : ''}; the engine's verdict (${v.title}) agrees.`].join('\n'),
+    points: [`This is a ${name} position (${what}): say so in those words. The reference is ${name}'s ${step}: Blue has ${refN(N, 'checker')} left, all home; the line [reference board] stands under the bullet that says so.`,
+      `Against it Blue is ${weaker ? 'weaker' : stronger ? 'stronger' : 'level'}: ${facts.join(', ')}${weaker && own > N ? `; at least ${refN(turns, 'turn')} short` : ''}. So ${end}.`] };
+}
+// ---- the other references (REFS, refs-table.js, made by tools/mk_references.py): which one is close enough, what differs, and the engine's check
+// What is counted on a board (the doubler X, +): the points and blots by their own side's numbering where words are made of them.
+function refFeat(b) {
+  let oback = b[0], anc = 0, mback = b[25], manc = 0, home = 0, block = 0, blots = 0, ohome = 0, oblots = 0, mp = 25 * b[25], op = 25 * b[0], far = b[25] ? 25 : 0, near = b[0] ? 0 : 99;
+  for (let p = 1; p <= 24; p++) {
+    const x = b[p]; if (!x) continue;
+    if (x > 0) { mp += p * x; far = Math.max(far, p); if (x === 1) blots++; else { if (p <= 6) home++; if (p >= 4 && p <= 9) block++; } if (p >= 18) { mback += x; if (x > 1 && !manc) manc = 25 - p; } }
+    else { op -= (25 - p) * x; near = Math.min(near, p); if (x === -1) { if (p <= 18) oblots++; } else if (p >= 19) ohome++; if (p <= 7) { oback -= x; if (x < -1) anc = p; } }
+  }
+  return { obar: b[0], mbar: b[25], oback, anc, mback, manc, home, block, blots, ohome, oblots, lead: op - mp, contact: far > near };
+}
+// Each difference with the sign of whom it helps: + the doubler. The race counts from 5 pips on.
+const REF_SIGN = { lead: 1, oback: 1, anc: -1, home: 1, block: 1, blots: -1, mback: -1, ohome: -1, oblots: 1 };
+function refDiffs(f, r) { const o = {}; for (const [k, s] of Object.entries(REF_SIGN)) { const d = (f[k] - r[k]) * s; if (Math.abs(d) > (k === 'lead' ? 4 : 0)) o[k] = d; } return o; }
+const refMoved = (a, b) => { let n = 0; for (let p = 1; p <= 24; p++) n += Math.abs(Math.max(a[p], 0) - Math.max(b[p], 0)) + Math.abs(Math.max(-a[p], 0) - Math.max(-b[p], 0)); return n / 2; };
+// The same kind of position: as many on the bar, White's anchor on the same point or the next one, as many checkers back on each side or one more or less
+const refKind = (f, r) => f.contact && f.obar === r.obar && f.mbar === r.mbar && !f.anc === !r.anc && Math.abs(f.anc - r.anc) <= 1 && Math.abs(f.oback - r.oback) <= 1 && !f.manc === !r.manc && Math.abs(f.mback - r.mback) <= 1;
+const refBoardOf = (s) => parseXgid(`XGID=${s}:0:0:1:00:0:0:3:0:10`).board;
+// The references close enough, the nearest first (the fewest checkers elsewhere): at most three visible differences, or four where at most 7 checkers stand
+// elsewhere (the user, 1 January 2027). One on the line of the question; where none is near, one on the other line: it answers the other side's question.
+function refNear(b, ask) {
+  const f = refFeat(b), L = REFS.map(([id, line, kind, src, pos]) => { const rb = refBoardOf(pos), r = refFeat(rb); if (!refKind(f, r)) return null; const d = refDiffs(f, r), n = Object.keys(d).length, far = refMoved(b, rb); return n >= 1 && (n <= 3 || (n === 4 && far <= 7)) ? { id, line, kind, src, b: rb, f: r, d, n, far } : null; }).filter(Boolean).sort((x, y) => x.far - y.far || x.n - y.n);
+  const own = L.filter((r) => r.line.includes(ask)).map((r) => ({ ...r, on: ask })), other = ask === 'take' ? 'double' : 'take';
+  return own.length ? own : L.filter((r) => r.line.includes(other)).map((r) => ({ ...r, on: other }));
+}
+// One difference undone in the position itself, by moving one or two checkers of the side it is about: up to three ways, the plainest first (nothing else
+// counted changes, or only towards the reference; as much of it undone as two moves can; the race left where it is as nearly as it goes).
+const REF_MINE = { home: 1, block: 1, blots: 1, mback: 1, oback: -1, anc: -1, ohome: -1, oblots: -1 }, REF_KEYS = ['home', 'block', 'blots', 'mback', 'oback', 'anc', 'ohome', 'oblots'];
+function refUndo(b, rb, k) {
+  const f0 = refFeat(b), fr = refFeat(rb), sg = REF_MINE[k], out = [], seen = new Set(), gap0 = Math.abs(f0[k] - fr[k]);
+  const moves = (x) => { const L = []; for (let a = 1; a <= 24; a++) if (x[a] * sg > 0) for (let t = 1; t <= 24; t++) if (t !== a && x[t] * sg >= 0) L.push([a, t]); return L; }, mv = (x, [a, t]) => { const y = x.slice(); y[a] -= sg; y[t] += sg; return y; };
+  const see = (v, n) => {
+    const key = v.join(); if (seen.has(key)) return; seen.add(key); const f = refFeat(v), red = gap0 - Math.abs(f[k] - fr[k]); if (red <= 0 || !f.contact || f.manc !== f0.manc) return; let more = 0;
+    for (const j of REF_KEYS) if (j !== k && f[j] !== f0[j]) { if (Math.abs(f[j] - fr[j]) >= Math.abs(f0[j] - fr[j])) return; more++; }
+    out.push({ v, red, rank: [more, -red, n, Math.abs(f.lead - f0.lead), refMoved(v, rb)] });
+  };
+  const one = moves(b).map((m) => mv(b, m)); one.forEach((v) => see(v, 1)); for (const v of one) for (const m of moves(v)) see(mv(v, m), 2);
+  out.sort((x, y) => { for (let i = 0; i < 5; i++) if (x.rank[i] !== y.rank[i]) return x.rank[i] - y.rank[i]; return 0; });
+  return out.filter((o) => o.rank[0] === out[0].rank[0] && o.red === out[0].red).slice(0, 3);
+}
+// How much the first double gains on waiting (line double), or how far Blue is past White's take (line take; + White should pass), at 3-ply, the cube in the centre:
+// a reference stands near 0.
+const REF_G = { cv: 1, co: 0, jac: 1, bea: 1, a1: 0, a2: 0, cr: 0 };
+async function refValues(boards, on, g = REF_G) { return (await Promise.all(boards.map((b) => job({ cmd: 'cube', board: b, ply: 3, g })))).map((c) => { const t = c.is_beaver ? c.equity_dt / 2 : c.equity_dt; return on === 'double' ? Math.min(t, c.equity_dp) - c.equity_nd : t - c.equity_dp; }); }
+// Does the comparison hold? null, or { dir, by, rows: each difference with what its test says }. Every difference but the race is undone in up to three
+// ways: it is a reason where all of them move the decision its way, by 0.020 in the middle one. The reference stands only where the engine's verdict agrees with the direction
+// and a tested difference that points there carries a quarter of the step or more.
+async function refCheck(b, r, v, redo) {
+  const ks = Object.keys(r.d).filter((k) => k !== 'lead'), ways = ks.map((k) => refUndo(b, r.b, k)), val = await refValues([b, r.b, ...ways.flat().map((w) => w.v)], r.on), by = val[0] - val[1];
+  if (Math.abs(by) < GAP_MIN) return null;
+  const up = by > 0, yes = r.on === 'double' ? v.dbl !== 'no' : v.ans === 'pass'; if (up !== yes && !(redo && up)) return null;
+  let at = 2; const rows = ks.map((k, i) => { const s = Math.sign(r.d[k]), L = ways[i].map(() => s * (val[0] - val[at++])), m = L.slice().sort((x, y) => x - y)[Math.floor(L.length / 2)], held = L.length > 0 && Math.min(...L) > 0 && m >= GAP_MIN, share = held ? (s * m) / by : 0;
+    return { k, d: r.d[k], held, share, turns: held && share > 0 && L.every((x) => Math.sign(val[0] - s * x) !== Math.sign(val[0])), way: ways[i].length ? ways[i][0] : null, tested: L.length > 0 }; });
+  return rows.some((x) => x.share >= GAP_PART) ? { up, by, rows, evaluated: val.length } : null;
+}
+// The words of one counted difference: the position's count against the reference's, in each side's own numbering
+function refCount(k, b, rb) {
+  const mine = (x, t) => { const L = []; for (let p = 24; p >= 1; p--) if (t(x[p], p)) L.push(p); return L; }, his = (x, t) => { const L = []; for (let p = 1; p <= 24; p++) if (t(-x[p], p)) L.push(25 - p); return L; };
+  const say = (x, on) => { const f = refFeat(x), pts = (L) => (L.length ? ` (${on} ${refPts(L.map(String))})` : '');
+    return k === 'lead' ? (f.lead ? `${refN(Math.abs(f.lead), 'pip')} ${f.lead > 0 ? 'ahead' : 'behind'}` : 'level') : k === 'home' ? `${f.home}${pts(mine(x, (n, p) => n > 1 && p <= 6))}` : k === 'block' ? `${f.block}${pts(mine(x, (n, p) => n > 1 && p >= 4 && p <= 9))}` : k === 'blots' ? `${f.blots}${pts(mine(x, (n) => n === 1))}`
+      : k === 'mback' ? `${f.mback}${pts(mine(x, (n, p) => n > 0 && p >= 18))}` : k === 'oback' ? `${f.oback}${pts(mine(x, (n, p) => n < 0 && p <= 7))}` : k === 'anc' ? `Blue's ${f.anc} point` : k === 'ohome' ? `${f.ohome}${pts(his(x, (n, p) => n > 1 && p >= 19))}` : `${f.oblots}${pts(mine(x, (n, p) => n === -1 && p <= 18))}`; };
+  const what = { lead: 'The race: Blue is', home: "Blue's home points made", block: "Blue's points made from its 4 to its 9", blots: "Blue's blots", mback: "Blue's checkers still back (in White's home or on White's bar point)", oback: "White's checkers still back (in Blue's home or on Blue's bar point)", anc: "White's anchor", ohome: "White's home points made (White's own numbers)", oblots: "White's blots outside its home board (Blue's numbers)" }[k];
+  return `${what}${k === 'lead' ? '' : ':'} ${say(b, 'on')} against ${say(rb, 'on')} in the reference`;
+}
+// What a tried way did, in words: "Blue's 20 to 16"
+function refWay(b, w, k) { const side = REF_MINE[k] > 0 ? 'Blue' : 'White', s = REF_MINE[k], L = [], from = [], to = []; for (let p = 24; p >= 1; p--) { const d = (w[p] - b[p]) * s; for (let i = 0; i < Math.abs(d); i++) (d < 0 ? from : to).push(p); } from.forEach((p, i) => L.push(`from ${p} to ${to[i]}`)); return `a ${side} checker moved ${L.join(' and one ')}`; }
+// The other references: { id, step, dir, board, cube, title, block, points } as tacoReference gives it, or null
+async function farReference(b, ask, v, tried) {
+  const redo = S.pos.cube.owner === 1, verb = redo ? 'redouble' : 'double';
+  for (const r of refNear(b, ask).slice(0, 3)) {
+    tried.n++; const c = await refCheck(b, r, v, redo); if (!c) continue; tried.boards += c.evaluated;
+    // a redouble asks for more than a first double: the same reference, and a clear improvement on it. Stronger and still no redouble: not by enough; or, well past it, the first
+    // double's extra, the gammons the Jacoby rule holds back until the cube is turned (tested: the same board without the rule)
+    let end = '', why = '';
+    if (r.on === 'double') {
+      if (!c.up) end = redo ? 'it is too early to redouble' : 'it is too early to double';
+      else if (v.dbl === 'yes') end = `Blue should ${verb}, and White ${v.ans === 'pass' ? 'should pass' : 'can still take'}`;
+      else if (v.dbl === 'good') { end = `Blue is too good to ${verb} and plays on for the gammon`; why = 'with the cube on its side Blue wins a full gammon without turning it'; }
+      else if (c.by < 0.06) end = 'Blue is stronger than a bare first double, but not by enough to give up its own cube: no redouble';
+      else { const [a, n] = [await refValues([b], 'double'), await refValues([b], 'double', { ...REF_G, jac: 0 })]; if (a[0] - n[0] < 0.06) continue; end = 'Blue is clearly stronger than a bare first double, and still it should not redouble'; why = 'a first double also makes the gammons count (the Jacoby rule); a redouble gains nothing of the kind, since with a turned cube they count already'; }
+    } else end = c.up ? 'White should pass' : 'White can take';
+    const other = r.on !== ask, name = `the reference of ${r.src} (${r.kind})`, at = r.on === 'double' ? 'doubling for the first time and waiting are about equal there' : 'taking and passing are about equal there', dir = c.up ? 'stronger' : 'weaker';
+    const tell = (x) => (x.held ? (x.share > 0 ? (x.share >= GAP_CAUSE ? 'by test a main reason' : 'by test part of the reason') : 'by test it counts, but it points the other way') : x.tested ? 'by test not a reason: don\'t give it as one' : 'not tested: name it, but not as a reason');
+    const lead = r.d.lead ? [`- ${refCount('lead', b, r.b)}. Not tested (the race can't change by itself): it points ${r.d.lead > 0 === c.up ? 'the same way' : 'the other way'}; name it, but not as the reason.`] : [];
+    const row = (x) => `- ${refCount(x.k, b, r.b)}. It makes Blue ${x.d > 0 ? 'stronger' : 'weaker'}; ${tell(x)}.${x.turns && !redo && r.on === ask ? ` Without it (${refWay(b, x.way.v, x.k)}) the decision turns.` : ''}`, L = c.rows.slice().sort((x, y) => y.share - x.share), main = L.filter((x) => x.share >= GAP_PART), back = L.filter((x) => x.share < 0);
+    const said = (x) => refCount(x.k, b, r.b).replace(' in the reference', '');
+    return { id: r.id, step: r.on, dir, board: r.b, cube: { value: 1, owner: 0 }, title: `${r.src}: ${r.on === 'double' ? 'a borderline double' : 'a borderline take'}`, key: /(page|quiz) [\d-]+$/.exec(r.src)[0], far: r.far, diffs: r.n, by: +c.by.toFixed(3), main: main.map((x) => x.k).join('+'),
+      block: [`# The reference position of this decision: ${r.src}`, `- ${r.src}: ${r.kind}, on the ${r.on} line in a cash game: ${at}. Blue is on roll there too, with the cube in the centre${redo ? ' (a first double; here Blue owns the cube)' : ''}. ${r.far} checkers stand elsewhere.`, '- What differs, this position against the reference:', ...L.map(row), ...lead,
+        `- So Blue's position is ${dir} than the reference; the engine's verdict (${v.title}) ${redo && c.up && v.dbl === 'no' ? 'asks for more than that on a redouble' : 'agrees'}: ${end}${why ? `, because ${why}` : ''}.`,
+        ...(redo ? ["- A redouble asks for more than a first double: Blue gives up its own cube. The reference is a first double's, so a redouble needs a clear improvement on it."] : []),
+        ...(other ? [`- **Which question it answers:** ${r.on === 'take' ? "White's (take or pass), not Blue's (to double or to wait)" : "Blue's (to double or to wait), not White's (take or pass)"}. Say so: it shows ${r.on === 'take' ? (c.up ? 'that White has no take' : 'how easy the take is') : (c.up ? 'that the double is clear' : 'that the double comes too early')}; the other question rests on the other bullets.`] : [])].join('\n'),
+      points: [`The reference position is ${name}: a borderline ${r.on === 'double' ? 'double' : 'take'} in a cash game (${at}). The line [reference board] stands under the bullet that says so.`,
+        `Against it Blue is ${dir}. ${main.length > 1 ? 'The reasons' : 'The reason'}, by test: ${main.map(said).join('; ')}.${back.length ? ` The other way: ${back.map(said).join('; ')}.` : ''}`,
+        ...(redo && r.on === 'double' ? [`The reference is a first double's, and a redouble asks for a clear improvement on it, since Blue gives up its own cube. So ${end}${why ? `, because ${why}` : ''}.`] : [other ? `This reference answers ${r.on === 'take' ? "White's question, not whether Blue should double" : "Blue's question, not whether White can take"}: ${r.on === 'take' ? (c.up ? 'White should pass' : 'White has an easy take') : end}.` : `So ${end}.`])] };
+  }
+  return null;
+}
+// The board in the kept text: a ```refboard block that md() draws (shared/md.js), made so that it reads as words too where it is not drawn: its name, its
+// XGID seen from the bottom (the user's side), and who stands there and who doubles. In the colours on screen.
+function refBlock(f) {
+  const turned = refAsk() === 'take', b = turned ? flip(f.board) : f.board, me = nameSwap('Blue'), op = nameSwap('White'), c = f.cube, redo = c.owner ? 'redoubles' : 'doubles';
+  const x = toXgid({ board: b, cube: { value: c.value, owner: turned && c.owner ? 3 - c.owner : c.owner }, dice: null, game: S.pos.game }).replace(/^(XGID=[^:]*:[^:]*:[^:]*:)1:/, (m, a) => `${a}${turned ? -1 : 1}:`);
+  return `\`\`\`refboard\n${f.title}\n${x}\n${turned ? op : me} at the bottom; ${me} ${redo}\n\`\`\``;
+}
+const REF_MARK = /^[ \t]*(?:[-*\u2022][ \t]+)?\[reference board\][ \t]*$/m;
+// The same text without the drawing, the reference's name and XGID in words: for a copy, a packet, an earlier answer in a prompt
+function refWords(t) { return String(t || '').replace(/^```refboard[ \t]*\n([\s\S]*?)^```[ \t]*$/gm, (m, s) => { const L = s.trim().split('\n'); return L.length === 3 ? `(Reference board: ${L[0]}. ${L[1]}; ${L[2]})` : m; }); }
+// The board put in: in the place of the writer's line; without one, under the first line that names the reference, or else at the end. f null, or a
+// follow-up (again) without the line: none.
+function refIn(text, f, again) {
+  let t = String(text || ''); const all = new RegExp(REF_MARK.source, 'gm');
+  if (f && !t.includes('```refboard')) {
+    const block = refBlock(f);
+    if (REF_MARK.test(t)) t = t.replace(REF_MARK, () => block);
+    else if (!again) { const L = t.split('\n'), i = L.findIndex((l) => /^\s*[-*\u2022]\s/.test(l) && l.includes(f.key)); if (i >= 0) L.splice(i + 1, 0, block); else L.push('', block); t = L.join('\n'); }
+  }
+  return t.replace(all, '').replace(/\n{3,}/g, '\n\n').replace(/\s+$/, '');
+}
+// The rule's entry (rules-list.js). The reference stays on the explanation (x.refb) for the board the page puts in.
+const REFERENCE_RULE = { name: 'reference', kind: 'cube', cards: { 'reference.md': { REFERENCE_RULES, REFERENCE_FACT } }, keeps: { reference: 'reference' }, failed: 'the reference position failed', late: true, says: (x, o) => `${x.refb.title}: ${o.rec.reference.dir}${o.rec.reference.line && o.rec.reference.line !== o.rec.reference.ask && !/^taco/.test(o.rec.reference.id) ? ' (the other side\'s question)' : ''}`, fact: { of: REFERENCE_RULES, say: REFERENCE_FACT },
+  fits: (c) => { c.x.refb = null; const g = S.pos.game, b = S.pos.board; if (c.opening || g.type !== 'money' || !g.jacoby || S.pos.cube.owner === 2 || !refVerdict()) return null; const ask = refAsk(), tc = TACO.of(b, S.pos.cube, true) >= 0;
+    const f = tc ? tacoReference(b, ask, refVerdict()) : null; return f ? { f } : !tc && refNear(b, ask).length ? { far: true } : null; },
+  run: async (c, fit) => {
+    if (fit.far) c.step('Deep pass: comparing with the nearest reference position\u2026'); c.mark(fit.far ? 'engine: the reference position' : 'page: the reference position');
+    const tried = { n: 0, boards: 0 }, f = fit.f || await farReference(S.pos.board, refAsk(), refVerdict(), tried), rec = { ask: refAsk(), ...(fit.far ? { tried: tried.n } : {}) };
+    if (!f) return { rec: { reference: { fires: false, ...rec, secs: c.secs() } } };
+    c.x.refb = { board: f.board, cube: f.cube, title: f.title, key: f.key || f.title.split(':')[0] };
+    return { block: `${f.block}\n\n${REFERENCE_RULES}`, points: f.points, words: `the reference position (${f.title})`, rec: { reference: { id: f.id, ...rec, line: f.step, dir: f.dir, ...(fit.far ? { far: f.far, diffs: f.diffs, by: f.by, main: f.main } : {}), secs: c.secs() } } };
+  } };
 // ------------------------------------------------------------- the list of rules (30 December 2026; how one is added: rules/README.md)
 // A rule is one module (rule-*.js) with its text inside, and gives one entry; the deep pass (deep-pass.js), the fact verifier's prompt and the
 // timing record (copy.js) and the tools offered to Claude (deeper.js) walk this list and are not edited for a new rule. An entry:
@@ -4539,13 +4796,14 @@ const WAITDOUBLE_RULE = { name: 'waitdouble', kind: 'cube', cards: { 'waitdouble
 //   timing  (rec) => what of its record goes into the timing record; else all of it
 //   errorIn (fit) => under which of its keys an error is kept; else the first
 //   off     ['p2', 'the pay-now test']: its switch on the before-and-after screen (SCREEN.off), and its name there
+//   says    (x, out) => a few words for tools/reach.py's list: what the rule says there
 //   late    true: whether it fires is known only after its work (tools/reach.py then does the work too)
 // A rule that throws, in early, fits or run, never breaks an explanation: { error } under its key, "... failed" in the engine line, no block.
 //
 // The order is the order the rules run in, which is the order of the engine line's words; a later one uses what an earlier one valued (c.known).
 const RULE_LIST = [
   PAYNOW_RULE, NEXTTURN_RULE, STRUCTURE_RULE, TEMPO_RULE, DOUBLEHIT_RULE, ACEPOINT_RULE, GAMMONTRADE_RULE, GAMMONS_RULE, HITROLE_RULE, GOALKEEPER_RULE, PRIME_RULE, PRIMEEDGE_RULE, WHATIF_RULE, CASHCOUNT_RULE, PROSPECT_RULE,
-  TOOGOOD_RULE, WAITDOUBLE_RULE, CUBESIDES_RULE,
+  TOOGOOD_RULE, WAITDOUBLE_RULE, CUBESIDES_RULE, REFERENCE_RULE,
 ];
 const ruleError = (e) => ({ error: String((e && e.message) || e).slice(0, 200) });
 // What the rules share (c). Both kinds: x (the explanation), step (the line on the screen), mark (a timed step), g, pre (the board before the
@@ -4645,7 +4903,7 @@ function shareWords(s) {
   return 'the gap grows: not a reason';
 }
 // The rules' part of a run's timing record, or null; the keys in the order they always had (a cube decision's is not the list's).
-const CUBE_KEYS = ['waitdouble', 'cubesides', 'toogood'];
+const CUBE_KEYS = ['waitdouble', 'cubesides', 'toogood', 'reference'];
 function rulesRecord(x) {
   const o = {}, at = (r) => (r.kind === 'cube' ? CUBE_KEYS.indexOf(r.name) : -1);
   for (const r of RULE_LIST.slice().sort((a, b) => at(a) - at(b))) {
@@ -4802,7 +5060,7 @@ function deepPrompt(x, q, data) {
   // x.prompt, the quick answer, earlier answers and the question already use the colours on screen; the rest is
   // written with Blue = the side on roll, so it goes through nameSwap (Swap colour) before those are put in.
   const T = '\u0001T\u0001', P = '\u0001P\u0001', Q = '\u0001Q\u0001';
-  const prior = !q ? '' : (x.deep || []).filter((d) => d.state === 'done').map((d) => `Question: ${d.q || '(none: the player wanted more depth)'}\nAnswer:\n${wdNoGrid(d.text)}`).join('\n\n');
+  const prior = !q ? '' : (x.deep || []).filter((d) => d.state === 'done').map((d) => `Question: ${d.q || '(none: the player wanted more depth)'}\nAnswer:\n${refWords(wdNoGrid(d.text))}`).join('\n\n');
   const cube = S.res.kind !== 'checker';
   // (step 7.3b-1) the summary, then bullets whose bold labels tell the story, then the tables; where the structure table
   // is in the data (rule 9(c), a row differs) it is the last table and the length grows
@@ -4878,7 +5136,7 @@ function maxEffortText(q) {
   // (K41) each quoted explanation is followed by its stamp (level, when, where, writer and checks, method and tile rules)
   const done = x ? [...(RV.qx && RV.qx.prior ? [String(RV.qx.prior)] : []), x.state === 'done' && x.text ? `Quick explanation (${x.t.title}):\n${x.text}${x.by ? `\n${packetStamp(quickStamp(x))}` : ''}` : '',
     ...(x.deep || []).filter((d) => d.state === 'done').map((d) => `Deeper analysis${d.q ? ` (my question: ${d.q})` : ''}:\n${d.text}\n${packetStamp(xStampOf(d))}`)].filter(Boolean) : [];
-  const expl = done.length ? `\n# What the analyzer's explanations already said (for reference only: check it, it may contain mistakes)\n${done.join('\n\n')}` : '';
+  const expl = done.length ? `\n# What the analyzer's explanations already said (for reference only: check it, it may contain mistakes)\n${refWords(done.join('\n\n'))}` : '';
   return `BG-PACKET v1 | method ${METHOD_VERSION} | from BG Play\n` + nameSwap(L.join('\n')).replace(Q, () => q).replace(D, () => sup).replace(E, () => expl).replace(/\n{3,}/g, '\n\n').trim() + '\n';
 }
 async function copyMaxEffort() {
@@ -4922,14 +5180,16 @@ async function xFollow(x) {
 // (31 December 2026) Claude refused a call (rate_limited): 'usage' when the user is out of usage, else 'busy'; and what the page says then
 const claudeWhy = (e) => (!e || e.code !== 'rate_limited' ? '' : e.reason === 'usage_limit' ? 'usage' : 'busy');
 const claudeSays = (e) => (claudeWhy(e) === 'usage' ? 'You are out of Claude usage: try again once it has reset.' : 'Claude is busy; try again in a minute.');
-// A call of a Medium or High. Refused, it is asked again, with all that is done so far kept: BG Play says when (RVX.wait), or to give up.
+// (1 January 2027) the connection to Claude was lost in the middle of a call: no refusal, and no fault of the text
+const claudeLost = (e) => !!e && e.code === 'upstream_error' && /connection/i.test(e.message || '');
+// A call of a Medium or High. Refused, or its connection lost, it is asked again, with all that is done so far kept: BG Play says when (RVX.wait), or to give up.
 // o: d (the run), what (which call), hold(on, ms): the run's clocks stand still meanwhile; gone(): left or stopped
 async function askClaude(prompt, opts, o) {
   for (let n = 1, since = 0; ; n++) {
     const went = () => { if (n > 1 && RVX.went) RVX.went(); }, tm = n > 1 ? setTimeout(went, 10000) : 0;          // (not refused within 10 s: it is being written)
     try { const r = await sampleFn(prompt, opts); clearTimeout(tm); went(); return r; } catch (e) {
       clearTimeout(tm);
-      const why = claudeWhy(e); if (!why || !RVX || !RVX.wait) throw e;
+      const why = claudeWhy(e) || (claudeLost(e) ? 'lost' : ''); if (!why || !RVX || !RVX.wait) throw e;
       const was = o.d.step, t0 = performance.now(); since = since || Date.now(); let again = false; o.hold(true, 0);
       try { again = await RVX.wait({ why, n, since, what: o.what, level: o.d.level, tile: timingTile(), error: String(e.message || '').slice(0, 250) }, { gone: o.gone, say: (t) => { if (o.d.step !== t) { o.d.step = t; if (!o.gone()) updateExplainText(); } } }); } catch (x) { again = false; }
       o.hold(false, performance.now() - t0); o.d.step = was; if (!again) throw e;
@@ -4993,7 +5253,7 @@ async function runDeeper(retryOf, level) {
     wc.r = String((r && r.text) || '').length;
     d.text = r.text || d.text; d.by = whoAnswered(r, levelModel(d.level)); d.model = (r && r.modelApplied) || null; d.tier = (r && r.modelTierApplied) || null;
     if (!live()) return;
-    if (RV.qx && RV.qx.onDraft) { try { RV.qx.onDraft(x.wdf || WD_MARK.test(d.text) ? wdGridIn(d.text, x.wdf) : d.text); } catch (e) { /* only the draft */ } }
+    if (RV.qx && RV.qx.onDraft) { try { RV.qx.onDraft(refIn(x.wdf || WD_MARK.test(d.text) ? wdGridIn(d.text, x.wdf) : d.text, x.refb, !!q)); } catch (e) { /* only the draft */ } }
     mark(`Claude: fact verifier (${d.level})`); d.step = 'The fact verifier is checking every statement against the engine…'; d.checking = true; render();
     let check;
     try {
@@ -5002,12 +5262,13 @@ async function runDeeper(retryOf, level) {
     } catch (e) { if (!live()) return; if (claudeQueues(e)) throw e; check = { failed: true }; }
     if (!live()) return;
     if (x.wdf || WD_MARK.test(d.text)) d.text = wdGridIn(d.text, x.wdf);     // (rule 4) the page adds the roll grid
+    if (x.refb || REF_MARK.test(d.text)) d.text = refIn(d.text, x.refb, !!q);     // (rules/cards/reference.md) and the reference's board
     d.check = check; d.method = METHOD_VERSION; d.checking = false; d.state = 'done'; d.tools = log.length + ((check && check.tools) || 0);
     d.rules = TILE_RULES; d.at = new Date().toISOString(); d.where = xWhere(); d.engine = x.deepEngine || '';     // the stamp's facts (2026-12-02)
     mark(); d.timing = T.map((t) => [t.name, Math.round((t.ms || 0) / 100) / 10]);
     d.toolSecs = { calls: d.tools, writer: Math.round((log.ms || 0) / 100) / 10, verifier: Math.round(((check && check.toolMs) || 0) / 100) / 10, names: { writer: (log.names || []).slice(), verifier: (d.vnames || []).slice() } };
     d.reasons = reasonsRec(d); timingReasons[tid] = d.reasons;
-    d.secs = (Date.now() - d.t0) / 1000; if (fresh) levelLearn(d.level, d.secs);
+    d.secs = (Date.now() - d.t0) / 1000; if (fresh) levelLearn(d.level, d.secs); else levelUsed(d.level);
     ended = true; timingLog({ state: 'done', level: d.level, kind: S.res.kind, question: !!q, enginePass: fresh, total: Math.round(d.secs * 10) / 10, steps: d.timing, tools: d.toolSecs }, tid);
     rvKeep(d, q);
   } catch (e) {
@@ -5317,7 +5578,7 @@ function resultsText() {
     const P = L.probs; lines.push(`  Blue wins ${pct(P[0])} (gammons ${pct(P[1])}, backgammons ${pct(P[2])}); White wins ${pct(1 - P[0])} (gammons ${pct(P[3])}, backgammons ${pct(P[4])})`);
   }
   const head = nameSwap(lines.join('\n')), tail = [];   // the explanation already uses the colours on screen
-  if (S.explain && S.explain.state === 'done') { tail.push('', S.explain.t.title, S.explain.text); (S.explain.deep || []).filter((d) => d.state === 'done').forEach((d) => tail.push('', `Deeper${d.q ? ': ' + d.q : ''}`, d.text)); }
+  if (S.explain && S.explain.state === 'done') { tail.push('', S.explain.t.title, S.explain.text); (S.explain.deep || []).filter((d) => d.state === 'done').forEach((d) => tail.push('', `Deeper${d.q ? ': ' + d.q : ''}`, refWords(d.text))); }
   tail.push('', toXgid(S.pos));
   return head + tail.join('\n');
 }
@@ -5963,7 +6224,7 @@ try { new ResizeObserver(() => { const r = $('board').getBoundingClientRect(), k
 
 // ---- shared/taco.js: the TACO ladder. Change it in shared/taco.js only, then: python3 tools/build.py --write
 // Closing out one checker with the cube on your side: the money table of claude/taco-reference-2026-12-20.md (kept for the tests:
-// tests/bg-play/fixtures/taco-money.md). A look into a table: no engine, no Claude, and nothing of it is sent to Claude.
+// tests/bg-play/fixtures/taco-money.md). A look into a table: no engine and no Claude.
 // Boards are the closing side's own view (b[1..24] + its checkers, - the other side's; b[0] the other side's bar). It reads nothing
 // of the page it is in.
 const TACO = (() => {
@@ -5971,12 +6232,20 @@ const TACO = (() => {
   const table = [['002202', '000212', '000122'], ['002203', '002023', '002202'], ['002132', '002221', '002122'], ['022202', '020222', '002042'], ['020322', '020223', '022202'], ['022222', '022222', '022203'], ['023222', '022232', '022223'], ['222222', '033222', '022332'], ['222223', '203322', '203232'], ['333222', '323222', '233222']];
   const own = (b) => { let n = 0; for (let p = 1; p <= 25; p++) n += Math.max(0, b[p]); return n; }, left = (n) => `${n} checker${n === 1 ? '' : 's'} left`;
   const home = (b) => { for (let p = 7; p <= 25; p++) if (b[p] > 0) return false; return true; };
+  const made = (b) => { let n = 0; for (let p = 1; p <= 6; p++) if (b[p] >= 2) n++; return n; };
   // The number of a position, or -1 where it does not fit: cash, the closing side's cube (owner 1) at 2 or more, one checker on the bar
-  // and at most 9 more, all on that side's 1 to 3 points; the closing side all home
+  // and at most 9 more, all on that side's 1 to 3 points; the closing side all home, or (1 January 2027, the flaw report of a TACO-8 with a
+  // point open and two checkers outside) at least five points of its home board made and none of its own on the bar
   function of(b, cube, cash) {
-    if (!cash || cube.owner !== 1 || cube.value < 2 || b[0] !== 1 || !home(b)) return -1;
+    if (!cash || cube.owner !== 1 || cube.value < 2 || b[0] !== 1 || b[25] || !(home(b) || made(b) >= 5)) return -1;
     let op = 0, low = 0; for (let p = 1; p <= 24; p++) if (b[p] < 0) { op -= b[p]; if (p >= 22) low -= b[p]; }
     const n = own(b); return op === low && low <= 9 && n >= 1 && n <= 15 ? low : -1;
+  }
+  // What the line says of a board the ladder is not made for yet: a checker still outside, or a point open with none borne off; else ''
+  function note(b, who) {
+    const open = [6, 5, 4, 3, 2, 1].filter((p) => b[p] < 2);
+    if (!home(b)) return `Not all of ${who ? `${who}'s` : 'your'} checkers are home yet: the ladder is for a closed-out checker once they are.`;
+    return own(b) === 15 && open.length ? `${who ? `${who}'s` : 'Your'} ${open.join(' and ')} point${open.length > 1 ? 's are' : ' is'} open: the ladder is for a checker that is closed out.` : '';
   }
   // The folding line. o: { n (its number), board, who ('' the user, else the other side's name), open, on (the toggle's script), note (a line of its own) }
   function html(o) {
@@ -5986,7 +6255,7 @@ const TACO = (() => {
       <table><tr><th>Step</th><th>${who ? 'Theirs' : 'Yours'}</th>${P.map((p) => `<th>${p}</th>`).join('')}</tr>${['First redouble', 'Last take', 'First pass'].map((w, i) => { const L = [...table[o.n][i]].map(Number); return row(w, L.reduce((a, x) => a + x, 0), L); }).join('')}${row(`${who || 'You'} now`, N, P.map((p) => Math.max(0, o.board[p])), 'now')}</table>
       ${o.note ? `<div class="small" data-note>${t(o.note)}</div>` : ''}<div class="muted small">${who ? `${who}'s` : 'Your'} checkers in all, and on each point. The layout matters too, not only the number.</div></details>`;
   }
-  return { table, of, html, home };
+  return { table, of, html, home, note };
 })();
 // ---- end of shared/taco.js
 // ------------------------------------------------------------- BG Play review: the game's positions, one at a time
@@ -6149,13 +6418,13 @@ function rvOneScroll(s) {
 // ------------------------------------------------------------- the TACO ladder; Play from here and Add (28 December 2026)
 // A cube decision whose board fits (TACO.of: the test looks at that board alone, whatever game it came from): one folding line under
 // the cube's result, and above an explanation's text. For your answer to a redouble it is read for the other side's checkers.
-// Drawn by the page alone, nothing of it is sent to Claude. Folded each time a decision or its explanation opens (RV.lad: the one
+// Drawn by the page alone. Folded each time a decision or its explanation opens (RV.lad: the one
 // that was opened, kept while the panel is drawn again).
 function rvTacoPut(s) {
   if (RV.qx || S.mode !== 'results' || !S.pos || !S.res || S.res.kind !== 'cube' || s.querySelector('.taco')) return;
   const at = S.explain ? $('xtext') : s.querySelector('.cubebox'), n = at ? TACO.of(S.pos.board, S.pos.cube, S.pos.game.type === 'money') : -1; if (n < 0) return;
-  const L = RV.lad, open = !!(L && L.pos === S.pos && L.x === S.explain), who = rvWho(1);
-  at.insertAdjacentHTML(S.explain ? 'beforebegin' : 'afterend', TACO.html({ n, board: S.pos.board, who: who === 'You' ? '' : who, open, on: 'rvLad(this.open)' }));
+  const L = RV.lad, open = !!(L && L.pos === S.pos && L.x === S.explain), w = rvWho(1), who = w === 'You' ? '' : w;
+  at.insertAdjacentHTML(S.explain ? 'beforebegin' : 'afterend', TACO.html({ n, board: S.pos.board, who, open, on: 'rvLad(this.open)', note: TACO.note(S.pos.board, who) }));
 }
 function rvLad(open) { const L = RV.lad; if (open === !!(L && L.pos === S.pos && L.x === S.explain)) return; RV.lad = open ? { pos: S.pos, x: S.explain } : null; rvFit(); }
 // Under a decision's results: a round from it (RVX.play: BG Play's own review pages), with its board, cube, roll and game, you on the
@@ -6907,6 +7176,7 @@ async function rvQx() {
     const d = x.deep[n0];
     if (!d || d.state !== 'done') throw Object.assign(new Error((d && d.err) || 'The deeper analysis did not finish'), { busy: (d && d.busy) || '' });
     const ck = rvCheckCopy(d.check);
+    // (x.t, not the title of the tap: the rollout can have put another play first, or turned the verdict: xFollow)
     // what the analysis is about (the play explained and the best play after the deep pass, or the cube actions), so a
     // full game review can tell whether this kept analysis is its own decision's (claude/game-reviews-howto.md)
     let dec = null;
@@ -6915,7 +7185,7 @@ async function rvQx() {
       if (S.res.kind === 'checker') { if (S.rvPlayed && t2.sel && sameB(t2.sel.b, S.rvPlayed)) Object.assign(dec, { played: t2.sel.name, best: t2.best.name, playedB: S.rvPlayed.slice(), bestB: t2.best.b.slice() }); }
       else Object.assign(dec, { you: /^(Double|Redouble)$/.test(t2.v.you) ? 'Double' : 'No double', opp: String(t2.v.opp || '') });
     } catch (e) { dec = null; }
-    X.onDone({ title: t.title, md: String(d.text || ''), by: String(d.by || ''), model: d.model || null, tier: d.tier || null, method: d.method || null, level: d.level || null, secs: d.secs || 0, timing: d.timing || null, toolSecs: d.toolSecs || null, check: ck, tools: d.tools || 0, copy: POS ? '' : copy(), dec, rules: d.rules || null, engine: d.engine || null, at: d.at || null, ...(POS ? { pos: POS.made || null } : S.rvItem && S.rvItem.pf ? { pos: pfMade(d, X.q) } : {}) });
+    X.onDone({ title: x.t.title, md: String(d.text || ''), by: String(d.by || ''), model: d.model || null, tier: d.tier || null, method: d.method || null, level: d.level || null, secs: d.secs || 0, timing: d.timing || null, toolSecs: d.toolSecs || null, check: ck, tools: d.tools || 0, copy: POS ? '' : copy(), dec, rules: d.rules || null, engine: d.engine || null, at: d.at || null, ...(POS ? { pos: POS.made || null } : S.rvItem && S.rvItem.pf ? { pos: pfMade(d, X.q) } : {}) });
   } catch (e) {
     clearInterval(poll);
     try { X.onError(String((e && e.message) || e), copy(), { busy: (e && e.busy) || '', quick: (e && e.quick) || null }); } catch (e2) {}

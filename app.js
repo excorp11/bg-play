@@ -58,7 +58,7 @@ const uid = () => { const a = new Uint8Array(6); crypto.getRandomValues(a); retu
 
 // ------------------------------------------------------------- settings and saved state
 const DEF = { type: 'cash', jacoby: true, beavers: true, length: 7, ply: 3, showBot: true, autoBear: true, autoRoll: true,
-  autoForced: true, autoDone: false, pips: true, swapColour: false, mirror: false, speed: 'normal', workers: 4 };
+  autoForced: true, autoDone: false, pips: true, swapColour: false, mirror: false, speed: 'normal', workers: 4, fsTap: true };
 const S = { set: { ...DEF }, sess: null, match: null, game: null, pf: null, saved: [], removed: [], kept: [], ui: { view: null, anim: null, menu: null, botOpen: false, toastT: 0 } };
 const KEY = 'bgplay-v1';
 const REMOVED_DAYS = 30;     // (S4, item 2) games removed from Full reviews: kept by id this long, so the database's copy can't bring one back
@@ -731,7 +731,7 @@ const pfNewBtn = (gm) => (pfNewOk(gm.start && gm.start.src) ? btn('New position'
 // first), f (1: you are not on roll), at, k, n, r, c, w, l (the line), ed } } }. A write names only the keys it changes and the store
 // merges them, so two devices never lose each other's; an entry past the last PF_STARTS becomes null. What this browser
 // started and the document lacks is written at its next word (pfRsHeal), also after a start without a connection.
-const PF_STARTS = 20, RS = { key: 'bgplay-starts', text: '', db: null, busy: false, at: 0, nil: 0 };
+const PF_STARTS = 20, RS = { key: 'bgplay-starts', text: '', db: null, busy: false, at: 0, nil: 0, tm: 0 };
 const pfHash = (t) => { let a = 0xdeadbeef, b = 0x41c6ce57; for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); } a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909); b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909); return `s${(4294967296 * (2097151 & b) + (a >>> 0)).toString(36)}`; };
 const pfRsOk = (e) => !!(e && typeof e.x === 'string' && /^XGID=[-A-Oa-o]{26}(:-?\d+){9}$/.test(e.x) && e.at);
 function pfRsTop(...maps) {                // the newest of each key, then the newest PF_STARTS: [key, entry]
@@ -753,9 +753,12 @@ function pfRsDb(d, old) {
   RS.seen = true; if (!same) pfRsKeep(pfRsTop(pfRsHere(), RS.db)); if (!old) pfRsHeal();
 }
 async function pfRsHeal(now) {
-  if (TARGET !== 'tile' || !CAP.db || RS.busy || (!now && Date.now() - RS.at < 10000)) return;
+  if (TARGET !== 'tile' || !CAP.db || RS.busy) return;
   const D0 = RS.db || {}, L = pfRsTop(pfRsHere(), D0), p = {}; for (const [k, e] of L) if (!D0[k] || String(D0[k].at) < String(e.at)) p[k] = e;
   if (!Object.keys(p).length) return;
+  // too soon after the last write: a while later, by itself. (1 January 2027: two devices that began the document at the same moment: the second one's whole document
+  // replaced the first one's, whose entry then waited for its next start)
+  const wait = now ? 0 : 10000 - (Date.now() - RS.at); if (wait > 0) { clearTimeout(RS.tm); RS.tm = setTimeout(pfRsHeal, wait + 100); return; }
   const keep = new Set(L.map((x) => x[0])); for (const k of Object.keys(D0)) if (!keep.has(k)) p[k] = null;
   RS.busy = true; RS.at = Date.now(); let ok = false;
   try {
@@ -1913,7 +1916,7 @@ function erCardRec(rec) {
 }
 // ---- shared/taco.js: the TACO ladder. Change it in shared/taco.js only, then: python3 tools/build.py --write
 // Closing out one checker with the cube on your side: the money table of claude/taco-reference-2026-12-20.md (kept for the tests:
-// tests/bg-play/fixtures/taco-money.md). A look into a table: no engine, no Claude, and nothing of it is sent to Claude.
+// tests/bg-play/fixtures/taco-money.md). A look into a table: no engine and no Claude.
 // Boards are the closing side's own view (b[1..24] + its checkers, - the other side's; b[0] the other side's bar). It reads nothing
 // of the page it is in.
 const TACO = (() => {
@@ -1921,12 +1924,20 @@ const TACO = (() => {
   const table = [['002202', '000212', '000122'], ['002203', '002023', '002202'], ['002132', '002221', '002122'], ['022202', '020222', '002042'], ['020322', '020223', '022202'], ['022222', '022222', '022203'], ['023222', '022232', '022223'], ['222222', '033222', '022332'], ['222223', '203322', '203232'], ['333222', '323222', '233222']];
   const own = (b) => { let n = 0; for (let p = 1; p <= 25; p++) n += Math.max(0, b[p]); return n; }, left = (n) => `${n} checker${n === 1 ? '' : 's'} left`;
   const home = (b) => { for (let p = 7; p <= 25; p++) if (b[p] > 0) return false; return true; };
+  const made = (b) => { let n = 0; for (let p = 1; p <= 6; p++) if (b[p] >= 2) n++; return n; };
   // The number of a position, or -1 where it does not fit: cash, the closing side's cube (owner 1) at 2 or more, one checker on the bar
-  // and at most 9 more, all on that side's 1 to 3 points; the closing side all home
+  // and at most 9 more, all on that side's 1 to 3 points; the closing side all home, or (1 January 2027, the flaw report of a TACO-8 with a
+  // point open and two checkers outside) at least five points of its home board made and none of its own on the bar
   function of(b, cube, cash) {
-    if (!cash || cube.owner !== 1 || cube.value < 2 || b[0] !== 1 || !home(b)) return -1;
+    if (!cash || cube.owner !== 1 || cube.value < 2 || b[0] !== 1 || b[25] || !(home(b) || made(b) >= 5)) return -1;
     let op = 0, low = 0; for (let p = 1; p <= 24; p++) if (b[p] < 0) { op -= b[p]; if (p >= 22) low -= b[p]; }
     const n = own(b); return op === low && low <= 9 && n >= 1 && n <= 15 ? low : -1;
+  }
+  // What the line says of a board the ladder is not made for yet: a checker still outside, or a point open with none borne off; else ''
+  function note(b, who) {
+    const open = [6, 5, 4, 3, 2, 1].filter((p) => b[p] < 2);
+    if (!home(b)) return `Not all of ${who ? `${who}'s` : 'your'} checkers are home yet: the ladder is for a closed-out checker once they are.`;
+    return own(b) === 15 && open.length ? `${who ? `${who}'s` : 'Your'} ${open.join(' and ')} point${open.length > 1 ? 's are' : ' is'} open: the ladder is for a checker that is closed out.` : '';
   }
   // The folding line. o: { n (its number), board, who ('' the user, else the other side's name), open, on (the toggle's script), note (a line of its own) }
   function html(o) {
@@ -1936,7 +1947,7 @@ const TACO = (() => {
       <table><tr><th>Step</th><th>${who ? 'Theirs' : 'Yours'}</th>${P.map((p) => `<th>${p}</th>`).join('')}</tr>${['First redouble', 'Last take', 'First pass'].map((w, i) => { const L = [...table[o.n][i]].map(Number); return row(w, L.reduce((a, x) => a + x, 0), L); }).join('')}${row(`${who || 'You'} now`, N, P.map((p) => Math.max(0, o.board[p])), 'now')}</table>
       ${o.note ? `<div class="small" data-note>${t(o.note)}</div>` : ''}<div class="muted small">${who ? `${who}'s` : 'Your'} checkers in all, and on each point. The layout matters too, not only the number.</div></details>`;
   }
-  return { table, of, html, home };
+  return { table, of, html, home, note };
 })();
 // ---- end of shared/taco.js
 // ------------------------------------------------------------- Play From Position: your moves, scored at once
@@ -1977,7 +1988,7 @@ function pfCubeHtml(d) {
 function pfLad(gm) {
   const f = gm.start && gm.start.src, chip = !!(f && f.k === 'taco' && !f.ed), num = (s) => TACO.of(sideBoard(gm, s), relCube(gm.cube, s), gm.rules.type === 'cash');
   const side = chip ? (f.r ? 'bot' : 'me') : num('me') >= 0 ? 'me' : 'bot', n = chip ? f.n : num(side); if (n < 0) return '';
-  const b = sideBoard(gm, side), me = side === 'me', note = !b[0] ? `${me ? 'Open Sage\'s' : 'Your'} checker has come in from the bar: the ladder is for one that is still on it.` : !TACO.home(b) ? `Not all of ${me ? 'your' : 'Open Sage\'s'} checkers are home yet: the ladder is for a closed-out checker once they are.` : '';
+  const b = sideBoard(gm, side), me = side === 'me', note = !b[0] ? `${me ? 'Open Sage\'s' : 'Your'} checker has come in from the bar: the ladder is for one that is still on it.` : TACO.note(b, me ? '' : 'Open Sage');
   return TACO.html({ n, board: b, who: me ? '' : 'Open Sage', open: S.ui.lad === gm.id, on: 'pfLadSet(this.open)', note });
 }
 function pfLadSet(open) { S.ui.lad = open ? S.game.id : ''; }
@@ -2812,10 +2823,11 @@ function closeMenu() {
   S.ui.menu = null; $('ovMenu').classList.remove('open'); clearHash();
 }
 // (29 December 2026) Full screen, for all of BG Play: its whole document, so games, a review (a frame inside it), the quiz and
-// positions. Only by the menu's button, never by itself; where the page may not (inside the Claude app) one line says so.
+// positions. By the menu's button, and on a phone by the first tap (fsTap, below); where the page may not (inside the Claude app) one line says so.
 let fsErr = '';
-const fsRow = () => (document.fullscreenEnabled ? `<div class="row">${btn(document.fullscreenElement ? 'Exit full screen' : 'Full screen', 'toggleFull()')}</div>${fsErr ? `<p class="muted small">Last try was refused: ${esc(fsErr)}</p>` : ''}` : '<p class="muted small">This view doesn\'t allow full screen.</p>');
+const fsRow = () => (document.fullscreenEnabled ? `<div class="row">${btn(document.fullscreenElement ? 'Exit full screen' : 'Full screen', 'toggleFull()')}</div>${fsErr ? `<p class="muted small">Last try was refused: ${esc(fsErr)}</p>` : ''}${fsPhone() ? `<div class="tograw">${tog('fsTap', 'Start full screen at the first tap')}</div>` : ''}` : '<p class="muted small">This view doesn\'t allow full screen.</p>');
 async function toggleFull() {
+  FS1.done = true;
   if (document.fullscreenElement) { closeMenu(); try { await document.exitFullscreen(); } catch (e) { /* out already */ } return; }
   let p; try { p = document.documentElement.requestFullscreen(); } catch (e) { p = Promise.reject(e); }   // asked first, inside the tap
   closeMenu();
@@ -2824,6 +2836,17 @@ async function toggleFull() {
   clearTimeout(slow);
 }
 document.addEventListener('fullscreenchange', () => { if (S.ui.menu === 'main') renderMenu(); });          // (Esc, or a swipe: the label follows)
+// (1 January 2027, the user's yes) On a phone the first tap starts full screen as well: a browser allows it only in answer to a tap, never as the page opens.
+// The tap does its own work first, so what needs the tap itself (a paste, a link) has had it. Once for each opening: left by a swipe, the button or a question
+// of the app's, it stays off. A refusal is tried again at the next tap, three times in all, and says nothing. Not on a tap on a link or a field.
+const fsPhone = () => { const ua = navigator.userAgent || ''; return /iPhone|iPod|iPad|Android/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1); };
+const FS1 = { done: false, n: 0, ask: 0, p: null };          // ask: questions of the app's that may be on screen now; p: full screen asked for and not there yet
+document.addEventListener('click', (e) => {
+  if (FS1.done || FS1.ask || !e.isTrusted || !S.set.fsTap || !document.fullscreenEnabled || !fsPhone() || (e.target.closest && e.target.closest('a, input, select, textarea'))) return;
+  FS1.done = true; if (document.fullscreenElement) return;
+  let p; try { p = Promise.resolve(document.documentElement.requestFullscreen()); } catch (x) { p = Promise.reject(x); }
+  FS1.p = p.catch(() => { FS1.done = ++FS1.n >= 3; }).then(() => { FS1.p = null; });
+});
 // A question the Claude app asks is drawn outside this page and can't be seen in full screen: BG Play leaves full screen before
 // whatever may bring one. claude: until Claude has answered once on this device (the review page's own mark); task: until a
 // scheduled task has been started from here once; no name: every time (a download). The review page's calls come through here
@@ -2831,8 +2854,12 @@ document.addEventListener('fullscreenchange', () => { if (S.ui.menu === 'main') 
 const FS_OK = { claude: 'bgpa-sample-ok', task: 'bgplay-task-ok' };
 const fsKnown = (k) => { try { return !!FS_OK[k] && localStorage.getItem(FS_OK[k]) === '1'; } catch (e) { return false; } };
 async function fsAsk(k, go) {
-  if (document.fullscreenElement && !fsKnown(k)) try { await document.exitFullscreen(); } catch (e) { /* out already */ }
-  const r = await go();
+  const ask = !fsKnown(k); if (ask) FS1.ask++;
+  let r; try {
+    if (ask && FS1.p) await FS1.p;
+    if (document.fullscreenElement && !fsKnown(k)) try { await document.exitFullscreen(); } catch (e) { /* out already */ }
+    r = await go();
+  } finally { if (ask) FS1.ask--; }
   if (FS_OK[k] && !fsKnown(k)) try { localStorage.setItem(FS_OK[k], '1'); } catch (e) { /* no storage */ }
   return r;
 }

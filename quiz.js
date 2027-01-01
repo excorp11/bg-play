@@ -534,7 +534,15 @@
       h += `</table><div class="small">Best: <b>${esc(r.best)}</b>. Your equity ${r.ro ? `rolled out (${r.ro} games, about XG Roller++)` : 'at 4-ply'}, per cube before the double.</div>`;
     }
     const tried = C.tries.map((a) => `${a.name} ${costTxt(a.cost)}`).join(', ');
-    return h + (tried ? `<div class="small muted">Your answer${C.tries.length > 1 ? 's' : ''}: ${esc(tried)}.</div>` : '');
+    return h + (tried ? `<div class="small muted">Your answer${C.tries.length > 1 ? 's' : ''}: ${esc(tried)}.</div>` : '') + tacoLine(C);
+  }
+  // The TACO ladder (shared/taco.js) under the cube's figures, so only once the answer is there: folded at each question, and as you leave it
+  // while that one is on the card. Read for the side that doubles, the other side's checkers on a take; a position Open Sage was on roll in
+  // (C.look.link.bot) has that side as its own.
+  function tacoLine(C) {
+    const P = C.P, side = P.take ? 'bot' : 'me', b = sideBoard(P, side), n = TACO.of(b, relCube(P.cube, side), P.rules.type === 'cash'); if (n < 0) return '';
+    const who = (side === 'me') === !(C.look && C.look.link && C.look.link.bot) ? '' : xOpp(C.q);
+    return TACO.html({ n, board: b, who, open: Q.lad === C, on: 'BQ.lad(this.open)', note: TACO.note(b, who) });
   }
 
   // ------------------------------------------------------------- Explain (the user's request, 2026-11-28)
@@ -628,7 +636,7 @@
   // `time` "21:09"), where, link (a review's), secs, by (the writer as recorded: "Opus 5.5, effort high"), effort (a
   // review's), check (the verifier's record), checks / tier / old (an engine explanation's), method, rules, engine (what
   // the analysis was built on), replaced ({ kind, at, method, rules }) }. Returns the lines: [{ k, t }], k names the line.
-  const TILE_RULES = '2027-01-01.1', TILE_RULES_LABEL = 'what-ifs the page makes for every checker play, at 4-ply where 3-ply cannot tell the plays apart; the points a text must hold; the edge of a prime; which point goes next turn', TILE_RULES_AT = '2027-01-01T06:00:00Z';
+  const TILE_RULES = '2027-01-01.2', TILE_RULES_LABEL = 'a cube decision compared with the nearest reference position, its board drawn: TACO, and the borderline boards of the books, each difference tested', TILE_RULES_AT = '2027-01-01T17:00:00Z';
   const STAMP_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const STAMP_KIND = { high: 'High', medium: 'Medium', quick: 'Quick explanation', review: 'Full game review', engine: 'Engine explanation', study: 'Reply study' };
   const STAMP_WAS = { high: 'the High', medium: 'the Medium', review: 'the full game review\'s section', engine: 'the engine explanation' };
@@ -1084,8 +1092,8 @@
   function xSecs() { try { return JSON.parse(localStorage.getItem('bgp-level-secs') || '{}') || {}; } catch (e) { return {}; } }
   const xDur = (t) => (t < 90 ? `${Math.max(5, Math.round(t / 5) * 5)} s` : `${Math.round(t / 60)} min`);
   // (26 December 2026, the user's report: a new computer never took a High) a High finished on this device: from the quiz's own record,
-  // else from the review page's (levelLearn there): one written on a game's review page counts too
-  const hiHere = () => { let v = +xSecs().high || 0; if (!v) try { v = +(JSON.parse(localStorage.getItem('bgpa-level-secs') || '{}') || {}).high || 0; } catch (e) { v = 0; } return v; };
+  // else from the review page's (levelLearn there): one written on a game's review page counts too, also where it has no time of its own (levelUsed: 1 s)
+  const hiHere = () => { let v = +xSecs().high || 0; if (!v) try { v = +(JSON.parse(localStorage.getItem('bgpa-level-secs') || '{}') || {}).high || +(JSON.parse(localStorage.getItem('bgpa-level-used') || '{}') || {}).high || 0; } catch (e) { v = 0; } return v; };
   const xTime = (l) => { const t = xSecs()[l]; return t ? `${xDur(t)} last time` : 'not timed here yet'; };
   // One run of the review page, hidden, for a position: the question on screen (xRun) or one that is not (a Proactive
   // Analysis, 2026-11-30: "make this an option I can call from the Blunder Quiz module"). Resolves to {ok, r} (what the
@@ -1477,7 +1485,7 @@
     return `<details class="small"><summary>Timing: ${xDur(X.secs || all)} in all (engine ${xDur(all - cl)}, Claude ${xDur(cl)}; the rest is starting the review page and its first analysis)</summary><ul>${st.map((s) => `<li>${esc(s.n)}: ${Number(s.s).toFixed(1)} s</li>`).join('')}${tl && tl.calls ? `<li>Inside the Claude steps, engine tools it called (${tl.calls}): ${(tl.writer + tl.verifier).toFixed(1)} s</li>` : ''}</ul></details>`;
   }
   // ---- shared/md.js: an explanation's text drawn as HTML. Change it in shared/md.js only, then: python3 tools/build.py --write
-  // Paragraphs, bullets, headings, bold and italics, GitHub tables, links, roll grids. The text is escaped first: it is Claude's or a
+  // Paragraphs, bullets, headings, bold and italics, GitHub tables, links, roll grids, reference boards. The text is escaped first: it is Claude's or a
   // review's, never markup. how: what a tile draws its own way: { li, hd: the patterns of a bullet (its text) and a heading (its #s, its
   // text), h: (number of #s) => the heading's level on the page, trim: paragraphs without the spaces around them }
   function mdDraw(t, how) {
@@ -1529,15 +1537,34 @@
       return `<div class="rollgrid" style="margin:8px 0">${svg}<table class="rollgrid-legend" style="border-collapse:collapse;font-size:0.9em;margin-top:4px"><tbody>${leg}</tbody></table>`
         + `<div style="font-size:0.85em;opacity:0.8;margin-top:2px">Rows, top to bottom: ${G.rows.map((r) => X(`${r[1]}: ${r[0]}`)).join('; ')}. Columns, left to right: ${G.cols.map((c) => X(`${c[1]}: ${c[0]}`)).join('; ')}.</div></div>`;
     };
+    // (1 January 2027) a ```refboard block: the reference position an explanation compares with (rules/cards/reference.md). Three lines that read as words
+    // too: its name; its XGID, seen from the bottom; "Blue at the bottom; Blue doubles". One that doesn't read so stays a code block.
+    const refBoard = (src) => {
+      const L = src.trim().split('\n').map((x) => x.trim()), x = /^XGID=([-A-Oa-o]{26}):(\d+):(-?[01]):-?1:/.exec(L[1] || ''), w = /^(\S[^;]*) at the bottom; (\S.*) (re)?doubles$/.exec(L[2] || '');
+      if (L.length !== 3 || !x || !w) return null;
+      const X = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'), light = w[1] === 'White', col = (mine) => (mine === light ? 'white' : 'blue');
+      const disc = (cx, cy, mine, n) => { const c = col(mine); return `<circle cx="${cx}" cy="${cy}" r="8" fill="var(--c-${c})" stroke="var(--c-${c}-edge)"/>${n ? `<text x="${cx}" y="${cy + 3.5}" font-size="10" font-weight="700" text-anchor="middle" fill="var(--c-${c}-ink)">${n}</text>` : ''}`; };
+      const val = (c) => (c === '-' ? 0 : c < 'a' ? c.charCodeAt(0) - 64 : 96 - c.charCodeAt(0)), at = (p) => { const i = p <= 12 ? 12 - p : p - 13; return 11 + i * 20 + (i > 5 ? 22 : 0) + 10; };
+      let g = '<rect x="1" y="14" width="282" height="172" rx="3" fill="var(--felt)" stroke="var(--frame)" stroke-width="2"/><rect x="131" y="14" width="22" height="172" fill="var(--frame)"/>';
+      for (let p = 1; p <= 24; p++) {
+        const low = p <= 12, cx = at(p), n = val(x[1][p]), k = Math.abs(n);
+        g += `<path d="M${cx - 9} ${low ? 185 : 15}h18L${cx} ${low ? 109 : 91}Z" fill="var(--pt${(p % 2) === (low ? 1 : 0) ? 1 : 2})"/><text x="${cx}" y="${low ? 197 : 10}" font-size="9" text-anchor="middle" fill="currentColor">${p}</text>`;
+        for (let i = 0; i < Math.min(k, 5); i++) g += disc(cx, low ? 176 - 16 * i : 24 + 16 * i, n > 0, i === 4 && k > 5 ? k : 0);
+      }
+      const bar = (n, mine) => { const k = Math.abs(n); for (let i = 0; i < Math.min(k, 3); i++) g += disc(142, mine ? 122 + 17 * i : 78 - 17 * i, mine, i === 2 && k > 3 ? k : 0); }; bar(val(x[1][25]), true); bar(val(x[1][0]), false);
+      if (x[3] !== '0') { const y = x[3] === '1' ? 166 : 18; g += `<rect x="134" y="${y}" width="16" height="16" rx="3" fill="var(--c-white)" stroke="var(--c-white-edge)"/><text x="142" y="${y + 12}" font-size="10" font-weight="700" text-anchor="middle" fill="var(--c-white-ink)">${2 ** +x[2]}</text>`; }
+      return `<figure class="refboard" style="margin:8px 0;max-width:340px"><svg viewBox="0 0 284 200" width="100%" style="display:block" role="img" aria-label="${X(`Reference board: ${L[0]}`)}" font-family="sans-serif">${g}</svg><figcaption style="font-size:0.85em;margin-top:2px"><b>${X(L[0])}</b> <span class="muted">${X(L[2])}</span></figcaption></figure>`;
+    };
     const lines = String(t || '').split('\n');
     let out = '', inList = false;
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
-      if (/^```rollgrid\s*$/.test(line.trim())) {
+      const fence = /^```(rollgrid|refboard)\s*$/.exec(line.trim());
+      if (fence) {
         let j = i + 1; const body = [];
         for (; j < lines.length && lines[j].trim() !== '```'; j++) body.push(lines[j]);
         if (inList) { out += '</ul>'; inList = false; }
-        out += rollGrid(body.join('\n')) || `<pre class="code" style="white-space:pre-wrap;overflow-wrap:anywhere">${esc([line, ...body, ...(j < lines.length ? [lines[j]] : [])].join('\n'))}</pre>`;
+        out += (fence[1] === 'refboard' ? refBoard : rollGrid)(body.join('\n')) || `<pre class="code" style="white-space:pre-wrap;overflow-wrap:anywhere">${esc([line, ...body, ...(j < lines.length ? [lines[j]] : [])].join('\n'))}</pre>`;
         i = j; continue;
       }
       if (isRow(line) && i + 1 < lines.length && isSep(lines[i + 1])) {
@@ -2394,7 +2421,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   // the extras this copy publishes (its status record's x): px, hi; written only when they change
   function paPub() {
     if (TARGET !== 'tile' || !window.PG || !PG.setX || !paSole()) return;
-    const why = paWhy(), px = why ? null : 1, hi = hiHere() > 0 ? Math.round(hiHere()) : null;
+    const why = paWhy(), px = why ? null : 1, hi = hiHere() > 1 ? Math.round(hiHere()) : null;
     const ej = ejFit() ? 1 : null; if (ej !== EJ.x) { EJ.x = ej; PG.setX('ej', ej); }          // (27 December 2026: takes the engine's jobs)
     if (px !== PA.px) { PA.px = px; PG.setX('px', px); }
     const hq = px || !hqWhy() ? 1 : null; if (hq !== PA.hq) { PA.hq = hq; PG.setX('hq', hq); }          // (the queue) takes jobs, now or next
@@ -3401,6 +3428,9 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   // what this copy has of it: the kept document, or a question's answer in the shape of one
   const ansAs = (D, rq) => { const e = ansBy(D, rq); return e ? { v: 1, kind: 'deeper', md: e.md, at: e.at, h1: rq, level: e.level, method: e.method } : null; };
   const h1Here1 = (S1) => (S1.ask ? ansAs(Q.xd.get(S1.id), S1.rq) : Q.xd.get(S1.id));
+  // (1 January 2027) The kept text, the job's end and the draft's removal can reach the phone as one change: the job then ends here before the card is drawn again. Drawn
+  // first, the card had neither draft nor text for a moment, and the reader's place in it was lost.
+  function h1Landed() { if ($('bqXdraft')) for (const S1 of h1All()) if (!S1.stepping && !S1.fail && h1Card(S1) && h1Kept(S1, h1Here1(S1))) h1Done(S1); }
   // The rule: taken; the result; failed; first in line and not taken in time; silent
   function h1Step() { h1Restore(); h1All().forEach(h1Step1); }
   async function h1Step1(S1) {
@@ -4106,12 +4136,14 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
   //     waiting, not as writing. No try is counted and no computer is withdrawn.
   //   - after CL_BUSY (busy) or CL_KEEP (out of usage) it lets go: the job is back in line (bz { why, at, next }), and begins again from the
   //     start, the first in line alone, until one has gone through. At most CL_DAYS after it was asked for.
+  // (1 January 2027) A call whose connection to Claude is lost ('lost'; the review page tells it: claudeLost) waits in the same way, for a shorter time: asked
+  // again after CL_LOST (5, 15, 30, 60 s), for CL_LOSTMAX (5 minutes) at most, then it fails as any other. Its job says nothing of a hold: the other computers go on.
   // Every refusal leaves a record in `timing` (state 'refused', level, call, its message, how many were running).
   const CL_STEPS = window.BGP_CL_STEPS || [60000, 120000, 300000, 600000], CL_USAGE = +window.BGP_CL_USAGE || 30 * 60000, CL_BUSY = +window.BGP_CL_BUSY || 20 * 60000, CL_KEEP = +window.BGP_CL_KEEP || 6 * 3600000,
-    CL_DAYS = +window.BGP_CL_DAYS || 8 * 864e5, CL_FIRST = 4000;
+    CL_DAYS = +window.BGP_CL_DAYS || 8 * 864e5, CL_FIRST = 4000, CL_LOST = window.BGP_CL_LOST || [5000, 15000, 30000, 60000], CL_LOSTMAX = +window.BGP_CL_LOSTMAX || 5 * 60000;
   const CL = { freed: 0, now: 0, go: null, holds: 0, rd: 0, no: null };
   const clWhy = (e) => (!e || e.code !== 'rate_limited' ? '' : e.reason === 'usage_limit' ? 'usage' : 'busy');
-  const clSays = (why) => (why === 'usage' ? 'out of Claude usage' : 'Claude is busy'), clStep = (why, n) => (why === 'usage' ? CL_USAGE : CL_STEPS[Math.min(n, CL_STEPS.length) - 1]);
+  const clSays = (why) => (why === 'lost' ? 'the connection to Claude was lost' : why === 'usage' ? 'out of Claude usage' : 'Claude is busy'), clStep = (why, n) => { const L = why === 'lost' ? CL_LOST : CL_STEPS; return why === 'usage' ? CL_USAGE : L[Math.min(n, L.length) - 1]; };
   const clGoes = (why) => (why === 'usage' ? `It goes on after the reset (tried every ${Math.round(CL_USAGE / 60000)} minutes)` : 'It goes on by itself');
   const clErr = (e) => String((e && e.message) || e || '').slice(0, 200);
   // something of Claude's has ended: what waits asks again
@@ -4120,7 +4152,7 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     CL.no = { why: o.why, t: Date.now() };
     try {
       const at = new Date().toISOString();
-      Promise.resolve(Q.db.doc(`timing/${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`).set(JSON.parse(JSON.stringify({ v: 2, state: 'refused', why: o.why, error: `rate_limited${o.why === 'usage' ? ' (usage_limit)' : ''}: ${String(o.error || '').slice(0, 250)}`, at, tile: o.tile || 'bgplay-quiz', level: o.level || '', call: o.what || '', n: o.n || 1,
+      Promise.resolve(Q.db.doc(`timing/${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`).set(JSON.parse(JSON.stringify({ v: 2, state: 'refused', why: o.why, error: `${o.why === 'lost' ? 'upstream_error' : 'rate_limited'}${o.why === 'usage' ? ' (usage_limit)' : ''}: ${String(o.error || '').slice(0, 250)}`, at, tile: o.tile || 'bgplay-quiz', level: o.level || '', call: o.what || '', n: o.n || 1,
         rules: TILE_RULES, running: [...HQ.m.values()].filter((d) => d.state === 'run' && !d.hold && hqAlive(d)).length, waiting: [...HQ.m.values()].filter((d) => d.state === 'run' && d.hold).length, vis: document.hidden ? 'off' : 'on', device: String(navigator.userAgent || '').slice(0, 160), cores: navigator.hardwareConcurrency || 0 })))).catch(() => {});
     } catch (e) { /* no database */ }
   }
@@ -4156,10 +4188,10 @@ Plays (checker plays only): ["best",t] the best play satisfies t; ["played",t] t
     const now = Date.now(), at = (R) => !!(R && R.job && R.job.qx && R.job.qx === o.qx), J = o.qx && HQ.job && at(HQ.job.R) ? HQ.job : null, pa = !!o.qx && !J && at(PA.run), own = !!(J || o.own || (o.qx && at(MH.run)));
     clRecord(o);
     if (o.why === 'usage' && (pa || !own)) return false;                      // (a run stops; what the user looks at goes into the queue: the page's part)
-    const max = o.own ? CL_DAYS : o.why === 'usage' ? CL_KEEP : CL_BUSY; if (now - o.since >= max) return false;
+    const max = o.why === 'lost' ? CL_LOSTMAX : o.own ? CL_DAYS : o.why === 'usage' ? CL_KEEP : CL_BUSY; if (now - o.since >= max) return false;
     const dl = now + clStep(o.why, o.n), hold = (on) => { try { if (o.qx && o.qx.onHold) o.qx.onHold(on); } catch (e) { /* the run is over */ } };
     CL.holds++; hold(true);
-    if (J) J.hw = hqUp(HQ.m.get(J.id) || J.rq, { hold: { why: o.why, at: new Date(now).toISOString(), next: new Date(dl).toISOString() } }).catch(() => {});
+    if (J && o.why !== 'lost') J.hw = hqUp(HQ.m.get(J.id) || J.rq, { hold: { why: o.why, at: new Date(now).toISOString(), next: new Date(dl).toISOString() } }).catch(() => {});
     try {
       for (;;) {
         if (o.gone()) return false;
@@ -5880,7 +5912,7 @@ Rules:
           const x = d.data(); seen.add(d.id); Q.xd.set(d.id, x && x.v === 1 ? x : Q.xl[d.id] || null); Q.xnodb.delete(d.id); Q.xd.delete('~' + d.id);
         }
         for (const q of questions()) if (!seen.has(q.id) && !(Q.xd.has(q.id) && Q.xd.get(q.id) === undefined)) { Q.xd.set(q.id, Q.xl[q.id] || null); Q.xnodb.delete(q.id); }
-        Q.xAll = true; Q.xErr = false; paFromDb(pa, old); paReqFromDb(rq, old); hqFromDb(jobs, bell, old); ejFromDb(ejs, old); drFromDb(drs, old); mqFromDb(mq); rdOnFromDb(sw, old); if (TARGET === 'tile') pfRsDb(rs, old); puFromDb(pu, old); xLoadFile(); paint();
+        Q.xAll = true; Q.xErr = false; paFromDb(pa, old); paReqFromDb(rq, old); hqFromDb(jobs, bell, old); ejFromDb(ejs, old); drFromDb(drs, old); mqFromDb(mq); rdOnFromDb(sw, old); if (TARGET === 'tile') pfRsDb(rs, old); puFromDb(pu, old); xLoadFile(); if (!old) h1Landed(); paint();
         // a request: this device's own (where it stands), or one for this device (taken, or refused)
         const me = paMe(); hoLogFromDb(ho);
         if (old) hoConfirm();           // (K46)
@@ -6032,6 +6064,6 @@ Rules:
     _hoCands: (o) => hoCands(o), _h1Want: (id, cmp, ask) => { const q = questions().find((x) => x.id === id); return q ? h1Want(q, { cmp, ask }) : null; }, _ansOf: ansOf, _ansPut: ansPut, _h3: () => PA.h3 || 0, _paint: () => paint(),
     _hiOne: (id, on) => { const q = questions().find((x) => x.id === id); return q ? hiOne(q, { tq: Date.now() }, { paint: () => {}, ...(on || {}) }) : Promise.resolve('no'); },
     _MH: MH, _mhCur: (id) => { const q = questions().find((x) => x.id === id); return q ? mhCur(q) : null; }, _mhStale: (id) => { const q = questions().find((x) => x.id === id); return q ? mhStale(q) : null; }, _mhGo: (h) => mhGo(h), _mhChip: () => mhChip(MQ.doc),     // (U5+) tests/morning
-    rdSet, rdKind, rdSide, rdFav, rdCheck, rdSkip, _rdFold: (f, on) => { if (f === 'all') Q.rd.all = !!on; else if (!Q.open && S.game && S.game.pfp && S.game.rd) S.game.rd.open = !!on; else if (Q.cur && Q.cur.rd) Q.cur.rd.open = !!on; }, _rdTally: rdTally, _rdOf: rdOf, _rdHtml: rdHtml, _rdDb: rdOnFromDb,      // (the reading drill, 24 December 2026)
+    lad: (on) => { Q.lad = on ? Q.cur : null; }, rdSet, rdKind, rdSide, rdFav, rdCheck, rdSkip, _rdFold: (f, on) => { if (f === 'all') Q.rd.all = !!on; else if (!Q.open && S.game && S.game.pfp && S.game.rd) S.game.rd.open = !!on; else if (Q.cur && Q.cur.rd) Q.cur.rd.open = !!on; }, _rdTally: rdTally, _rdOf: rdOf, _rdHtml: rdHtml, _rdDb: rdOnFromDb,      // (the reading drill, 24 December 2026)
     get on() { return Q.open; }, _Q: Q, _show: (id) => { const q = questions().find((x) => x.id === id); if (q) show(q); }, _questions: questions, _pool: pool, _themeOf: themeOf, _payNowFits: payNowFits, _parseX: parseX, _setup: setup, _odCheck: odCheck, _odCompute: odCompute, _shots: shots, _xOf: xOf, _revOf: revOf, _xkey: xkey, _gkey: gkey, _XR: XR };
 })();
