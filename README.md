@@ -6,7 +6,7 @@ engine is compiled to WebAssembly and every calculation happens in the browser.
 ## Install (once, with a connection)
 
 1. Open the app's GitHub Pages address in Chrome on your phone.
-2. Wait for the engine to load (about 14 MB), then use Chrome's menu → **Install app** (or **Add to Home screen**).
+2. Wait for the engine to load (about 23 MB), then use Chrome's menu → **Install app** (or **Add to Home screen**).
 
 After that the home-screen icon opens the app with no connection at all: a service worker keeps every file on the device.
 When you're online it checks for a new version in the background.
@@ -29,8 +29,8 @@ Your games stay in this browser's storage on the device; nothing is sent anywher
 
 The review page (`review.html`, `review.js`, `pa-worker.js`) is the BG Position Analyzer's page and engine worker.
 The engine files (`engine.js`, `engine.wasm`, `weights-bundle.wasm`, `manifest.json`) are a WebAssembly build of
-Open Sage by Mark Higgins (release 2.1.20261122), under the Mozilla Public License 2.0 (`LICENSE-OpenSage.txt`). The
-source of the build's entry point is in `src/tile_engine.cpp`, with the build steps in `src/build.sh`. One of the
-engine's files is changed for WebAssembly: `src/neural_net.cpp` (made by `src/wasm_sigmoid.py`) gives the network's
-hidden layer the same sigmoid as the engine's x86 build, so the numbers match the Python package. The rest of the
-engine's source is at https://github.com/markbgsage/bgsage (tag v2.1.20261122).
+Open Sage by Mark Higgins (release 3.4.20261222), under the Mozilla Public License 2.0 (`LICENSE-OpenSage.txt`). The
+source of the build's entry point is in `src/tile_engine.cpp`, with the build steps in `src/build.sh`. The engine is written
+for desktop processors: `src/wasm_avx2.h` gives the browser what it needs for that, and `src/te_patch.py` makes the changes to
+one of its headers (`dcfn_v6_routed.h`). The figures match the Python package. The rest of the engine's source is at
+https://github.com/markbgsage/bgsage (tag v3.4.20261222).

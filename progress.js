@@ -378,7 +378,7 @@
       if (l.luck > JOKER) L.jokers[i]++; else if (l.luck < -JOKER) L.anti[i]++;
     }
     for (const k of ['you', 'them', 'youPts', 'themPts']) L[k] = r4(L[k]);
-    return { v: V, id: x.id, src: x.src || 'tile', at: new Date(x.at).toISOString(), added: new Date().toISOString(), type: cash ? 'cash' : 'match', len: cash ? 0 : rules.length,
+    return { v: V, bld: ROLLOUT.ENGINE_V, id: x.id, src: x.src || 'tile', at: new Date(x.at).toISOString(), added: new Date().toISOString(), type: cash ? 'cash' : 'match', len: cash ? 0 : rules.length,
       rules: cash ? { type: 'cash', jacoby: !!rules.jacoby, beavers: !!rules.beavers } : { type: 'match', length: rules.length },
       opp: x.opp || botName(x.ply), ply: x.ply || null, match: cash ? null : { id: x.matchId, n: G.n, score: [G.score.me, G.score.bot], crawford: !!G.crawford },
       res: { pts, kind: res.kind || 0, how: res.how || '' }, eng: `Open Sage ${ER_PLY}-ply`,
@@ -393,7 +393,7 @@
 // user's design of 28 December 2026: docs/specs/2026-12-28-best-result-kept.md). It reads nothing of the page it is in: the plays, the
 // settings and the engine's answers are arguments. A setting's n and cubeN can be made smaller (tests).
 const ROLLOUT = (() => {
-  const NEAR = 0.08, FIRST = 8, MOST = 12, PARTS = 4, ENGINE_V = '2.1.20261122.2';
+  const NEAR = 0.08, FIRST = 8, MOST = 12, PARTS = 4, ENGINE_V = '3.4.20261222.1';
   // The ladder, the weakest first. A result on a higher rung takes the place of one on a lower rung, for the whole decision: two rungs
   // never stand in one ranking.
   const quick = { preset: 1, n: 1296, cubeN: 1296, label: '1-ply, truncated at 5 moves, 1296 games', cubeLabel: '1-ply, truncated at 5 moves, 1296 games' };
@@ -471,7 +471,8 @@ const ROLLOUT = (() => {
   const roP = () => ({ ...ROLLOUT.standard, n: RO.n, cubeN: RO.cubeN });
   const RO_KEY = 'bgplay-ro', WIDE = 0.08, NOCONTACT = new Set(['race', 'bearoff']);
   try { RO.cache = JSON.parse(localStorage.getItem(RO_KEY) || '{}') || {}; } catch (e) { RO.cache = {}; }
-  const roSave = () => { try { localStorage.setItem(RO_KEY, JSON.stringify(RO.cache)); } catch (e) { saveWarn(e); } };   // redone next time; one warning a visit (S4)
+  if (RO.cache._eng !== ROLLOUT.ENGINE_V) RO.cache = { _eng: ROLLOUT.ENGINE_V };     // (half a game rolled out by another engine build is not gone on with)
+  const roSave = () => { try { if (Object.keys(RO.cache).some((k) => k !== '_eng')) localStorage.setItem(RO_KEY, JSON.stringify(RO.cache)); else localStorage.removeItem(RO_KEY); } catch (e) { saveWarn(e); } };   // redone next time; one warning a visit (S4)
   const roWants = (d) => !!(d.n && d.t > 2 && !NOCONTACT.has(d.pt) && (d.k !== 'M' || d.c >= 0.0005 || (d.g != null && d.g < WIDE)));
   const roPending = (r) => !!(r && r.v === V && r.lvl !== 'ro' && r.ev && Array.isArray(r.decs));
   const roList = () => [...TR.docs.values()].filter(roPending).sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
@@ -487,25 +488,64 @@ const ROLLOUT = (() => {
     });
   }
   const rdList = () => (DV.mob || gameActive() ? [] : [...TR.docs.values()].filter((r) => rdOf(r).length).sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0)));
-  const roTodo = () => { const L = roList(); return L.length ? L : rdList(); };
+  // (January 2027, the move from Open Sage 2.1 to 3.4; the user's choice) The games tracked with an older engine, scored and rolled out again, every
+  // decision, so that an error rate rests on one engine. Only on a computer, only when its button on the Progress screen was pressed there (CV.on,
+  // kept in this browser), after the games that wait, newest first. A game keeps its old record until its new one is whole. bld: the engine
+  // build that made a record, from its 4-ply costs on; a record without one is older than that.
+  const CV_KEY = 'bgplay-convert', CV = { on: false, n: 0, ms: 0, bad: new Set() };
+  try { CV.on = localStorage.getItem(CV_KEY) === '1'; } catch (e) { /* storage off: it stops with the window */ }
+  const cvOld = (r) => !!(r && r.v === V && (r.lvl === 'ro' || r.rv) && r.ev && Array.isArray(r.decs) && ROLLOUT.older(r.bld || '0', '3'));
+  const cvAll = () => [...TR.docs.values()].filter((r) => cvOld(r) && !CV.bad.has(r.id)).sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+  const cvList = () => (!CV.on || DV.mob || gameActive() ? [] : cvAll());
+  const cvHead = (L) => L.find((r) => !DV.peers.some((p) => p.cur === r.id)) || L[0];          // (two computers converting: not the game the other is on)
+  function cvSet(on) { CV.on = !!on && !DV.mob; try { if (CV.on) localStorage.setItem(CV_KEY, '1'); else localStorage.removeItem(CV_KEY); } catch (e) { saveWarn(e); }
+    if (CV.on) CV.bad.clear(); else if (RO.conv) { RO.yield = true; if (ENG.pool) try { ENG.pool.cancelRo(); } catch (e) { /* gone */ } } paint(); roKick(); }
+  // One game: scored as a finished game is (4-ply), then rolled out as one. null: the engine stopped; the game waits for the next time.
+  async function cvRecord(r) {
+    const at = () => new Date().toISOString(), was = r.you ? { n: r.you.n, lost: r.you.lost, err: r.you.err, blun: r.you.blun } : null, old = (r.ro && r.ro.eng) || '2.1';
+    let x;
+    try {
+      const events = typeof r.ev.events === 'string' ? JSON.parse(r.ev.events) : r.ev.events;
+      const G = R.replayGames({ games: [{ n: r.ev.n || 1, score: r.ev.score, crawford: !!r.ev.crawford, events }] }, r.rules, { botNoDoubles: true })[0];
+      x = { id: r.id, src: r.src, at: Date.parse(r.at), rules: r.rules, ply: r.ply, opp: r.opp, matchId: r.match && r.match.id, G, events };
+      if (!decisionsOf(G).length) throw new Error('no decisions');
+    } catch (e) { CV.bad.add(r.id); note('convert: ' + String(e.message || e).slice(0, 60)); return false; }
+    const four = await scoreGame(x); if (!four || RO.yield) return null;
+    const rec = await roRecord({ ...four, added: r.added }, true); if (!rec) return null;
+    return { ...rec, cv: { at: at(), eng: old, was }, ...(r.rv ? { rv: { ...r.rv, old: 1 } } : {}) };       // (rv: the review's costs were the older engine's; its mark stays, so that they are not taken again)
+  }
+  // The line on the Progress screen: how many games are left, the button, and how long it will take (from the games done here)
+  const cvLeft = () => { const n = cvAll().length, per = CV.n ? CV.ms / CV.n : 0; return { n, per, h: per * n / 3600000 }; };
+  function cvLine() {
+    const { n, h } = cvLeft(); if (!n) return CV.bad.size ? `${plural(CV.bad.size, 'game')} could not be read again and keep the older engine's figures.` : '';
+    const games = `${plural(n, 'game')} still ${n === 1 ? 'has' : 'have'} the older engine's figures (Open Sage 2.1).`;
+    if (DV.mob) return `${games} A computer can bring them to 3.4: open Progress there.`;
+    const long = h ? ` About ${h < 1 ? `${Math.max(1, Math.round(h * 60))} minutes` : `${h.toFixed(h < 10 ? 1 : 0)} hours`} left on this computer.` : '';
+    return CV.on ? `<span class="run">Bringing your games to Open Sage 3.4: ${n} to go${RO.conv && RO.cur && RO.cur.n ? ` (this one ${RO.cur.done} of ${RO.cur.n})` : ''}.</span>${long} ${btn('Stop', 'PG.convert(0)', 'small')}`
+      : `${games} Your error rate mixes both engines until they are brought to 3.4. It takes hours, in the background, while BG Play is open. ${btn('Bring them to 3.4 on this computer', 'PG.convert(1)', 'small')}`;
+  }
+  const roTodo = () => { const L = roList(); if (L.length) return L; const D = rdList(); return D.length ? D : cvList(); };
   async function roKick() {
     if (TARGET !== 'tile' || RO.busy || TR.busy || qHere() || !TR.loaded || ENG.state !== 'ready' || !ENG.pool || RO.off || window.BGP_NO_ROLLOUT || holdWork()) return;
     dvPeers();                                           // (2026-12-01, evening) the records' word is fresh, as the room's
-    if (!dvMine()) return;                               // another copy of the tile does them (see DV below)
     let list = roTodo(); if (!list.length) return;
+    if (!dvMine() && !(sole() && cvOld(list[0]) && !roPending(list[0]) && !rdOf(list[0]).length)) return;   // another copy of the tile does them (see DV below); the conversion is this computer's own
     RO.busy = true; RO.yield = false; RO.left = list.length; RO.passAt = Date.now(); dvExtra(); dvTook(); paint(); dsWant();
     try {
       while (list.length && ENG.state === 'ready' && ENG.pool && !qHere() && !RO.yield) {
         // (2026-12-02: a phone back from 21 minutes in the background began rolling out a game the computer had finished
         // meanwhile, on what it knew from before) the record is read again first: a copy whose listener is late (hidden, or
         // just awake) may hold a game another copy has rolled out since, or one that is gone
-        if (!(await roFresh(list[0]))) { list = roTodo(); RO.left = list.length; paint(); continue; }
-        RO.cur = { id: list[0].id, done: 0, n: 0 }; RO.gameAt = Date.now(); paint(); dsWant();   // the record shows the game soon (the claim)
+        const r0 = roPending(list[0]) || rdOf(list[0]).length ? list[0] : cvHead(list); RO.conv = !roPending(r0) && !rdOf(r0).length;
+        if (!(await roFresh(r0))) { list = roTodo(); RO.left = list.length; paint(); continue; }
+        RO.cur = { id: r0.id, done: 0, n: 0 }; RO.gameAt = Date.now(); paint(); dsWant();   // the record shows the game soon (the claim)
         // (2026-12-01, evening) what the pass does, for the record's ro: the pool's jobs and their own ms, the threads, on
         // screen or not (a pass in a window hidden for long seemed 5 times slower while the short speed test was not)
         const P0 = ENG.pool, s0 = P0 ? { ...P0.roStat } : { jobs: 0, ms: 0 }, th = P0 ? roCap(P0.n) + P0.extra.length : 0, v0 = visible(), vn = DS.visN;
-        const rec = await roRecord(list[0]);
+        const rec = RO.conv ? await cvRecord(r0) : await roRecord(r0);
+        if (rec === false) { list = roTodo(); RO.left = list.length; paint(); continue; }        // (a game that can't be read again: left as it is)
         if (!rec) break;                                   // the engine stopped (a review opened), or another copy took over
+        if (RO.conv) { CV.n++; CV.ms += Date.now() - RO.gameAt; }
         await store(rec);
         const P1 = ENG.pool, st = P1 ? P1.roStat : { jobs: 0, ms: 0 }, b0 = P1 === P0 ? s0 : { jobs: 0, ms: 0 };   // a restarted pool: what the new one counted
         DS.ro = { s: Math.round((Date.now() - RO.gameAt) / 1000), j: st.jobs - b0.jobs, ms: Math.round(st.ms - b0.ms), th, v: DS.visN !== vn || visible() !== v0 ? 'mix' : v0 ? 'on' : 'off', n: (rec.ro && +rec.ro.n) || 0 };
@@ -514,7 +554,7 @@ const ROLLOUT = (() => {
         DS.roN++; DS.roLast = iso(); DS.roSecs = Math.round((Date.now() - RO.gameAt) / 1000); dsWant();   // for the status record
         list = roTodo(); RO.left = list.length; paint();
       }
-    } finally { RO.busy = false; RO.cur = null; RO.yield = false; RO.last = Date.now(); paint(); dsWant(); }
+    } finally { RO.busy = false; RO.conv = false; RO.cur = null; RO.yield = false; RO.last = Date.now(); paint(); dsWant(); }
   }
   // Is this record still waiting for its rollout, as the database has it now? False when it was rolled out or deleted
   // meanwhile (this copy's own record follows). With no database, a record not sent yet, or a read that fails: true.
@@ -523,7 +563,7 @@ const ROLLOUT = (() => {
     try {
       const d = await TR.db.doc('progress/' + r.id).get(), x = d && d.exists !== false && typeof d.data === 'function' ? d.data() : null;
       if (!x) { if (d && d.exists === false) { TR.docs.delete(r.id); if (window.BQ) BQ.refresh(); return false; } return true; }
-      if (x.v === V && !roPending(x) && !rdOf(x).length) { TR.docs.set(r.id, x); if (window.BQ) BQ.refresh(); return false; }
+      if (x.v === V && !roPending(x) && !rdOf(x).length && !(CV.on && cvOld(x))) { TR.docs.set(r.id, x); if (window.BQ) BQ.refresh(); return false; }
       return true;
     } catch (e) { return true; }
   }
@@ -543,7 +583,7 @@ const ROLLOUT = (() => {
     const ev = typeof r.ev.events === 'string' ? JSON.parse(r.ev.events) : r.ev.events;
     return decisionsOf(R.replayGames({ games: [{ n: r.ev.n || 1, score: r.ev.score, crawford: !!r.ev.crawford, events: ev }] }, r.rules, { botNoDoubles: true })[0]);
   }
-  async function roRecord(r) {
+  async function roRecord(r, cv) {          // cv: a game being converted (cvRecord), not the record the database has
     const again = r.lvl === 'ro', want = again ? rdOf(r) : r.decs.filter(roWants), done = RO.cache[r.id] || (RO.cache[r.id] = {}), now = () => new Date().toISOString();
     let mine = [];
     if (want.length) {
@@ -571,7 +611,7 @@ const ROLLOUT = (() => {
     if (halt || RO.yield || want.some((x) => !done[x.t + ':' + x.k])) return null;
     const adds = [], ofK = (x) => done[x.t + ':' + x.k], lean = ({ all, ...x }) => x;
     for (const x of want) { const o = ofK(x); if (o && o.all) adds.push({ key: x.t + x.k, ...(x.k === 'M' ? { rows: ROLLOUT.unpackPlays(o.all) } : { L: ROLLOUT.unpackCube(o.all) }) }); }
-    const now1 = TR.docs.get(r.id) || r, rv = !!now1.rv; let moved = 0; const said = [];
+    const now1 = cv ? r : TR.docs.get(r.id) || r, rv = !!now1.rv; let moved = 0; const said = [];
     // the results first, so that whoever finds the record rolled out finds them (n: how many decisions; all: every one of the record's)
     const keep = (decs) => rlAdd(r.id, adds, rlMeta('standard', 'tracking'), (D) => { const L = decs.filter((x) => x.ro); return L.every((x) => D[x.t + x.k]) ? { all: 1, n: L.length } : { n: L.filter((x) => D[x.t + x.k]).length }; });
     if (!again) {
@@ -1180,7 +1220,7 @@ const ROLLOUT = (() => {
   function dvUpdate() {
     if (!DV.room && !DS.db) return;                      // (with no room, the status records: 2026-12-01, evening)
     dvPeers();
-    if (RO.busy && !RO.yield && dvOther()) { RO.yield = true; if (ENG.pool) ENG.pool.cancelRo(); }   // a faster copy takes over
+    if (RO.busy && !RO.conv && !RO.yield && dvOther()) { RO.yield = true; if (ENG.pool) ENG.pool.cancelRo(); }   // a faster copy takes over
     else if (!RO.busy) roKick();
     if (!DV.per) dvBench();
     const st = statusLine(); if (st !== DV.st) { DV.st = st; paint(); }
@@ -1806,6 +1846,7 @@ const ROLLOUT = (() => {
     let h = `<div class="pghead"><div class="title">Progress</div>${btn('✕', 'PG.close()', 'icon', false, 'Close')}</div>`;
     h += '<div class="pgbody"><div class="pgwrap">';
     const st = statusLine(); if (st) h += `<div class="small">${st}</div>`;
+    const cv = TR.db && TR.loaded ? cvLine() : ''; if (cv) h += `<div class="small" id="cvLine">${cv}</div>`;
     h += `<div class="pgfilters"><div class="seg">${[['all', 'All games'], ['cash', 'Cash'], ['match', 'Match']].map(([k, l]) => `<button class="${v.type === k ? 'on' : ''}" onclick="PG.setView('type','${k}')">${l}</button>`).join('')}</div>`;
     if (v.type === 'match' && lens.length) h += `<div class="seg">${[0, ...lens].map((L) => `<button class="${v.len === L ? 'on' : ''}" onclick="PG.setView('len',${L})">${L ? `${L}-point` : 'All lengths'}</button>`).join('')}</div>`;
     h += '</div>';
@@ -2160,7 +2201,7 @@ const ROLLOUT = (() => {
     let rz = 0; window.addEventListener('resize', () => { if (!isOpen()) return; cancelAnimationFrame(rz); rz = requestAnimationFrame(hookChart); });   // turning the phone: the chart takes the new width
   }
   window.PG = { init, setDb, kick, gameOver, keepMatch, enqueueFile, scan, open, close, setView, metric, vals: (o) => { TR.view.vals = !!o; }, review, endState, isTracked: tracked, posType, decRec, fitsOf, READ, TYPES, KINDS, COL, METRICS,
-    recOf, recIdOf, costsFor, erOf, adopt, ROLLOUT, rolls: { read: rlRead, give: rlGive, take: rlTake, key: rlKey, has: rlHas, _: RL, _add: rlAdd, _follow: rlFollow }, _rdOf: rdOf, setRoom, note, held, reloadIdle, setApp: (a) => { DS.app = a ? 1 : 0; dsWant(); swWrite(); }, dvRename, dvSave, dvKey, dvEdit: (v) => { DS.edit = v; },
+    recOf, recIdOf, costsFor, erOf, adopt, ROLLOUT, rolls: { read: rlRead, give: rlGive, take: rlTake, key: rlKey, has: rlHas, _: RL, _add: rlAdd, _follow: rlFollow }, _rdOf: rdOf, convert: cvSet, _cv: CV, _cvAll: cvAll, setRoom, note, held, reloadIdle, setApp: (a) => { DS.app = a ? 1 : 0; dsWant(); swWrite(); }, dvRename, dvSave, dvKey, dvEdit: (v) => { DS.edit = v; },
     dev: () => ({ id: DS.id, name: DV.name, sc: DV.per ? Math.round(dvScore() * 10) / 10 : 0, mob: DV.mob, second: second() }),
     WIN_N, recs: all, quiet: dvQuiet,      // (U5, step 10: the morning quiz cuts Progress's window and waits for a quiet copy)
     rank: dvRank, LEAD_X, sole, second, soleState: () => SOLE.st, soleTake: (why) => soleTake(why === 'quiet' ? 'quiet' : 'user'), soleWhy: () => SOLE.why, _sole: SOLE, devs: dvDevs, need: dvNeed, engOk, roMs, recNow, recHas: (id) => TR.docs.has(id), scoreJob, look: paint, setX: dsSetX, setBusy: (on) => { DS.busy = !!on; }, poll: dvPoll,   // (2026-12-01, evening: for the Blunder Quiz)

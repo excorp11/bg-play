@@ -636,7 +636,7 @@
   // `time` "21:09"), where, link (a review's), secs, by (the writer as recorded: "Opus 5.5, effort high"), effort (a
   // review's), check (the verifier's record), checks / tier / old (an engine explanation's), method, rules, engine (what
   // the analysis was built on), replaced ({ kind, at, method, rules }) }. Returns the lines: [{ k, t }], k names the line.
-  const TILE_RULES = '2027-01-01.2', TILE_RULES_LABEL = 'a cube decision compared with the nearest reference position, its board drawn: TACO, and the borderline boards of the books, each difference tested', TILE_RULES_AT = '2027-01-01T17:00:00Z';
+  const TILE_RULES = '2027-01-02.1', TILE_RULES_LABEL = 'Open Sage 3.4 in place of 2.1, with every figure of the references; the shots of a hitter that plays on with the same checker counted in full', TILE_RULES_AT = '2027-01-02T04:00:00Z';
   const STAMP_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const STAMP_KIND = { high: 'High', medium: 'Medium', quick: 'Quick explanation', review: 'Full game review', engine: 'Engine explanation', study: 'Reply study' };
   const STAMP_WAS = { high: 'the High', medium: 'the Medium', review: 'the full game review\'s section', engine: 'the engine explanation' };

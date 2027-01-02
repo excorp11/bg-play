@@ -1,12 +1,13 @@
-// BG Position Analyzer: one Open Sage engine (WebAssembly) per worker.
+// One Open Sage engine (WebAssembly) per worker: the game, Progress, the review page, the opening tiles, the quizzes. (Until January 2027 BG Play's
+// game and Progress had a smaller worker of their own, worker.js; its `luck` is here.)
 // Messages in: {id, cmd, ...}; out: {id, ok, result, ms} | {id, ok:false, error} | {id, progress:[done,total]}.
 // Boards: 26 ints from the side on roll ([0] opponent's bar, [1..24] points, + = side on roll, [25] own bar).
 // g (game/cube): {cv, co, jac, bea, a1, a2, cr}: cube value; owner 0 centred / 1 side on roll / 2 opponent;
 // Jacoby, beavers; away scores (0 = money); Crawford.
-// The engine: Open Sage 2.1.20261122 built for WebAssembly with the accurate hidden-layer sigmoid
-// (claude/engine-update.md). engine.js and engine.wasm are one pair: the ?v= keeps a cache from mixing an old one
+// The engine: Open Sage 3.4.20261222 built for WebAssembly (src/build.sh.txt, src/tile_engine.cpp.txt;
+// claude/engine-update.md). engine.js and engine.wasm are one pair: the ?v= keeps a cache from mixing an old one
 // with a new one. Change ENGINE_V with every new engine build.
-const ENGINE_V = '2.1.20261122.2';
+const ENGINE_V = '3.4.20261222.1';
 let M = null, buf = { b: 0, c: 0 }, curId = 0;
 const ROLLS = []; for (let a = 1; a <= 6; a++) for (let b = a; b <= 6; b++) ROLLS.push([a, b]);
 
@@ -16,7 +17,13 @@ function take(p) {
   if (!p) throw new Error(M.UTF8ToString(M._te_error()) || 'engine error');
   const s = M.UTF8ToString(p); M._te_free(p); return JSON.parse(s);
 }
-const G = (g) => [g.cv, g.co, g.jac ? 1 : 0, g.bea ? 1 : 0, g.a1 || 0, g.a2 || 0, g.cr ? 1 : 0];
+// (Engine 3.4, 2 January 2027) Cash without the Jacoby rule, the cube in the centre: 3.4 values it nearly as if the rule were on (of 60 boards that 2.1 mostly calls
+// too good to double it finds 21, 2.1 52). Match scores are right, so such a board is asked as a 21-point match at 0-0, where one point is next to nothing:
+// 51 of the 60, 59 the same answer as 2.1. A turned cube is right as it is. docs/status/2027-01-02-engine-3x.md
+const free = (g) => !(g.a1 || 0) && !g.jac && !(g.co || 0) && (g.cv || 1) === 1;
+const G = (g) => free(g) ? [1, 0, 0, 0, 21, 21, 0] : [g.cv || 1, g.co || 0, g.jac ? 1 : 0, g.bea ? 1 : 0, g.a1 || 0, g.a2 || 0, g.cr ? 1 : 0];
+// (a match has no beavers: the answer to a double that is worth less than nothing to the doubler is one, as the engine says it for cash)
+const beav = (c, g) => free(g) && g.bea && c.equity_dt < 0 ? { ...c, equity_dt: 2 * c.equity_dt, is_beaver: true } : c;
 // A finished game (one side has borne off all 15) can't be given to the engine: it throws.
 // over(b): null while both sides have checkers; else the result from the side on roll's view.
 function over(b, g) {
@@ -30,7 +37,7 @@ function over(b, g) {
   }
   if ((won ? b[0] : b[25]) > 0) inHome = true;
   const gam = left === 15, bg = gam && inHome;
-  const money = !(g.a1 || 0), jacoby = money && g.jac && g.co === 0;
+  const money = !(g.a1 || 0), jacoby = money && g.jac && g.co === 0 && (g.cv || 1) === 1;
   const mult = jacoby ? 1 : 1 + (gam ? 1 : 0) + (bg ? 1 : 0), e = won ? mult : -mult;
   const probs = won ? [1, gam ? 1 : 0, bg ? 1 : 0, 0, 0] : [0, 0, 0, gam ? 1 : 0, bg ? 1 : 0];
   return { e, probs };
@@ -42,9 +49,19 @@ const E = {
   moves: (b, d1, d2, g) => over(b, g) ? [] : take(M._te_moves(put(buf.b, b), d1, d2, ...G(g))),
   // cand is the mover's board after the play: if it ends the game, the mover has won.
   evalN: (b, c, ply, g) => { const o = over(c, g); return o ? { e: o.e, p: o.probs } : take(M._te_eval(put(buf.b, b), put(buf.c, c), ply, ...G(g))); },
-  cube: (b, ply, g) => { const o = over(b, g); return o ? finished(o) : take(M._te_cube(put(buf.b, b), ply, ...G(g))); },
+  cube: (b, ply, g) => { const o = over(b, g); return o ? finished(o) : beav(take(M._te_cube(put(buf.b, b), ply, ...G(g))), g); },
   rollPlay: (post, preset, n, seed, g) => { const o = over(post, g); return o ? { e: o.e, se: 0, p: o.probs } : take(M._te_rollout_play(put(buf.b, post), preset, n, seed, ...G(g))); },
   rollCube: (b, preset, n, seed, g) => take(M._te_rollout_cube(put(buf.b, b), preset, n, seed, ...G(g))),
+  // For a roll's luck (the progress tracker): the best play's 1-ply equity for each of the 21 rolls (1-1, 2-1, 2-2, 3-1,
+  // ... 6-6: high die 1 to 6, low die 1 to high), the position unchanged when a roll has no move.
+  luck: (b, g) => {
+    const out = [];
+    for (let a = 1; a <= 6; a++) for (let c = 1; c <= a; c++) {
+      const ms = E.moves(b, a, c, g);
+      out.push(ms.length ? Math.max(...ms.map((m) => m.e)) : E.evalN(b, b, 1, g).e);
+    }
+    return out;
+  },
 };
 
 // ------------------------------------------------------------- helpers (all in the side-on-roll's numbering)
@@ -67,7 +84,7 @@ function shots(after) {
   if (!blots.length) return { n, rolls, per, perRolls, duplicated: 0 };
   for (const r of ROLLS) {
     const res = E.legal(opp, r[0], r[1]); let any = false;
-    for (const q of blots) if (res.some((x) => x[q] > 0)) { per[25 - q] += W(r); perRolls[25 - q].push(rollStr(r)); any = true; }
+    for (const q of blots) if (res.some((x) => x[q] >= 0)) { per[25 - q] += W(r); perRolls[25 - q].push(rollStr(r)); any = true; }
     if (any) { n += W(r); rolls.push(rollStr(r)); }
   }
   // Duplication: rolls that hit more than one blot are counted once in n.
@@ -534,10 +551,10 @@ async function init(weights, manifest) {
   M.FS.mkdir('/w');
   const paths = [];
   for (const n of manifest.nets) { M.FS.writeFile('/w/' + n.name, u8.subarray(n.off, n.off + n.size)); paths.push('/w/' + n.name); }
-  const bo = manifest.bearoff; M.FS.writeFile('/w/' + bo.name, u8.subarray(bo.off, bo.off + bo.size));
-  const a = strArg(manifest.type), b = strArg(paths.join('\n')), c = strArg(manifest.nets.map((n) => n.hidden).join(',')), d = strArg('/w/' + bo.name);
+  const a = strArg(manifest.type), b = strArg(paths.join('\n')), c = strArg(manifest.nets.map((n) => n.hidden).join(',')), d = strArg('');
   const ok = M._te_create(a, b, c, d); [a, b, c, d].forEach((p) => M._free(p));
   if (!ok) throw new Error('engine create failed: ' + M.UTF8ToString(M._te_error()));
+  for (const p of paths) M.FS.unlink(p);                        // (the engine holds its own copy: 23 MB a worker)
   buf.b = M._malloc(26 * 4); buf.c = M._malloc(26 * 4);
   let last = 0;
   self.__teProgress = (done, total) => { const now = performance.now(); if (now - last > 250 || done === total) { last = now; self.postMessage({ id: curId, progress: [done, total] }); } };
@@ -550,6 +567,8 @@ self.onmessage = async (ev) => {
     switch (m.cmd) {
       case 'init': result = await init(m.weights, m.manifest); break;
       case 'reset': M._te_reset_cache(); result = 1; break;
+      case 'legal': result = E.legal(m.board, m.d1, m.d2); break;
+      case 'luck': result = E.luck(m.board, m.g); break;
       case 'moves': result = E.moves(m.board, m.d1, m.d2, m.g).map((x) => ({ ...x, name: notation(m.board, x.b, m.d1, m.d2) })); break;
       case 'eval': result = E.evalN(m.board, m.cand, m.ply, m.g); break;
       case 'cube': result = E.cube(m.board, m.ply, m.g); break;

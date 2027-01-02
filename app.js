@@ -2,7 +2,7 @@
 // matches with the Crawford rule; the bot plays at 1-4 ply; your decisions are analysed at 4-ply in the background
 // and your ER (XG's PR formula and decision counting) is shown when the game ends; a review steps through your
 // errors or every move with the BG Position Analyzer's display (review.html + review.js in a frame); games can be
-// saved for the project's full analysis. Rules: rules.js. Engine: worker.js (one Open Sage WebAssembly engine per worker).
+// saved for the project's full analysis. Rules: rules.js. Engine: pa-worker.js (one Open Sage WebAssembly engine per worker).
 'use strict';
 const TARGET = window.BGP_TARGET || 'tile';          // 'tile' (Claude app) or 'pwa' (the offline home-screen app)
 const VERSION = window.BGP_VERSION || 'dev';
@@ -100,7 +100,7 @@ function load() {
 class Pool {
   constructor(n) { this.n = n; this.workers = []; this.idle = []; this.hi = []; this.lo = []; this.bg = []; this.ro = []; this.roRun = 0; this.roIds = new Set(); this.roStat = { jobs: 0, ms: 0 }; this.cbs = {}; this.pgs = {}; this.seq = 0; this.hands = []; this.rh = []; this.extra = []; this.adding = null; this.dead = false; this.deaths = []; this._hold = false; this.held = []; }
   make(hand) {
-    const w = hand ? heldWorker('pa-worker.js') || new Worker('pa-worker.js') : heldWorker('worker.js') || new Worker('worker.js');     // (held files: from held text on a computer's tile)
+    const w = heldWorker('pa-worker.js') || new Worker('pa-worker.js');     // (held files: from held text on a computer's tile)
     if (hand) { w.hand = true; this.hands.push(w); }
     w.job = 0;                                         // the job it holds (its id), so a worker that dies can end it
     w.onmessage = (ev) => {
@@ -1157,8 +1157,8 @@ async function botAnswerResign(token) {
   if (gm.rules.type === 'cash') {
     const jac = gm.rules.jacoby && gm.cube.owner === 0 && gm.cube.value === 1;
     accept = (jac ? 1 : k) >= botE - 1e-9;
-  } else {
-    accept = botE <= 1 + 1e-9 || (p[0] < 0.0005 && (k === 3 || p[4] < 0.0005) && (k >= 2 || p[3] < 0.0005));
+  } else {          // (a backgammon is the most there is: taken whatever the position; until 2 January 2027 it was declined where Open Sage was too good to double)
+    accept = k === 3 || botE <= 1 + 1e-9 || (p[0] < 0.0005 && (k === 3 || p[4] < 0.0005) && (k >= 2 || p[3] < 0.0005));
   }
   gm.botLog.push({ kind: 'resign', turn: gm.turnNo, ply: gm.ply, k, accept, botE });
   await sleep(400 * delay()); if (!live(token)) return;
@@ -2547,7 +2547,7 @@ function heldLoad() {
   if (HELD.p) return HELD.p;
   if (!heldDev() || HELD.m.size) return Promise.resolve(HELD.m.size > 0);
   HELD.tries++; HELD.tryAt = Date.now();
-  const texts = Promise.all(['review.html', 'review.js', 'pa-worker.js', 'worker.js', 'clock.js', 'engine.js', 'pa/rules.md', 'pa/project-method.md', 'pa/alt.json', 'pa/reply-rules.json', 'morning-advice.json', 'quiz-explain.json'].map(async (u) => { const r = await fetch(u); if (!r.ok) throw new Error(`${u}: HTTP ${r.status}`); return [u, await r.text()]; }));
+  const texts = Promise.all(['review.html', 'review.js', 'pa-worker.js', 'clock.js', 'engine.js', 'pa/rules.md', 'pa/project-method.md', 'pa/alt.json', 'pa/reply-rules.json', 'morning-advice.json', 'quiz-explain.json'].map(async (u) => { const r = await fetch(u); if (!r.ok) throw new Error(`${u}: HTTP ${r.status}`); return [u, await r.text()]; }));
   const bins = Promise.all(['engine.wasm'].map(async (u) => { const r = await fetch(u); if (!r.ok) throw new Error(`${u}: HTTP ${r.status}`); return [u, await r.arrayBuffer()]; }));
   const p = heldLim(Promise.all([texts, bins]), HELD_LIM, 'the held files').then(async ([a, b]) => {
     for (const [u, v] of a.concat(b)) HELD.m.set(u, v);
@@ -2591,8 +2591,8 @@ if (HELD_ON) {
 }
 // A worker made from held text: this prelude, the engine's script and the worker's own, in one. The prelude gives the
 // worker what it would have loaded: importScripts('engine.js?v=…') finds the engine already there, and the engine's
-// fetch of engine.wasm is answered from the bytes this page posts before anything else ({__held}). Nothing in worker.js
-// or pa-worker.js changes (pa-worker.js is shared with the opening tiles). null when a file is not held: the caller
+// fetch of engine.wasm is answered from the bytes this page posts before anything else ({__held}). Nothing in
+// pa-worker.js changes (it is shared with the opening tiles and the quizzes). null when a file is not held: the caller
 // makes the worker from its file, as before.
 const HELD_PRE = `(() => {
   let wasm = null;
@@ -3287,7 +3287,7 @@ function setupPwa() {
 
 // ------------------------------------------------------------- start
 // (25 December 2026) a notification's link (#x-<job id>): its text first (quiz.js ibLinkFirst). The database is asked for before
-// anything else; the engine (14 MB) and the collections, which that text does not need, begin once it is on screen.
+// anything else; the engine (23 MB) and the collections, which that text does not need, begin once it is on screen.
 const linkId = () => { const m = TARGET === 'tile' && window.BQ && BQ.ibLink && /^#x-([a-z0-9-]{3,40})$/i.exec(location.hash); return m ? m[1] : ''; };
 function boot() {
   const dbP = TARGET === 'tile' && window.claude && typeof window.claude.use === 'function' ? Promise.resolve(window.claude.use('db')) : null; if (dbP) dbP.catch(() => {});

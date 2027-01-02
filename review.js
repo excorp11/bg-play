@@ -1154,7 +1154,7 @@ function cubeLevel() {
 // user's design of 28 December 2026: docs/specs/2026-12-28-best-result-kept.md). It reads nothing of the page it is in: the plays, the
 // settings and the engine's answers are arguments. A setting's n and cubeN can be made smaller (tests).
 const ROLLOUT = (() => {
-  const NEAR = 0.08, FIRST = 8, MOST = 12, PARTS = 4, ENGINE_V = '2.1.20261122.2';
+  const NEAR = 0.08, FIRST = 8, MOST = 12, PARTS = 4, ENGINE_V = '3.4.20261222.1';
   // The ladder, the weakest first. A result on a higher rung takes the place of one on a lower rung, for the whole decision: two rungs
   // never stand in one ranking.
   const quick = { preset: 1, n: 1296, cubeN: 1296, label: '1-ply, truncated at 5 moves, 1296 games', cubeLabel: '1-ply, truncated at 5 moves, 1296 games' };
@@ -1980,7 +1980,7 @@ const METHOD_VERSION = '2026-11-29.3';
 // `time` "21:09"), where, link (a review's), secs, by (the writer as recorded: "Opus 5.5, effort high"), effort (a
 // review's), check (the verifier's record), checks / tier / old (an engine explanation's), method, rules, engine (what
 // the analysis was built on), replaced ({ kind, at, method, rules }) }. Returns the lines: [{ k, t }], k names the line.
-const TILE_RULES = '2027-01-01.2', TILE_RULES_LABEL = 'a cube decision compared with the nearest reference position, its board drawn: TACO, and the borderline boards of the books, each difference tested', TILE_RULES_AT = '2027-01-01T17:00:00Z';
+const TILE_RULES = '2027-01-02.1', TILE_RULES_LABEL = 'Open Sage 3.4 in place of 2.1, with every figure of the references; the shots of a hitter that plays on with the same checker counted in full', TILE_RULES_AT = '2027-01-02T04:00:00Z';
 const STAMP_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const STAMP_KIND = { high: 'High', medium: 'Medium', quick: 'Quick explanation', review: 'Full game review', engine: 'Engine explanation', study: 'Reply study' };
 const STAMP_WAS = { high: 'the High', medium: 'the Medium', review: 'the full game review\'s section', engine: 'the engine explanation' };
@@ -2986,7 +2986,7 @@ function blitzFits(pre, A, B, opening) {
 }
 // Checkers back: [Blue's on its bar or in White's home board (19-24), White's on its bar or in Blue's home board (1-6)].
 const tpBack = (x) => { let b = x[25], w = x[0]; for (let q = 19; q <= 24; q++) if (x[q] > 0) b += x[q]; for (let q = 1; q <= 6; q++) if (x[q] < 0) w -= x[q]; return [b, w]; };
-// The board after White's reply to one roll, from the reply row's move (Blue's numbering; worker.js is left unchanged, so the
+// The board after White's reply to one roll, from the reply row's move (Blue's numbering; the worker is left unchanged, so the
 // reply's board is read from its notation). bgkit's reply_rows gives makes and back from the engine's own board; the tempo
 // test compares them.
 function tpReplyBoard(after, row) {
@@ -4592,17 +4592,14 @@ const REFS = [
   ["boss-10.5-p289", "double", "a prime against a blitz", "Olsen, \"Cube Like a Boss\", page 289", "-aaBB-CBB---bC---c-c-c--bA"],
   ["boss-11.1b-p300", "double", "a blitz against a prime", "Olsen, \"Cube Like a Boss\", page 300", "bB-BB-CAA--AbB----bcbbb-A-"],
   ["boss-11.2-p303", "take", "a blitz against a prime", "Olsen, \"Cube Like a Boss\", page 303", "b-BB-BC-A-A-bB----bcbbAbA-"],
-  ["boss-11.3b-p306", "double", "a blitz against a prime", "Olsen, \"Cube Like a Boss\", page 306", "a-BB-BC-A-A-bB-c--bcbBb---"],
   ["boss-11.3c-p307", "take", "a blitz against a prime", "Olsen, \"Cube Like a Boss\", page 307", "aBBB-BB---A-bB-c--bcbBb---"],
-  ["boss-11.5c-p313", "take", "a blitz against a prime", "Olsen, \"Cube Like a Boss\", page 313", "bB-B--CAB---cC---cbc---bB-"],
   ["boss-13.2a-p344", "double", "a board about to crunch", "Olsen, \"Cube Like a Boss\", page 344", "-b--B-D-B---cD---B-d--cAc-"],
   ["boss-13.2-p345", "take", "a board about to crunch", "Olsen, \"Cube Like a Boss\", page 345", "-b--B-D-BA--cD---B-d--c-c-"],
-  ["boss-13.4b-p352", "double", "a board about to crunch", "Olsen, \"Cube Like a Boss\", page 352", "-a-BB-C-B----B--Aa-bC-cce-"],
-  ["boss-14.1a-p363", "double", "a back game", "Olsen, \"Cube Like a Boss\", page 363", "-b-c-BC-B-B-cC---bbcB---A-"],
-  ["boss-14.1b-p364", "take", "a back game", "Olsen, \"Cube Like a Boss\", page 364", "-b-c-BCBB---cC---bbcB---A-"],
-  ["boss-14.2a-p368", "double", "a back game", "Olsen, \"Cube Like a Boss\", page 368", "-bcBBBCCB--Ac----b-cb-----"],
+  ["boss-14.2d-p371", "double", "a back game", "Olsen, \"Cube Like a Boss\", page 371", "-bbEGB--a--------b-cbba---"],
+  ["boss-14.3c-p375", "double", "a back game", "Olsen, \"Cube Like a Boss\", page 375", "-AbCbCEC----a----b-cbba---"],
   ["boss-14.4b-p380", "double", "a back game", "Olsen, \"Cube Like a Boss\", page 380", "--BbBbDBD--Ab----b-cbb----"],
   ["boss-14.4c-p381", "double", "a back game", "Olsen, \"Cube Like a Boss\", page 381", "--BbBbDCD---b----b-cbb----"],
+  ["boss-14.4d-p382", "take", "a back game", "Olsen, \"Cube Like a Boss\", page 382", "-ABbCbEBB---a----babbba---"],
   ["G10-1", "take", "a reference position", "Galaxy quiz 10-1", "-b---BDBB---eC---bBdb-----"],
   ["G3-2", "double", "the standard holding game", "Galaxy quiz 3-2", "----BbC-DB--cDa--b-cbb----"],
   ["G10-16", "double", "a reference position", "Galaxy quiz 10-16", "-a-b-BDBB---cC---c-dBb----"],
